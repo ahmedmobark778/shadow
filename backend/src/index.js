@@ -2,7 +2,7 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { startBot } = require('./bot');
-const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '', DEV_BYPASS = 'false', TELEGRAM_BOT_USERNAME = '' } = process.env;
+const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '', DEV_BYPASS = 'false', ADMIN_USERNAME = '', ADMIN_PASSWORD = '' } = process.env;
 const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
@@ -27,7 +27,7 @@ const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });
 app.post('/api/auth/start', (req, res) => {
   const code = crypto.randomBytes(8).toString('hex');
   pending[code] = { exp: Date.now() + 10 * 60e3, verified: false };
-  res.json({ code, botLink: `https://t.me/${TELEGRAM_BOT_USERNAME}?start=${code}` });
+  res.json({ code, botLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME}?start=${code}` });
 });
 app.get('/api/auth/status/:code', (req, res) => {
   const p = pending[req.params.code];
@@ -45,6 +45,23 @@ app.post('/api/auth/dev', (req, res) => {
   const u = upsertUser(tg, req.body.name || (asAdmin ? 'Admin' : 'User'));
   if (asAdmin) { u.role = 'admin'; save(); }
   if (isBanned(u)) return res.status(403).json({ error: 'banned' });
+  res.json({ token: sign(u), user: u });
+});
+
+// دخول الأدمين بيوزر وباسورد (من .env) + حماية من التخمين
+const loginFails = {};
+const sha = x => crypto.createHash('sha256').update(String(x)).digest();
+const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
+app.post('/api/auth/admin-login', (req, res) => {
+  const ip = req.ip, f = loginFails[ip] || { n: 0, t: 0 };
+  if (f.n >= 5 && Date.now() - f.t < 15 * 60e3) return res.status(429).json({ error: 'محاولات كتير، استنى 15 دقيقة' });
+  const { username = '', password = '' } = req.body || {};
+  if (!ADMIN_USERNAME || !ADMIN_PASSWORD || !same(username, ADMIN_USERNAME) || !same(password, ADMIN_PASSWORD)) {
+    loginFails[ip] = { n: f.n + 1, t: Date.now() };
+    return res.status(401).json({ error: 'اليوزر أو الباسورد غلط' });
+  }
+  delete loginFails[ip];
+  const u = upsertUser('admin:' + ADMIN_USERNAME, ADMIN_USERNAME); u.role = 'admin'; save();
   res.json({ token: sign(u), user: u });
 });
 

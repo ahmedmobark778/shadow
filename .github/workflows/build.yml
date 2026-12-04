@@ -16,14 +16,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -e
           mkdir -p native/jniLibs /tmp/v2
-          gh release download -R 2dust/AndroidLibXrayLite --pattern 'libv2ray.aar' --dir native
-          gh release download -R 2dust/v2rayNG --pattern '*universal*.apk' --dir /tmp/v2
-          cd /tmp/v2 && unzip -o ./*.apk 'lib/*/libhev-socks5-tunnel.so' -d x
-          for a in arm64-v8a armeabi-v7a; do
-            mkdir -p "$GITHUB_WORKSPACE/native/jniLibs/$a"
-            cp "x/lib/$a/libhev-socks5-tunnel.so" "$GITHUB_WORKSPACE/native/jniLibs/$a/"
+          # بيدوّر في آخر 10 إصدارات على أول إصدار فيه الملف المطلوب
+          find_asset() {
+            for tag in $(gh release list -R "$1" --limit 10 --json tagName -q '.[].tagName'); do
+              name=$(gh release view "$tag" -R "$1" --json assets -q '.assets[].name' | grep -E "$2" | head -n1 || true)
+              if [ -n "$name" ]; then
+                echo "found: $1 $tag $name"
+                gh release download "$tag" -R "$1" --pattern "$name" --dir "$3" --clobber
+                return 0
+              fi
+            done
+            echo "NOT FOUND: $1 $2"; return 1
+          }
+          find_asset 2dust/AndroidLibXrayLite '\.aar$' native
+          [ -f native/libv2ray.aar ] || mv native/*.aar native/libv2ray.aar
+          find_asset 2dust/v2rayNG 'universal.*\.apk$' /tmp/v2 || find_asset 2dust/v2rayNG 'arm64.*\.apk$' /tmp/v2
+          unzip -o /tmp/v2/*.apk 'lib/*/libhev-socks5-tunnel.so' -d /tmp/v2/x
+          for d in /tmp/v2/x/lib/*; do
+            a=$(basename "$d"); mkdir -p "native/jniLibs/$a"; cp "$d/libhev-socks5-tunnel.so" "native/jniLibs/$a/"
           done
+          find native -type f
+          echo "--- API of libv2ray.aar ---"
+          unzip -p native/libv2ray.aar classes.jar > /tmp/c.jar || true
+          javap -cp /tmp/c.jar libv2ray.Libv2ray libv2ray.CoreController libv2ray.CoreCallbackHandler || true
       - name: Setup android project
         run: chmod +x setup_android.sh && ./setup_android.sh
       - name: Build

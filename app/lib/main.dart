@@ -118,10 +118,25 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  Future<void> dev(bool admin) async {
+  Future<void> adminLogin() async {
     Api.base = url.text.trim();
-    try { _done(await Api.post('/auth/dev', {'admin': admin, 'name': admin ? 'Admin' : 'User'})); }
-    catch (e) { toast(context, 'خطأ: $e'); }
+    final u = TextEditingController(), p = TextEditingController();
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('دخول الأدمين'),
+      content: Column(children: [
+        const SizedBox(height: 10),
+        CupertinoTextField(controller: u, placeholder: 'اليوزر'),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: p, placeholder: 'الباسورد', obscureText: true),
+      ]),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('دخول')),
+      ],
+    ));
+    if (ok != true) return;
+    try { _done(await Api.post('/auth/admin-login', {'username': u.text.trim(), 'password': p.text})); }
+    catch (e) { if (mounted) toast(context, 'فشل الدخول: $e'); }
   }
 
   @override
@@ -151,12 +166,8 @@ class _LoginPageState extends State<LoginPage> {
                 child: busy
                     ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار تليجرام...')])
                     : const Text('تحقق عبر تليجرام')),
-            const SizedBox(height: 28),
-            const Center(child: Text('وضع التجربة', style: TextStyle(color: CupertinoColors.systemGrey, fontSize: 13))),
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              CupertinoButton(onPressed: () => dev(false), child: const Text('كمستخدم')),
-              CupertinoButton(onPressed: () => dev(true), child: const Text('كأدمين')),
-            ]),
+            const SizedBox(height: 12),
+            CupertinoButton(onPressed: adminLogin, child: const Text('دخول الأدمين')),
           ]),
         ),
       );

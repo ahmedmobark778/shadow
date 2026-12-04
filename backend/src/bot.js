@@ -6,6 +6,7 @@ const api = (m, b) => fetch(`https://api.telegram.org/bot${T}/${m}`, {
 function startBot(pending) {
   if (!T || T.startsWith('put_')) return console.log('[bot] TELEGRAM_BOT_TOKEN مش متحط، البوت متوقف');
   let offset = 0;
+  api('getMe', {}).then(r => { if (r.ok) { process.env.TELEGRAM_BOT_USERNAME = r.result.username; console.log('[bot] @' + r.result.username); } else console.log('[bot] التوكن غلط:', r.description); });
   const loop = async () => {
     try {
       const r = await api('getUpdates', { offset, timeout: 30, allowed_updates: ['message', 'callback_query'] });
