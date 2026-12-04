@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# بيجهز مشروع أندرويد كامل: flutter create + نسخ كود Kotlin + تعديل Manifest و Gradle
+set -e
+ROOT="$(cd "$(dirname "$0")" && pwd)"; cd "$ROOT/app"
+PKG="com.shadow.shadow_terminal_plus"
+[ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
+KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
+mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
+for f in MainActivity ShadowVpnService LinkParser; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+cp "$ROOT/android_native/TProxyService.kt" android/app/src/main/kotlin/com/v2ray/ang/service/
+[ -f "$ROOT/native/libv2ray.aar" ] && cp "$ROOT/native/libv2ray.aar" android/app/libs/ || echo "⚠️ حط libv2ray.aar في native/"
+if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi
+python3 - <<PY
+import re,glob
+m=open('android/app/src/main/AndroidManifest.xml').read()
+if 'ShadowVpnService' not in m:
+    perms='''<uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <queries><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent></queries>
+    '''
+    svc='''<service android:name=".ShadowVpnService" android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse">
+            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="vpn"/>
+        </service>
+    '''
+    m=m.replace('<application','%s<application'%perms,1)
+    m=re.sub(r'(<application[^>]*?)>',r'\1 android:usesCleartextTraffic="true">',m,1)
+    m=m.replace('</application>',svc+'</application>')
+    open('android/app/src/main/AndroidManifest.xml','w').write(m)
+for g in glob.glob('android/app/build.gradle*'):
+    s=open(g).read()
+    if 'libv2ray.aar' not in s:
+        kts=g.endswith('.kts')
+        s+='\ndependencies {\n    implementation(%s)\n}\n'%('files("libs/libv2ray.aar")' if kts else "files('libs/libv2ray.aar')")
+        open(g,'w').write(s)
+PY
+flutter pub get
+echo "✅ جاهز. شغّل: cd app && flutter run   (أو flutter build apk --release)"

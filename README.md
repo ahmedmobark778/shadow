@@ -1,0 +1,29 @@
+# Shadow Terminal Plus
+
+## 1) الباك إند
+```bash
+cd backend && npm install && npm start     # Node 18+
+```
+عدّل `.env` (انسخه من `.env.example`). للتجربة بدون بوت خلي `DEV_BYPASS=true`.
+للبوت: أنشئ بوت من @BotFather وحط التوكن واليوزر و`ADMIN_TELEGRAM_IDS` (ID حسابك).
+
+## 2) التطبيق (Flutter)
+```bash
+cd app && flutter create . --org com.shadow --project-name shadow_terminal_plus
+flutter pub get && flutter run
+```
+- المحاكي يوصل للسيرفر على `http://10.0.2.2:3000`، وعلى موبايل حقيقي حط IP جهازك أو دومين.
+- لو HTTP عادي (مش HTTPS) على أندرويد: في `android/app/src/main/AndroidManifest.xml` ضيف `android:usesCleartextTraffic="true"` على `<application>`، وضيف `<uses-permission android:name="android.permission.INTERNET"/>`.
+- لفتح تليجرام على أندرويد 11+ ضيف قبل `<application>`:
+  `<queries><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent></queries>`
+
+## 3) نواة الاتصال (V2Ray/Xray): شغّل ./setup_android.sh بعد ما تحط الملفات في native/ (شوف native/README.md)
+التطبيق بينادي `MethodChannel('shadow/vpn')` بـ `connect{link,server}` و`disconnect`.
+لحد ما تربطها بيشتغل وضع محاكاة. للربط الحقيقي: Kotlin `VpnService` + مكتبة libv2ray/Xray-core (AAR) في `MainActivity`.
+
+## ترتيب التجربة
+1. شغل الباك إند ← ادخل التطبيق "كأدمين" ← أضف سيرفر وكونفج.
+2. اخرج ← ادخل "كمستخدم" ← هتلاقي الملف والسيرفر ظاهرين تلقائي ← Connect.
+
+## رفعه على GitHub
+`git init && git add . && git commit -m init` (ملف `.env` متجاهَل تلقائياً).
