@@ -58,7 +58,7 @@ class ShadowVpnService : VpnService() {
                 override fun shutdown(): Long = 0
                 override fun onEmitStatus(l: Long, s: String?): Long { Log.d("Xray", "$l $s"); return 0 }
             })
-            core!!.startLoop(config, 0)                                                         // [AAR] (بعض النسخ: startLoop(config, 0))
+            core!!.startLoop(config, 0)                                                      // [AAR]
             Thread.sleep(600)
 
             val b = Builder().setSession("Shadow Terminal Plus").setMtu(1500)

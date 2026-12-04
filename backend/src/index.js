@@ -6,13 +6,31 @@ const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '', DEV_BYPASS = '
 const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
-let db = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' } };
-if (fs.existsSync(FILE)) db = JSON.parse(fs.readFileSync(FILE));
-const save = () => fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
+const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
+const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' } };
+let db = JSON.parse(JSON.stringify(DEFAULT_DB));
+if (!UURL && fs.existsSync(FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(FILE)) };
+
+// تخزين دائم مجاني على Upstash Redis (لو متوفر)، وإلا ملف data.json
+const redis = cmd => fetch(UURL, { method: 'POST', headers: { Authorization: 'Bearer ' + UTOK, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) }).then(r => r.json());
+const flush = () => UURL
+  ? redis(['SET', 'shadow_db', JSON.stringify(db)]).catch(e => console.log('[save] خطأ:', e.message))
+  : fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
+let saveTimer = null;
+const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 800); };
+async function loadRemote() {
+  if (!UURL) return console.log('[db] ملف محلي data.json');
+  const r = await redis(['GET', 'shadow_db']);
+  if (r.result) db = { ...db, ...JSON.parse(r.result) };
+  console.log('[db] Upstash Redis ✔ (مستخدمين: ' + db.users.length + ')');
+}
+process.on('SIGTERM', () => { clearTimeout(saveTimer); Promise.resolve(flush()).finally(() => process.exit(0)); });
 const uid = () => crypto.randomUUID();
 const pending = {};
 
 const app = express(); app.use(cors()); app.use(express.json());
+app.get('/', (req, res) => res.send('Shadow Terminal Plus API OK'));
+app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 function upsertUser(tgId, name) {
   let u = db.users.find(x => x.telegramId === tgId);
@@ -134,4 +152,4 @@ A.put('/settings', (req, res) => {
   for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
   save(); res.json(db.settings); });
 
-app.listen(PORT, () => { console.log('API on :' + PORT); startBot(pending); });
+loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => app.listen(PORT, () => { console.log('API on :' + PORT); startBot(pending); }));

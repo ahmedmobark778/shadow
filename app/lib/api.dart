@@ -3,7 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class Api {
-  static String base = 'http://10.0.2.2:3000'; // 10.0.2.2 = localhost للمحاكي
+  static String base = 'http://127.0.0.1:3000'; // السيرفر على نفس الموبايل (Termux). للمحاكي: 10.0.2.2
   static String? token;
   static Map<String, dynamic>? user;
   static bool get isAdmin => user?['role'] == 'admin';
