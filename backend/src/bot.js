@@ -1,5 +1,6 @@
 // بوت تليجرام (long polling بدون مكتبات). Node 18+
 const T = process.env.TELEGRAM_BOT_TOKEN;
+const PUB = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
 const api = (m, b) => fetch(`https://api.telegram.org/bot${T}/${m}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
 
@@ -33,7 +34,7 @@ function startBot(pending) {
       if (Number(val) !== p.answer) return api('answerCallbackQuery', { callback_query_id: cq.id, text: 'إجابة غلط ❌', show_alert: true });
       p.verified = true; p.tgId = String(cq.from.id); p.name = cq.from.first_name || cq.from.username || 'user';
       await api('answerCallbackQuery', { callback_query_id: cq.id, text: 'تم ✅' });
-      await api('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text: '✅ تم التحقق. ارجع للتطبيق.' });
+      await api('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text: '✅ تم التحقق، ارجع للتطبيق.', reply_markup: PUB ? { inline_keyboard: [[{ text: 'رجوع للتطبيق', url: PUB + '/return' }]] } : undefined });
     }
   };
   console.log('[bot] شغال'); loop();

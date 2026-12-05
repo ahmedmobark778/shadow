@@ -1,30 +1,51 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/cupertino.dart' hide Text;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
+import 'l10n.dart';
 
 const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
 const kRed = Color(0xFFFF453A);
-const kCard = Color(0xFF1C1C1E);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Api.load();
+  await Settings.load();
   runApp(const ShadowApp());
 }
 
-class ShadowApp extends StatelessWidget {
+class ShadowApp extends StatefulWidget {
   const ShadowApp({super.key});
   @override
-  Widget build(BuildContext c) => CupertinoApp(
-        title: 'Shadow Terminal Plus',
-        debugShowCheckedModeBanner: false,
-        theme: const CupertinoThemeData(brightness: Brightness.dark, primaryColor: kAccent),
-        builder: (ctx, child) => Directionality(textDirection: TextDirection.rtl, child: child!),
-        home: const Splash(),
+  State<ShadowApp> createState() => _ShadowAppState();
+}
+
+class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
+  @override
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  @override
+  void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
+  @override
+  void didChangePlatformBrightness() { if (Settings.mode == 'system') Settings.rev.value++; }
+
+  @override
+  Widget build(BuildContext c) => ValueListenableBuilder<int>(
+        valueListenable: Settings.rev,
+        builder: (_, rev, __) => CupertinoApp(
+          key: ValueKey(rev),
+          title: 'Shadow Terminal Plus',
+          debugShowCheckedModeBanner: false,
+          theme: CupertinoThemeData(
+              brightness: Settings.mode == 'system' ? null : (Settings.mode == 'dark' ? Brightness.dark : Brightness.light),
+              primaryColor: kAccent),
+          builder: (ctx, child) => Directionality(
+              textDirection: Settings.lang == 'ar' ? TextDirection.rtl : TextDirection.ltr, child: child!),
+          home: const Splash(),
+          onUnknownRoute: (_) => CupertinoPageRoute(builder: (_) => const Splash()),
+        ),
       );
 }
 
@@ -32,7 +53,7 @@ class ShadowApp extends StatelessWidget {
 Future<void> toast(BuildContext c, String m) => showCupertinoDialog(
     context: c,
     builder: (d) => CupertinoAlertDialog(
-        content: Text(m), actions: [CupertinoDialogAction(child: const Text('حسناً'), onPressed: () => Navigator.pop(d))]));
+        content: Text(m.replaceFirst('Exception: ', '')), actions: [CupertinoDialogAction(child: const Text('حسناً'), onPressed: () => Navigator.pop(d))]));
 
 Future<T?> sheet<T>(BuildContext c, String title, List<MapEntry<String, T>> opts, {String? danger}) =>
     showCupertinoModalPopup<T>(
@@ -48,6 +69,11 @@ Widget card(Widget child, {EdgeInsets pad = const EdgeInsets.all(14)}) => Contai
     padding: pad,
     decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
     child: child);
+
+Widget bgImage(String name, {double dim = .65}) => Stack(fit: StackFit.expand, children: [
+      Image.asset('assets/images/$name', fit: BoxFit.cover),
+      Container(color: dim < 0 ? null : (Settings.isDark ? CupertinoColors.black.withOpacity(dim) : CupertinoColors.white.withOpacity(.9))),
+    ]);
 
 String fmt(Duration d) =>
     '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
@@ -74,102 +100,104 @@ class _SplashState extends State<Splash> {
     if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => next));
   }
   @override
-  Widget build(BuildContext c) => const CupertinoPageScaffold(child: Center(child: CupertinoActivityIndicator(radius: 16)));
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+      backgroundColor: CupertinoColors.black,
+      child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Image.asset('assets/images/poster.jpg', width: 280),
+        const SizedBox(height: 18),
+        const CupertinoActivityIndicator(radius: 14, color: CupertinoColors.white),
+      ])));
 }
 
-// ---------- Login ----------
+// ---------- Login (تسجيل دخول بالتليجرام فقط) ----------
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
 
-class _LoginPageState extends State<LoginPage> {
+class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   final url = TextEditingController(text: Api.base);
-  bool busy = false;
+  bool busy = false, done = false, checking = false;
+  String? code;
   Timer? timer;
 
-  void _done(Map r) {
-    Api.token = r['token'];
-    Api.user = Map<String, dynamic>.from(r['user']);
-    Api.save();
-    timer?.cancel();
-    Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => const HomePage()));
+  @override
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+
+  @override
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); super.dispose(); }
+
+  // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState st) { if (st == AppLifecycleState.resumed) _check(); }
+
+  void _stop() { timer?.cancel(); code = null; if (mounted) setState(() => busy = false); }
+
+  Future<void> _check() async {
+    if (code == null || done || checking) return;
+    checking = true;
+    try {
+      final r = await Api.get('/auth/status/$code');
+      if (r['verified'] == true && !done) {
+        done = true; timer?.cancel();
+        Api.token = r['token'];
+        Api.user = Map<String, dynamic>.from(r['user']);
+        await Api.save();
+        if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => const HomePage()));
+      }
+    } catch (e) {
+      if (done) { checking = false; return; }
+      final m = '$e';
+      if (m.contains('banned')) { _stop(); if (mounted) toast(context, 'حسابك محظور'); }
+      else if (m.contains('expired')) { _stop(); if (mounted) toast(context, 'انتهت المهلة، جرب تاني'); }
+    }
+    checking = false;
   }
 
   Future<void> telegram() async {
-    Api.base = url.text.trim();
+    Api.base = url.text.trim().replaceAll(RegExp(r'/+$'), '');
     setState(() => busy = true);
     try {
       final s = await Api.post('/auth/start');
+      code = s['code'];
       await launchUrl(Uri.parse(s['botLink']), mode: LaunchMode.externalApplication);
-      timer = Timer.periodic(const Duration(seconds: 2), (t) async {
-        try {
-          final r = await Api.get('/auth/status/${s['code']}');
-          if (r['verified'] == true) _done(r);
-        } catch (e) {
-          t.cancel();
-          if (mounted) { setState(() => busy = false); toast(context, 'فشل التحقق: $e'); }
-        }
-      });
+      timer?.cancel();
+      timer = Timer.periodic(const Duration(seconds: 2), (_) => _check());
     } catch (e) {
       setState(() => busy = false);
-      toast(context, 'خطأ: $e');
+      toast(context, 'مقدرتش أتصل بالسيرفر: $e');
     }
   }
 
-  Future<void> adminLogin() async {
-    Api.base = url.text.trim();
-    final u = TextEditingController(), p = TextEditingController();
-    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
-      title: const Text('دخول الأدمين'),
-      content: Column(children: [
-        const SizedBox(height: 10),
-        CupertinoTextField(controller: u, placeholder: 'اليوزر'),
-        const SizedBox(height: 8),
-        CupertinoTextField(controller: p, placeholder: 'الباسورد', obscureText: true),
-      ]),
-      actions: [
-        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
-        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('دخول')),
-      ],
-    ));
-    if (ok != true) return;
-    try { _done(await Api.post('/auth/admin-login', {'username': u.text.trim(), 'password': p.text})); }
-    catch (e) { if (mounted) toast(context, 'فشل الدخول: $e'); }
-  }
-
-  @override
-  void dispose() { timer?.cancel(); super.dispose(); }
-
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
-        child: SafeArea(
-          child: ListView(padding: const EdgeInsets.all(24), children: [
-            const SizedBox(height: 40),
-            Center(child: Container(
-              width: 96, height: 96,
-              decoration: BoxDecoration(borderRadius: BorderRadius.circular(24),
-                  gradient: const LinearGradient(colors: [Color(0xFF5E5CE6), kAccent], begin: Alignment.topLeft, end: Alignment.bottomRight)),
-              child: const Icon(CupertinoIcons.shield_lefthalf_fill, size: 54, color: CupertinoColors.white),
-            )),
-            const SizedBox(height: 16),
-            const Center(child: Text('Shadow Terminal Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
-            const SizedBox(height: 4),
-            const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
-            const SizedBox(height: 32),
-            CupertinoTextField(controller: url, placeholder: 'عنوان السيرفر (API)', padding: const EdgeInsets.all(14),
-                prefix: const Padding(padding: EdgeInsets.only(right: 12), child: Icon(CupertinoIcons.globe, color: CupertinoColors.systemGrey))),
-            const SizedBox(height: 16),
-            CupertinoButton.filled(
-                onPressed: busy ? null : telegram,
-                child: busy
-                    ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار تليجرام...')])
-                    : const Text('تحقق عبر تليجرام')),
-            const SizedBox(height: 12),
-            CupertinoButton(onPressed: adminLogin, child: const Text('دخول الأدمين')),
-          ]),
-        ),
+        backgroundColor: CupertinoColors.black,
+        child: Stack(fit: StackFit.expand, children: [
+          bgImage('moon.jpg', dim: .45),
+          DefaultTextStyle(
+            style: CupertinoTheme.of(c).textTheme.textStyle.copyWith(color: CupertinoColors.white),
+            child: SafeArea(
+            child: ListView(padding: const EdgeInsets.all(24), children: [
+              const SizedBox(height: 50),
+              Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 104, height: 104))),
+              const SizedBox(height: 16),
+              const Center(child: Text('Shadow Terminal Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
+              const SizedBox(height: 4),
+              const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
+              const SizedBox(height: 90),
+              CupertinoButton.filled(
+                  onPressed: busy ? null : telegram,
+                  child: busy
+                      ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
+                      : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
+              if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              const SizedBox(height: 40),
+              CupertinoTextField(controller: url, placeholder: tr('عنوان السيرفر'), padding: const EdgeInsets.all(12),
+                  style: const TextStyle(fontSize: 13, color: CupertinoColors.white), decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(10))),
+            ]),
+          )),
+        ]),
       );
 }
 
@@ -179,9 +207,9 @@ class HomePage extends StatelessWidget {
   @override
   Widget build(BuildContext c) => CupertinoTabScaffold(
         tabBar: CupertinoTabBar(items: [
-          const BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: 'اتصال'),
-          const BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: 'الدردشة'),
-          if (Api.isAdmin) const BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: 'الأدمين'),
+          BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
+          BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
+          if (Api.isAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمين')),
         ]),
         tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => [const ConnectPage(), const ChatPage(), const AdminPage()][i]),
       );
@@ -267,10 +295,11 @@ class _ConnectPageState extends State<ConnectPage> {
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Shadow Terminal'),
+        leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
-      child: SafeArea(child: CustomScrollView(slivers: [
+      child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(slivers: [
         CupertinoSliverRefreshControl(onRefresh: load),
         SliverList(delegate: SliverChildListDelegate([
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
@@ -305,10 +334,10 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
-          Center(child: Text(connected ? 'متصل  •  ${fmt(sw.elapsed)}' : 'غير متصل',
+          Center(child: Text(connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
         ])),
-      ])),
+      ]))]),
     );
   }
 }
@@ -363,8 +392,8 @@ class _ChatPageState extends State<ChatPage> {
           Container(
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 8), color: kCard,
             child: Row(children: [
-              Expanded(child: CupertinoTextField(controller: t, placeholder: 'اكتب رسالة...', onSubmitted: (_) => send(),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: const Color(0xFF2C2C2E), borderRadius: BorderRadius.circular(20)))),
+              Expanded(child: CupertinoTextField(controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)))),
               CupertinoButton(padding: const EdgeInsets.only(right: 8), onPressed: send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 34)),
             ]),
           ),
@@ -383,21 +412,21 @@ class _AdminPageState extends State<AdminPage> {
   int tab = 0;
   @override
   Widget build(BuildContext c) {
-    final pages = <Widget>[
-      const StatsTab(), const ConfigsTab(), const ServersTab(), const UsersTab(), const SettingsTab(),
-    ];
+    final tabs = <String, Widget>{
+      'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'سيرفر': const ServersTab(), 'أعضاء': const UsersTab(),
+      if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
+      'إعدادات': const SettingsTab(),
+    };
+    final names = tabs.keys.toList();
+    if (tab >= names.length) tab = 0;
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(middle: Text('لوحة الأدمين')),
       child: SafeArea(child: Column(children: [
         Padding(padding: const EdgeInsets.all(12), child: CupertinoSlidingSegmentedControl<int>(
           groupValue: tab, onValueChanged: (v) => setState(() => tab = v ?? 0),
-          children: const {
-            0: Text('إحصاء', style: TextStyle(fontSize: 12)), 1: Text('كونفج', style: TextStyle(fontSize: 12)),
-            2: Text('سيرفر', style: TextStyle(fontSize: 12)), 3: Text('أعضاء', style: TextStyle(fontSize: 12)),
-            4: Text('إعدادات', style: TextStyle(fontSize: 12)),
-          },
+          children: {for (var i = 0; i < names.length; i++) i: Text(names[i], style: const TextStyle(fontSize: 11))},
         )),
-        Expanded(child: KeyedSubtree(key: ValueKey(tab), child: pages[tab])),
+        Expanded(child: KeyedSubtree(key: ValueKey(tab), child: tabs.values.elementAt(tab))),
       ])),
     );
   }
@@ -457,7 +486,7 @@ class _CrudListState extends State<CrudList> {
         if (widget.dropdownKey != null) CupertinoSlidingSegmentedControl<String>(
             groupValue: dd, onValueChanged: (v) => set(() => dd = v ?? dd),
             children: {for (final v in widget.dropdownValues!) v: Text(v, style: const TextStyle(fontSize: 12))}),
-        for (final f in widget.fields) Padding(padding: const EdgeInsets.only(top: 8), child: CupertinoTextField(controller: ctl[f[0]], placeholder: f[1])),
+        for (final f in widget.fields) Padding(padding: const EdgeInsets.only(top: 8), child: CupertinoTextField(controller: ctl[f[0]], placeholder: tr(f[1]))),
       ]))),
       actions: [
         CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
@@ -497,7 +526,7 @@ class ConfigsTab extends StatelessWidget {
   Widget build(BuildContext c) => CrudList(
         path: '/admin/configs', addLabel: 'كونفج جديد', copyLink: true,
         title: (m) => '${m['name']} (${m['protocol']})',
-        sub: (m) => '${m['category']} • ${m['address']}:${m['port']} • اضغط للنسخ',
+        sub: (m) => '${m['category']} • ${m['address']}:${m['port']} • ${tr('اضغط للنسخ')}',
         dropdownKey: 'category', dropdownValues: const ['net', 'games', 'company'],
         fields: const [
           ['name', 'اسم الملف', ''], ['protocol', 'vless / vmess / trojan', 'vless'],
@@ -525,33 +554,88 @@ class ServersTab extends StatelessWidget {
 class UsersTab extends StatefulWidget { const UsersTab({super.key}); @override State<UsersTab> createState() => _UsersTabState(); }
 class _UsersTabState extends State<UsersTab> {
   List users = [];
+  bool get owner => Api.user?['isOwner'] == true;
   @override
   void initState() { super.initState(); load(); }
   Future<void> load() async { try { final r = await Api.get('/admin/users'); if (mounted) setState(() => users = r); } catch (_) {} }
-  Future<void> act(String id, String a, [Map? b]) async { try { await Api.post('/admin/users/$id/$a', b); load(); } catch (e) { toast(context, '$e'); } }
+  Future<void> act(Future f) async { try { await f; load(); } catch (e) { if (mounted) toast(context, '$e'); } }
 
   @override
   Widget build(BuildContext c) => ListView(children: [
-        CupertinoListSection.insetGrouped(header: Text('${users.length} مستخدم'), children: [
+        CupertinoListSection.insetGrouped(header: Text('${users.length} ${tr('مستخدم')}'), children: [
           for (final u in users)
             CupertinoListTile(
               leading: Icon(u['role'] == 'admin' ? CupertinoIcons.star_circle_fill : CupertinoIcons.person_circle, color: u['role'] == 'admin' ? CupertinoColors.systemYellow : kAccent),
-              title: Text('${u['name']}'),
-              subtitle: Text(u['banUntil'] == null ? 'نشط' : (u['banUntil'] == 'perm' ? 'محظور دائم' : 'محظور مؤقت')),
-              additionalInfo: Text('${u['id']}'.substring(0, 6)),
+              title: Text('${u['name']}${u['isOwner'] == true ? '  ${tr('(الأساسي)')}' : ''}'),
+              subtitle: Text('ID: ${u['telegramId']} • ${tr(u['banUntil'] == null ? 'نشط' : (u['banUntil'] == 'perm' ? 'محظور دائم' : 'محظور مؤقت'))}'),
               trailing: const CupertinoListTileChevron(),
               onTap: () async {
-                final v = await sheet<String>(context, '${u['name']}', const [
-                  MapEntry('رفع أدمين', 'admin'), MapEntry('إزالة أدمين', 'user'), MapEntry('حظر 24 ساعة', 'ban1'),
-                  MapEntry('حظر دائم', 'perm'), MapEntry('فك الحظر', 'unban'), MapEntry('تعيين مسؤول الدردشة', 'mod'),
+                final isAdmin = u['role'] == 'admin';
+                final v = await sheet<String>(context, '${u['name']}', [
+                  if (owner && !isAdmin) const MapEntry('رفع أدمن', 'admin'),
+                  if (owner && isAdmin && u['isOwner'] != true) const MapEntry('إزالة أدمن', 'user'),
+                  const MapEntry('حظر 24 ساعة', 'ban1'), const MapEntry('حظر دائم', 'perm'),
+                  const MapEntry('فك الحظر', 'unban'), const MapEntry('تعيين مسؤول الدردشة', 'mod'),
                 ]);
-                if (v == 'admin') act(u['id'], 'role', {'role': 'admin'});
-                if (v == 'user') act(u['id'], 'role', {'role': 'user'});
-                if (v == 'ban1') act(u['id'], 'ban', {'hours': 24});
-                if (v == 'perm') act(u['id'], 'ban');
-                if (v == 'unban') act(u['id'], 'unban');
-                if (v == 'mod') { await Api.put('/admin/settings', {'chatModerator': u['id']}); if (mounted) toast(context, 'تم التعيين'); }
+                final id = u['id'];
+                if (v == 'admin') act(Api.post('/admin/admins', {'telegramId': '${u['telegramId']}'}));
+                if (v == 'user') act(Api.del('/admin/admins/${u['telegramId']}'));
+                if (v == 'ban1') act(Api.post('/admin/users/$id/ban', {'hours': 24}));
+                if (v == 'perm') act(Api.post('/admin/users/$id/ban'));
+                if (v == 'unban') act(Api.post('/admin/users/$id/unban'));
+                if (v == 'mod') { await Api.put('/admin/settings', {'chatModerator': id}); if (mounted) toast(context, 'تم التعيين'); }
               },
+            ),
+        ]),
+      ]);
+}
+
+// ---------- أدمنية (للأدمن الأساسي فقط) ----------
+class AdminsTab extends StatefulWidget { const AdminsTab({super.key}); @override State<AdminsTab> createState() => _AdminsTabState(); }
+class _AdminsTabState extends State<AdminsTab> {
+  final idCtl = TextEditingController();
+  List admins = [];
+  String owner = '';
+  @override
+  void initState() { super.initState(); load(); }
+  Future<void> load() async {
+    try { final r = await Api.get('/admin/admins'); if (mounted) setState(() { admins = r['admins']; owner = '${r['owner']}'; }); }
+    catch (e) { if (mounted) toast(context, '$e'); }
+  }
+  Future<void> add() async {
+    final v = idCtl.text.trim();
+    if (v.isEmpty) return;
+    try {
+      await Api.post('/admin/admins', {'telegramId': v});
+      idCtl.clear(); load();
+      if (mounted) toast(context, 'تمت الإضافة. هيبقى أدمن أول ما يدخل بالتليجرام.');
+    } catch (e) { if (mounted) toast(context, '$e'); }
+  }
+  Future<void> remove(String id) async {
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('إزالة أدمن'), content: Text('${tr('إزالة الأدمن صاحب الـ ID')} $id'),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('إزالة')),
+      ]));
+    if (ok != true) return;
+    try { await Api.del('/admin/admins/$id'); load(); } catch (e) { if (mounted) toast(context, '$e'); }
+  }
+  @override
+  Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('أضف أدمن', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: idCtl, placeholder: tr('Telegram ID (أرقام فقط)'), keyboardType: TextInputType.number, padding: const EdgeInsets.all(14)),
+        const SizedBox(height: 10),
+        CupertinoButton.filled(onPressed: add, child: const Text('إضافة')),
+        const SizedBox(height: 16),
+        CupertinoListSection.insetGrouped(margin: EdgeInsets.zero, header: const Text('الأدمنية'), children: [
+          CupertinoListTile(leading: const Icon(CupertinoIcons.star_circle_fill, color: CupertinoColors.systemYellow), title: const Text('الأدمن الأساسي'), subtitle: Text('ID: $owner')),
+          for (final a in admins)
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.person_circle, color: kAccent),
+              title: Text('${a['name'] ?? 'لسه ما دخلش'}'), subtitle: Text('ID: ${a['telegramId']}'),
+              trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: () => remove('${a['telegramId']}'), child: const Icon(CupertinoIcons.delete, color: kRed)),
             ),
         ]),
       ]);
@@ -567,15 +651,54 @@ class _SettingsTabState extends State<SettingsTab> {
   }
   @override
   Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
-        CupertinoTextField(controller: ann, placeholder: 'شعار / إعلان للجميع', padding: const EdgeInsets.all(14), maxLines: 3),
+        CupertinoTextField(controller: ann, placeholder: tr('شعار / إعلان للجميع'), padding: const EdgeInsets.all(14), maxLines: 3),
         const SizedBox(height: 10),
-        CupertinoTextField(controller: logo, placeholder: 'رابط اللوجو', padding: const EdgeInsets.all(14)),
+        CupertinoTextField(controller: logo, placeholder: tr('رابط اللوجو'), padding: const EdgeInsets.all(14)),
         const SizedBox(height: 10),
-        CupertinoTextField(controller: mod, placeholder: 'ID مسؤول الدردشة', padding: const EdgeInsets.all(14)),
+        CupertinoTextField(controller: mod, placeholder: tr('ID مسؤول الدردشة'), padding: const EdgeInsets.all(14)),
         const SizedBox(height: 18),
         CupertinoButton.filled(onPressed: () async {
           await Api.put('/admin/settings', {'announcement': ann.text, 'logo': logo.text, 'chatModerator': mod.text});
           if (mounted) toast(context, 'تم الحفظ');
         }, child: const Text('حفظ')),
       ]);
+}
+
+// ---------- الإعدادات: اللغة + المظهر + الحساب ----------
+class PrefsPage extends StatelessWidget {
+  const PrefsPage({super.key});
+  Widget _opt(String label, bool on, VoidCallback f) => CupertinoListTile(
+      title: Text(label), trailing: on ? const Icon(CupertinoIcons.check_mark, color: kAccent, size: 20) : null, onTap: f);
+
+  @override
+  Widget build(BuildContext c) {
+    final u = Api.user ?? {};
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(middle: Text('الإعدادات')),
+      child: SafeArea(child: ListView(children: [
+        CupertinoListSection.insetGrouped(header: const Text('اللغة'), children: [
+          _opt('العربية', Settings.lang == 'ar', () => Settings.setLang('ar')),
+          _opt('English', Settings.lang == 'en', () => Settings.setLang('en')),
+        ]),
+        CupertinoListSection.insetGrouped(header: const Text('المظهر'), children: [
+          _opt('تلقائي (النظام)', Settings.mode == 'system', () => Settings.setMode('system')),
+          _opt('فاتح', Settings.mode == 'light', () => Settings.setMode('light')),
+          _opt('داكن', Settings.mode == 'dark', () => Settings.setMode('dark')),
+        ]),
+        CupertinoListSection.insetGrouped(header: const Text('حسابي'), children: [
+          CupertinoListTile(
+            title: Text('${u['name'] ?? ''}'), subtitle: Text('ID: ${u['telegramId'] ?? ''}'),
+            additionalInfo: Text(u['isOwner'] == true ? 'الأدمن الأساسي' : (u['role'] == 'admin' ? 'أدمن' : 'مستخدم عادي')),
+          ),
+          CupertinoListTile(
+            title: const Text('تسجيل الخروج', style: TextStyle(color: kRed)),
+            onTap: () {
+              Api.token = null; Api.save();
+              Navigator.of(c, rootNavigator: true).pushAndRemoveUntil(CupertinoPageRoute(builder: (_) => const LoginPage()), (r) => false);
+            },
+          ),
+        ]),
+      ])),
+    );
+  }
 }

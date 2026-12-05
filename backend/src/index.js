@@ -2,12 +2,12 @@ require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.e
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { startBot } = require('./bot');
-const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '', DEV_BYPASS = 'false', ADMIN_USERNAME = '', ADMIN_PASSWORD = '' } = process.env;
+const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '' } = process.env;
 const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
 const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
-const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' } };
+const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' }, adminIds: [] };
 let db = JSON.parse(JSON.stringify(DEFAULT_DB));
 if (!UURL && fs.existsSync(FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(FILE)) };
 
@@ -32,11 +32,17 @@ const app = express(); app.use(cors()); app.use(express.json());
 app.get('/', (req, res) => res.send('Shadow Terminal Plus API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// الهوية بالـ Telegram ID بس. الأدمن الأساسي (OWNER) من .env، وباقي الأدمنية من قائمة db.adminIds
+const OWNER = String(process.env.OWNER_TELEGRAM_ID || ADMINS[0] || '').trim();
+const isOwnerId = tg => !!OWNER && String(tg) === OWNER;
+const roleOf = tg => (isOwnerId(tg) || db.adminIds.includes(String(tg))) ? 'admin' : 'user';
+const refresh = u => { u.role = roleOf(u.telegramId); u.isOwner = isOwnerId(u.telegramId); return u; };
 function upsertUser(tgId, name) {
+  tgId = String(tgId);
   let u = db.users.find(x => x.telegramId === tgId);
-  if (!u) { u = { id: uid(), telegramId: tgId, name, role: ADMINS.includes(tgId) ? 'admin' : 'user', banUntil: null, createdAt: Date.now() }; db.users.push(u); }
-  if (ADMINS.includes(tgId)) u.role = 'admin';
-  u.lastSeen = Date.now(); save(); return u;
+  if (!u) { u = { id: uid(), telegramId: tgId, name, banUntil: null, createdAt: Date.now() }; db.users.push(u); }
+  if (name) u.name = name;
+  refresh(u); u.lastSeen = Date.now(); save(); return u;
 }
 const isBanned = u => u.banUntil === 'perm' || (u.banUntil && u.banUntil > Date.now());
 const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });
@@ -55,33 +61,8 @@ app.get('/api/auth/status/:code', (req, res) => {
   if (isBanned(u)) return res.status(403).json({ error: 'banned' });
   res.json({ verified: true, token: sign(u), user: u });
 });
-// للتجربة بس (DEV_BYPASS=true): دخول بدون بوت
-app.post('/api/auth/dev', (req, res) => {
-  if (DEV_BYPASS !== 'true') return res.status(404).end();
-  const asAdmin = !!req.body.admin;
-  const tg = asAdmin ? (ADMINS[0] || 'dev-admin') : 'dev-' + (req.body.name || 'user');
-  const u = upsertUser(tg, req.body.name || (asAdmin ? 'Admin' : 'User'));
-  if (asAdmin) { u.role = 'admin'; save(); }
-  if (isBanned(u)) return res.status(403).json({ error: 'banned' });
-  res.json({ token: sign(u), user: u });
-});
-
-// دخول الأدمين بيوزر وباسورد (من .env) + حماية من التخمين
-const loginFails = {};
-const sha = x => crypto.createHash('sha256').update(String(x)).digest();
-const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
-app.post('/api/auth/admin-login', (req, res) => {
-  const ip = req.ip, f = loginFails[ip] || { n: 0, t: 0 };
-  if (f.n >= 5 && Date.now() - f.t < 15 * 60e3) return res.status(429).json({ error: 'محاولات كتير، استنى 15 دقيقة' });
-  const { username = '', password = '' } = req.body || {};
-  if (!ADMIN_USERNAME || !ADMIN_PASSWORD || !same(username, ADMIN_USERNAME) || !same(password, ADMIN_PASSWORD)) {
-    loginFails[ip] = { n: f.n + 1, t: Date.now() };
-    return res.status(401).json({ error: 'اليوزر أو الباسورد غلط' });
-  }
-  delete loginFails[ip];
-  const u = upsertUser('admin:' + ADMIN_USERNAME, ADMIN_USERNAME); u.role = 'admin'; save();
-  res.json({ token: sign(u), user: u });
-});
+// صفحة بترجّع المستخدم للتطبيق بعد التحقق من تليجرام
+app.get('/return', (req, res) => res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#000;color:#fff;font-family:sans-serif;text-align:center;padding-top:30vh"><p style="font-size:22px">تم التحقق</p><a style="color:#0a84ff;font-size:18px" href="shadowterminal://done">فتح التطبيق</a><script>location.href="shadowterminal://done"</script></body>'));
 
 const auth = (req, res, next) => {
   try {
@@ -89,7 +70,7 @@ const auth = (req, res, next) => {
     const u = db.users.find(x => x.id === jwt.verify(t, JWT_SECRET).id);
     if (!u) return res.status(401).json({ error: 'no user' });
     if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
-    u.lastSeen = Date.now(); req.user = u; next();
+    u.lastSeen = Date.now(); req.user = refresh(u); next();
   } catch { res.status(401).json({ error: 'unauthorized' }); }
 };
 const adminOnly = (req, res, next) => req.user.role === 'admin' ? next() : res.status(403).json({ error: 'admin only' });
@@ -126,13 +107,23 @@ app.delete('/api/chat/:id', auth, (req, res) => {
 // ---------- أدمين ----------
 const A = express.Router(); A.use(auth, adminOnly); app.use('/api/admin', A);
 A.get('/stats', (req, res) => res.json({
-  users: db.users.length, admins: db.users.filter(u => u.role === 'admin').length,
+  users: db.users.length, admins: db.users.filter(u => roleOf(u.telegramId) === 'admin').length,
   banned: db.users.filter(isBanned).length, configs: db.configs.length, servers: db.servers.length, hosts: db.hosts.length,
   online: db.users.filter(u => Date.now() - (u.lastSeen || 0) < 5 * 60e3).length }));
-A.get('/users', (req, res) => res.json(db.users));
-A.post('/users/:id/role', (req, res) => { const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end(); u.role = req.body.role === 'admin' ? 'admin' : 'user'; save(); res.json(u); });
+A.get('/users', (req, res) => res.json(db.users.map(u => ({ ...u, role: roleOf(u.telegramId), isOwner: isOwnerId(u.telegramId) }))));
+const ownerOnly = (req, res, next) => req.user.isOwner ? next() : res.status(403).json({ error: 'للأدمن الأساسي فقط' });
+A.get('/admins', ownerOnly, (req, res) => res.json({ owner: OWNER, admins: db.adminIds.map(id => { const u = db.users.find(x => x.telegramId === id); return { telegramId: id, name: u ? u.name : null }; }) }));
+A.post('/admins', ownerOnly, (req, res) => {
+  const id = String(req.body.telegramId || '').trim();
+  if (!/^\d{5,15}$/.test(id)) return res.status(400).json({ error: 'الـ ID لازم يكون أرقام فقط' });
+  if (id === OWNER || db.adminIds.includes(id)) return res.status(409).json({ error: 'الشخص ده أدمن بالفعل' });
+  db.adminIds.push(id); save(); res.json({ ok: true }); });
+A.delete('/admins/:id', ownerOnly, (req, res) => {
+  if (req.params.id === OWNER) return res.status(400).json({ error: 'مينفعش تشيل الأدمن الأساسي' });
+  db.adminIds = db.adminIds.filter(x => x !== req.params.id); save(); res.json({ ok: true }); });
 A.post('/users/:id/ban', (req, res) => {
   const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end();
+  if (isOwnerId(u.telegramId) || (roleOf(u.telegramId) === 'admin' && !req.user.isOwner)) return res.status(403).json({ error: 'مينفعش تحظر أدمن' });
   u.banUntil = req.body.hours ? Date.now() + Number(req.body.hours) * 3600e3 : 'perm'; save(); res.json(u); });
 A.post('/users/:id/unban', (req, res) => { const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end(); u.banUntil = null; save(); res.json(u); });
 for (const key of ['configs', 'servers', 'hosts']) {

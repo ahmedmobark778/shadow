@@ -10,6 +10,7 @@ for f in MainActivity ShadowVpnService LinkParser; do sed "s/PKG/$PKG/g" "$ROOT/
 cp "$ROOT/android_native/TProxyService.kt" android/app/src/main/kotlin/com/v2ray/ang/service/
 [ -f "$ROOT/native/libv2ray.aar" ] && cp "$ROOT/native/libv2ray.aar" android/app/libs/ || echo "⚠️ حط libv2ray.aar في native/"
 if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi
+if [ -d "$ROOT/native/icons" ]; then cp -r "$ROOT/native/icons/." android/app/src/main/res/; fi
 python3 - <<PY
 import re,glob
 m=open('android/app/src/main/AndroidManifest.xml').read()
@@ -29,6 +30,13 @@ if 'ShadowVpnService' not in m:
     m=m.replace('<application','%s<application'%perms,1)
     m=re.sub(r'(<application[^>]*?)>',r'\1 android:usesCleartextTraffic="true">',m,1)
     m=m.replace('</application>',svc+'</application>')
+    open('android/app/src/main/AndroidManifest.xml','w').write(m)
+m=open('android/app/src/main/AndroidManifest.xml').read()
+if 'shadowterminal' not in m:
+    link='''<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="shadowterminal" android:host="done"/></intent-filter>
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
+        '''
+    m=m.replace('</activity>',link+'</activity>',1)
     open('android/app/src/main/AndroidManifest.xml','w').write(m)
 for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()
