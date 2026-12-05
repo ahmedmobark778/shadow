@@ -34,6 +34,7 @@ class ShadowVpnService : VpnService() {
 
     private var tun: ParcelFileDescriptor? = null
     private var core: CoreController? = null
+    private var ssh: SshEngine? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -50,34 +51,37 @@ class ShadowVpnService : VpnService() {
     private fun start(link: String) {
         try {
             lastError = null
-            val config = LinkParser.toXrayConfig(link)
-            Seq.setContext(applicationContext)
-            Libv2ray.initCoreEnv(filesDir.absolutePath, "shadow-key")                       // [AAR]
-            core = Libv2ray.newCoreController(object : CoreCallbackHandler {                // [AAR]
-                override fun startup(): Long = 0
-                override fun shutdown(): Long = 0
-                override fun onEmitStatus(l: Long, s: String?): Long { Log.d("Xray", "$l $s"); return 0 }
-            })
-            core!!.startLoop(config, 0)                                                      // [AAR]
-            Thread.sleep(600)
+            val isSsh = link.startsWith("ssh://")
+            if (isSsh) {
+                ssh = SshEngine(link).also { it.start() }
+            } else {
+                val config = LinkParser.toXrayConfig(link)
+                Seq.setContext(applicationContext)
+                Libv2ray.initCoreEnv(filesDir.absolutePath, "shadow-key")                       // [AAR]
+                core = Libv2ray.newCoreController(object : CoreCallbackHandler {                // [AAR]
+                    override fun startup(): Long = 0
+                    override fun shutdown(): Long = 0
+                    override fun onEmitStatus(l: Long, s: String?): Long { Log.d("Xray", "$l $s"); return 0 }
+                })
+                core!!.startLoop(config, 0)                                                      // [AAR]
+                Thread.sleep(600)
+            }
 
+            // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
+            val dns = if (isSsh) "198.18.0.2" else "1.1.1.1"
             val b = Builder().setSession("Shadow Terminal Plus").setMtu(1500)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
-                .addDnsServer("1.1.1.1").addDnsServer("8.8.8.8")
-            // يمنع حلقة: كل ترافيك التطبيق نفسه (ومنه Xray) بره النفق
+                .addDnsServer(dns)
+            if (!isSsh) b.addDnsServer("8.8.8.8")
+            // يمنع حلقة: كل ترافيك التطبيق نفسه (ومنه Xray / SSH) بره النفق
             b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
 
             val cfg = File(filesDir, "tun.yml")
-            cfg.writeText("""
-                tunnel:
-                  mtu: 1500
-                  ipv4: 198.18.0.1
-                socks5:
-                  port: ${LinkParser.SOCKS_PORT}
-                  address: 127.0.0.1
-                  udp: 'udp'
-            """.trimIndent())
+            val yml = StringBuilder("tunnel:\n  mtu: 1500\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
+            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 240.0.0.0\n  netmask: 240.0.0.0\n  cache-size: 10000\n")
+            else yml.append("  udp: 'udp'\n")
+            cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             running = true
         } catch (e: Throwable) {
@@ -92,6 +96,8 @@ class ShadowVpnService : VpnService() {
         try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null
+        try { ssh?.stop() } catch (_: Throwable) {}
+        ssh = null
         try { tun?.close() } catch (_: Throwable) {}
         tun = null
         stopForeground(true)

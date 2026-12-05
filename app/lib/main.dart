@@ -5,6 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'l10n.dart';
+import 'linkparse.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
@@ -342,7 +348,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 }
 
-// ---------- Chat ----------
+// ---------- Chat (نص + صور + ملفات + تسجيل صوت) ----------
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
   @override
@@ -352,52 +358,219 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   List msgs = [];
   final t = TextEditingController();
-  Timer? timer;
+  Timer? timer, recTimer;
+  final rec = AudioRecorder();
+  final player = AudioPlayer();
+  bool recording = false, sending = false;
+  int recSec = 0;
+  String? playingId;
+
   @override
-  void initState() { super.initState(); load(); timer = Timer.periodic(const Duration(seconds: 4), (_) => load()); }
+  void initState() {
+    super.initState();
+    load();
+    timer = Timer.periodic(const Duration(seconds: 4), (_) => load());
+    t.addListener(() { if (mounted) setState(() {}); });
+    player.onPlayerComplete.listen((_) { if (mounted) setState(() => playingId = null); });
+  }
+
   @override
-  void dispose() { timer?.cancel(); super.dispose(); }
+  void dispose() {
+    timer?.cancel();
+    recTimer?.cancel();
+    rec.dispose();
+    player.dispose();
+    super.dispose();
+  }
+
   Future<void> load() async { try { final r = await Api.get('/chat'); if (mounted) setState(() => msgs = r); } catch (_) {} }
+
   Future<void> send() async {
     final m = t.text.trim(); if (m.isEmpty) return; t.clear();
     try { await Api.post('/chat', {'text': m}); load(); } catch (e) { if (mounted) toast(context, '$e'); }
   }
 
+  String _mime(String n) {
+    final e = n.split('.').last.toLowerCase();
+    const m = {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'gif': 'image/gif', 'webp': 'image/webp',
+      'mp4': 'video/mp4', 'mov': 'video/quicktime', 'pdf': 'application/pdf', 'm4a': 'audio/mp4', 'mp3': 'audio/mpeg',
+      'zip': 'application/zip', 'txt': 'text/plain'};
+    return m[e] ?? 'application/octet-stream';
+  }
+
+  String _size(dynamic n) {
+    final b = (n as num?)?.toInt() ?? 0;
+    return b > 1048576 ? '${(b / 1048576).toStringAsFixed(1)} MB' : '${(b / 1024).toStringAsFixed(0)} KB';
+  }
+
+  Future<void> _upload(String kind, String name, String mime, List<int> bytes) async {
+    if (bytes.length > 15 * 1024 * 1024) { if (mounted) toast(context, 'الحد الأقصى للملف 15 ميجا'); return; }
+    setState(() => sending = true);
+    try { await Api.upload(kind, name, mime, bytes, caption: t.text.trim()); t.clear(); await load(); }
+    catch (e) { if (mounted) toast(context, 'فشل الرفع: $e'); }
+    if (mounted) setState(() => sending = false);
+  }
+
+  Future<void> pick(FileType type, String kind) async {
+    try {
+      final r = await FilePicker.platform.pickFiles(type: type, withData: true);
+      final f = r?.files.single;
+      if (f == null) return;
+      final bytes = f.bytes ?? await File(f.path!).readAsBytes();
+      await _upload(kind, f.name, _mime(f.name), bytes);
+    } catch (e) { if (mounted) toast(context, 'خطأ: $e'); }
+  }
+
+  Future<void> attach() async {
+    final v = await sheet<String>(context, 'إرفاق', const [MapEntry('صورة', 'image'), MapEntry('فيديو', 'video'), MapEntry('ملف', 'file')]);
+    if (v == 'image') pick(FileType.image, 'image');
+    if (v == 'video') pick(FileType.video, 'file');
+    if (v == 'file') pick(FileType.any, 'file');
+  }
+
+  Future<void> toggleRec() async {
+    try {
+      if (recording) {
+        recTimer?.cancel();
+        final p = await rec.stop();
+        setState(() => recording = false);
+        if (p == null) return;
+        final bytes = await File(p).readAsBytes();
+        await _upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes);
+        return;
+      }
+      if (!await rec.hasPermission()) { if (mounted) toast(context, 'محتاج إذن الميكروفون'); return; }
+      final dir = await getTemporaryDirectory();
+      await rec.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 32000, sampleRate: 22050),
+          path: '${dir.path}/vn_${DateTime.now().millisecondsSinceEpoch}.m4a');
+      recSec = 0;
+      recTimer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => recSec++));
+      setState(() => recording = true);
+    } catch (e) { setState(() => recording = false); if (mounted) toast(context, 'خطأ: $e'); }
+  }
+
+  Future<void> _play(Map a) async {
+    try {
+      if (playingId == a['id']) { await player.stop(); setState(() => playingId = null); return; }
+      final bytes = await Api.fileBytes('${a['id']}');
+      await player.stop();
+      await player.play(BytesSource(bytes));
+      setState(() => playingId = '${a['id']}');
+    } catch (e) { if (mounted) toast(context, '$e'); }
+  }
+
+  Future<void> _open(Map a) async {
+    try {
+      final bytes = await Api.fileBytes('${a['id']}');
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/${a['name']}');
+      await f.writeAsBytes(bytes);
+      await OpenFilex.open(f.path);
+    } catch (e) { if (mounted) toast(context, '$e'); }
+  }
+
+  Widget _att(Map m) {
+    final a = Map<String, dynamic>.from(m['att']);
+    final url = '${Api.base}/api/files/${a['id']}';
+    if (a['kind'] == 'image') {
+      return GestureDetector(
+        onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ImageViewPage(url: url))),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.network(url, headers: Api.authHeaders, width: 220, fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => const SizedBox(width: 220, height: 80, child: Icon(CupertinoIcons.photo))),
+        ),
+      );
+    }
+    if (a['kind'] == 'audio') {
+      final playing = playingId == a['id'];
+      return GestureDetector(
+        onTap: () => _play(a),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(playing ? CupertinoIcons.pause_circle_fill : CupertinoIcons.play_circle_fill, size: 36),
+          const SizedBox(width: 8),
+          const Text('رسالة صوتية'),
+        ]),
+      );
+    }
+    return GestureDetector(
+      onTap: () => _open(a),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(CupertinoIcons.doc_fill),
+        const SizedBox(width: 8),
+        Flexible(child: Text('${a['name']} • ${_size(a['size'])}', maxLines: 2, overflow: TextOverflow.ellipsis)),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final hasText = t.text.trim().isNotEmpty;
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
+      child: SafeArea(child: Column(children: [
+        Expanded(child: ListView.builder(
+          reverse: true, padding: const EdgeInsets.all(12), itemCount: msgs.length,
+          itemBuilder: (_, i) {
+            final m = msgs[msgs.length - 1 - i];
+            final mine = m['userId'] == Api.user?['id'];
+            final text = '${m['text'] ?? ''}';
+            return Align(
+              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+              child: GestureDetector(
+                onLongPress: () async { try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { toast(context, 'مش مسموح'); } },
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 3), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .75),
+                  decoration: BoxDecoration(color: mine ? kAccent : kCard, borderRadius: BorderRadius.circular(18)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    if (!mine) Text('${m['name']}${m['role'] == 'admin' ? ' 👑' : ''}', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                    if (m['att'] != null) _att(m),
+                    if (text.isNotEmpty) Padding(padding: EdgeInsets.only(top: m['att'] != null ? 6 : 0), child: Text(text, style: const TextStyle(fontSize: 16))),
+                  ]),
+                ),
+              ),
+            );
+          },
+        )),
+        if (sending) const Padding(padding: EdgeInsets.all(6), child: CupertinoActivityIndicator()),
+        Container(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), color: kCard,
+          child: Row(children: [
+            CupertinoButton(padding: EdgeInsets.zero, onPressed: recording || sending ? null : attach, child: const Icon(CupertinoIcons.paperclip, size: 26)),
+            Expanded(child: recording
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)),
+                    child: Row(children: [
+                      const Icon(CupertinoIcons.circle_fill, color: kRed, size: 12),
+                      const SizedBox(width: 8),
+                      Text('${recSec ~/ 60}:${(recSec % 60).toString().padLeft(2, '0')}'),
+                      const SizedBox(width: 10),
+                      const Expanded(child: Text('اضغط للإيقاف والإرسال', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+                    ]))
+                : CupertinoTextField(controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)))),
+            if (hasText && !recording)
+              CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 34))
+            else
+              CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: sending ? null : toggleRec,
+                  child: Icon(recording ? CupertinoIcons.stop_circle_fill : CupertinoIcons.mic_circle_fill, size: 34, color: recording ? kRed : kAccent)),
+          ]),
+        ),
+      ])),
+    );
+  }
+}
+
+class ImageViewPage extends StatelessWidget {
+  final String url;
+  const ImageViewPage({super.key, required this.url});
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
-        child: SafeArea(child: Column(children: [
-          Expanded(child: ListView.builder(
-            reverse: true, padding: const EdgeInsets.all(12), itemCount: msgs.length,
-            itemBuilder: (_, i) {
-              final m = msgs[msgs.length - 1 - i];
-              final mine = m['userId'] == Api.user?['id'];
-              return Align(
-                alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-                child: GestureDetector(
-                  onLongPress: () async { try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { toast(context, 'مش مسموح'); } },
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 3), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .75),
-                    decoration: BoxDecoration(color: mine ? kAccent : kCard, borderRadius: BorderRadius.circular(18)),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      if (!mine) Text('${m['name']}${m['role'] == 'admin' ? ' 👑' : ''}', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-                      Text(m['text'], style: const TextStyle(fontSize: 16)),
-                    ]),
-                  ),
-                ),
-              );
-            },
-          )),
-          Container(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 8), color: kCard,
-            child: Row(children: [
-              Expanded(child: CupertinoTextField(controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)))),
-              CupertinoButton(padding: const EdgeInsets.only(right: 8), onPressed: send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 34)),
-            ]),
-          ),
-        ])),
+        backgroundColor: CupertinoColors.black,
+        navigationBar: const CupertinoNavigationBar(),
+        child: SafeArea(child: InteractiveViewer(child: Center(child: Image.network(url, headers: Api.authHeaders)))),
       );
 }
 
@@ -520,21 +693,106 @@ class _CrudListState extends State<CrudList> {
       ]);
 }
 
-class ConfigsTab extends StatelessWidget {
-  const ConfigsTab({super.key});
+class ConfigsTab extends StatefulWidget { const ConfigsTab({super.key}); @override State<ConfigsTab> createState() => _ConfigsTabState(); }
+class _ConfigsTabState extends State<ConfigsTab> {
+  List items = [];
   @override
-  Widget build(BuildContext c) => CrudList(
-        path: '/admin/configs', addLabel: 'كونفج جديد', copyLink: true,
-        title: (m) => '${m['name']} (${m['protocol']})',
-        sub: (m) => '${m['category']} • ${m['address']}:${m['port']} • ${tr('اضغط للنسخ')}',
-        dropdownKey: 'category', dropdownValues: const ['net', 'games', 'company'],
-        fields: const [
-          ['name', 'اسم الملف', ''], ['protocol', 'vless / vmess / trojan', 'vless'],
-          ['address', 'عنوان السيرفر', ''], ['port', 'البورت', '443'], ['uuid', 'UUID / كلمة السر', ''],
-          ['host', 'الهوست (شركة)', ''], ['sni', 'SNI', ''], ['path', 'Path', '/'], ['network', 'ws / tcp / grpc', 'ws'],
-          ['serverId', 'serverId (اختياري)', ''], ['rawLink', 'أو الصق لينك جاهز', ''],
+  void initState() { super.initState(); load(); }
+  Future<void> load() async { try { final r = await Api.get('/admin/configs'); if (mounted) setState(() => items = r); } catch (e) { if (mounted) toast(context, '$e'); } }
+
+  static const _labels = {
+    'name': 'اسم الملف', 'protocol': 'vless / vmess / trojan', 'address': 'عنوان السيرفر', 'port': 'البورت',
+    'uuid': 'UUID / كلمة السر', 'host': 'الهوست (شركة)', 'sni': 'SNI', 'path': 'Path', 'network': 'ws / tcp / grpc',
+    'security': 'tls / none (فاضي = تلقائي حسب البورت)', 'headerType': 'http لو payload على tcp (اختياري)',
+    'serverId': 'serverId (اختياري)', 'sshUser': 'يوزر SSH', 'sshPass': 'باسورد SSH',
+    'payload': 'Payload  مثال: GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]', 'proxyHost': 'بروكسي (اختياري)', 'proxyPort': 'بورت البروكسي',
+  };
+
+  Future<void> form(String type, {Map<String, String> init = const {}, String note = ''}) async {
+    final ssh = type == 'ssh';
+    final keys = ssh
+        ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort', 'serverId']
+        : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType', 'serverId'];
+    final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '8080'};
+    final ctl = {for (final k in keys) k: TextEditingController(text: init[k] ?? defs[k] ?? '')};
+    String cat = init['category'] ?? 'net', mode = init['mode'] ?? 'ssl';
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => StatefulBuilder(builder: (_, set) => CupertinoAlertDialog(
+      title: Text(ssh ? 'كونفج SSH جديد' : 'كونفج V2Ray جديد'),
+      content: SizedBox(height: 380, child: SingleChildScrollView(child: Column(children: [
+        if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(note, style: const TextStyle(color: kRed, fontSize: 12))),
+        const SizedBox(height: 8),
+        CupertinoSlidingSegmentedControl<String>(groupValue: cat, onValueChanged: (v) => set(() => cat = v ?? cat), children: const {
+          'net': Text('net', style: TextStyle(fontSize: 12)), 'games': Text('games', style: TextStyle(fontSize: 12)), 'company': Text('company', style: TextStyle(fontSize: 12))}),
+        if (ssh) ...[
+          const SizedBox(height: 8),
+          CupertinoSlidingSegmentedControl<String>(groupValue: mode, onValueChanged: (v) => set(() => mode = v ?? mode), children: const {
+            'ssl': Text('SSL', style: TextStyle(fontSize: 11)), 'payload': Text('Payload', style: TextStyle(fontSize: 11)),
+            'ssl_payload': Text('SSL+Payload', style: TextStyle(fontSize: 11)), 'direct': Text('مباشر', style: TextStyle(fontSize: 11))}),
         ],
-      );
+        for (final k in keys) Padding(padding: const EdgeInsets.only(top: 8),
+            child: CupertinoTextField(controller: ctl[k], placeholder: tr(_labels[k]!), maxLines: k == 'payload' ? 3 : 1)),
+      ]))),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('حفظ')),
+      ],
+    )));
+    if (ok != true) return;
+    final body = <String, dynamic>{
+      for (final k in keys) k: ctl[k]!.text.trim(),
+      'category': cat,
+      'protocol': ssh ? 'ssh' : ctl['protocol']!.text.trim().toLowerCase(),
+    };
+    if (ssh) body['mode'] = mode;
+    if (init['rawLink'] != null) body['rawLink'] = init['rawLink']!;
+    if (body['name'] == '') body['name'] = '${body['protocol']} ${body['address']}';
+    try { await Api.post('/admin/configs', body); load(); } catch (e) { if (mounted) toast(context, '$e'); }
+  }
+
+  Future<void> importLink() async {
+    final c = TextEditingController();
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('استيراد لينك'),
+      content: Padding(padding: const EdgeInsets.only(top: 10), child: CupertinoTextField(controller: c, maxLines: 5, placeholder: 'vless:// vmess:// trojan:// ssh://')),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('تفكيك')),
+      ],
+    ));
+    if (ok != true) return;
+    final r = parseConfigLink(c.text);
+    if (r == null) { if (mounted) toast(context, 'اللينك مش مفهوم'); return; }
+    final miss = missingFields(r).map(tr).toList();
+    if (!mounted) return;
+    form(r['protocol'] == 'ssh' ? 'ssh' : 'v2ray', init: r, note: miss.isEmpty ? '' : '${tr('ناقص')}: ${miss.join('، ')}');
+  }
+
+  @override
+  Widget build(BuildContext c) => ListView(children: [
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
+          Expanded(child: CupertinoButton.filled(padding: const EdgeInsets.symmetric(vertical: 10), onPressed: () => form('v2ray'), child: const Text('+ V2Ray', style: TextStyle(fontSize: 13)))),
+          const SizedBox(width: 6),
+          Expanded(child: CupertinoButton.filled(padding: const EdgeInsets.symmetric(vertical: 10), onPressed: () => form('ssh'), child: const Text('+ SSH', style: TextStyle(fontSize: 13)))),
+          const SizedBox(width: 6),
+          Expanded(child: CupertinoButton(color: kField, padding: const EdgeInsets.symmetric(vertical: 10), onPressed: importLink, child: const Text('استيراد لينك', style: TextStyle(fontSize: 13)))),
+        ])),
+        const SizedBox(height: 8),
+        if (items.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('لا يوجد عناصر', style: TextStyle(color: CupertinoColors.systemGrey)))),
+        CupertinoListSection.insetGrouped(children: [
+          for (final it in items)
+            Dismissible(
+              key: ValueKey(it['id']), direction: DismissDirection.endToStart,
+              background: Container(color: kRed, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), child: const Icon(CupertinoIcons.delete, color: CupertinoColors.white)),
+              onDismissed: (_) async { await Api.del('/admin/configs/${it['id']}'); load(); },
+              child: CupertinoListTile(
+                title: Text('${it['name']} (${it['protocol']})'),
+                subtitle: Text('${it['category']} • ${it['address']}:${it['port']}${it['protocol'] == 'ssh' ? ' • ${it['mode'] ?? ''}' : ''} • ${tr('اضغط للنسخ')}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                onTap: () { Clipboard.setData(ClipboardData(text: '${it['link']}')); toast(context, 'تم نسخ لينك الكونفج'); },
+                trailing: CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async { await Api.put('/admin/configs/${it['id']}', {'enabled': v}); load(); }),
+              ),
+            ),
+        ]),
+      ]);
 }
 
 class ServersTab extends StatelessWidget {

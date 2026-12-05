@@ -29,7 +29,7 @@ object LinkParser {
         }.toString()
     }
 
-    private fun stream(net: String, tls: Boolean, sni: String, host: String, path: String): JSONObject =
+    private fun stream(net: String, tls: Boolean, sni: String, host: String, path: String, headerType: String = "none"): JSONObject =
         JSONObject().apply {
             put("network", net)
             put("security", if (tls) "tls" else "none")
@@ -37,6 +37,8 @@ object LinkParser {
             when (net) {
                 "ws" -> put("wsSettings", JSONObject().put("path", path).put("headers", JSONObject().put("Host", host)))
                 "grpc" -> put("grpcSettings", JSONObject().put("serviceName", path.trim('/')))
+                "tcp" -> if (headerType == "http") put("tcpSettings", JSONObject().put("header", JSONObject().put("type", "http")
+                    .put("request", JSONObject().put("path", JSONArray().put(path)).put("headers", JSONObject().put("Host", JSONArray().put(host))))))
                 "httpupgrade" -> put("httpupgradeSettings", JSONObject().put("path", path).put("host", host))
             }
         }
@@ -57,7 +59,7 @@ object LinkParser {
         else
             JSONObject().put("servers", JSONArray().put(JSONObject().put("address", addr).put("port", port).put("password", id)))
         return JSONObject().put("protocol", proto).put("settings", settings)
-            .put("streamSettings", stream(net, tls, sni, host, path))
+            .put("streamSettings", stream(net, tls, sni, host, path, u.getQueryParameter("headerType") ?: "none"))
     }
 
     private fun vmess(link: String): JSONObject {
@@ -67,6 +69,6 @@ object LinkParser {
         val settings = JSONObject().put("vnext", JSONArray().put(JSONObject().put("address", addr).put("port", port)
             .put("users", JSONArray().put(JSONObject().put("id", j.getString("id")).put("alterId", j.optInt("aid", 0)).put("security", "auto")))))
         return JSONObject().put("protocol", "vmess").put("settings", settings).put("streamSettings",
-            stream(j.optString("net", "tcp"), j.optString("tls") == "tls", sni, j.optString("host").ifEmpty { sni }, j.optString("path", "/")))
+            stream(j.optString("net", "tcp"), j.optString("tls") == "tls", sni, j.optString("host").ifEmpty { sni }, j.optString("path", "/"), j.optString("type", "none")))
     }
 }

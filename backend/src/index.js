@@ -76,16 +76,30 @@ const auth = (req, res, next) => {
 const adminOnly = (req, res, next) => req.user.role === 'admin' ? next() : res.status(403).json({ error: 'admin only' });
 
 // ---------- توليد لينك الكونفج ----------
+const PLAIN_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095]; // بورتات بدون TLS
+// كونفج SSH بيتخزن كلينك واحد: ssh://user:pass@host:port?mode=..&sni=..&payload=..&proxy=host:port
+function buildSshLink(c) {
+  const q = new URLSearchParams();
+  q.set('mode', ['ssl', 'payload', 'ssl_payload', 'direct'].includes(c.mode) ? c.mode : 'ssl');
+  if (c.sni) q.set('sni', c.sni);
+  if (c.payload) q.set('payload', c.payload);
+  if (c.proxyHost) q.set('proxy', `${c.proxyHost}:${c.proxyPort || 8080}`);
+  return `ssh://${encodeURIComponent(c.sshUser || '')}:${encodeURIComponent(c.sshPass || '')}@${c.address}:${Number(c.port) || 22}?${q}#${encodeURIComponent(c.name || 'SSH')}`;
+}
 function buildLink(c) {
   if (c.rawLink) return c.rawLink;
+  if (c.protocol === 'ssh') return buildSshLink(c);
+  const port = Number(c.port) || 443;
+  const tls = c.security ? c.security === 'tls' : (c.tls === false ? false : !PLAIN_PORTS.includes(port));
+  const net = c.network || 'ws', http = c.headerType === 'http' && net === 'tcp';
   const sni = c.sni || c.host || c.address, host = c.host || sni, p = encodeURIComponent(c.path || '/');
   if (c.protocol === 'vmess') {
-    const j = { v: '2', ps: c.name, add: c.address, port: String(c.port), id: c.uuid, aid: '0', net: c.network || 'ws', type: 'none', host, path: c.path || '/', tls: c.tls === false ? '' : 'tls', sni };
+    const j = { v: '2', ps: c.name, add: c.address, port: String(port), id: c.uuid, aid: '0', net, type: http ? 'http' : 'none', host, path: c.path || '/', tls: tls ? 'tls' : '', sni: tls ? sni : '' };
     return 'vmess://' + Buffer.from(JSON.stringify(j)).toString('base64');
   }
-  if (c.protocol === 'trojan')
-    return `trojan://${c.uuid}@${c.address}:${c.port}?type=${c.network || 'ws'}&security=tls&sni=${sni}&host=${host}&path=${p}#${encodeURIComponent(c.name)}`;
-  return `vless://${c.uuid}@${c.address}:${c.port}?type=${c.network || 'ws'}&security=${c.tls === false ? 'none' : 'tls'}&sni=${sni}&host=${host}&path=${p}&encryption=none#${encodeURIComponent(c.name)}`;
+  const q = `type=${net}&security=${tls ? 'tls' : 'none'}${tls ? '&sni=' + sni : ''}&host=${host}&path=${p}${http ? '&headerType=http' : ''}`;
+  if (c.protocol === 'trojan') return `trojan://${c.uuid}@${c.address}:${port}?${q}#${encodeURIComponent(c.name)}`;
+  return `vless://${c.uuid}@${c.address}:${port}?${q}&encryption=none#${encodeURIComponent(c.name)}`;
 }
 
 // ---------- مستخدم ----------
@@ -99,8 +113,61 @@ app.post('/api/chat', auth, (req, res) => {
   const m = { id: uid(), userId: req.user.id, name: req.user.name, role: req.user.role, text, at: Date.now() };
   db.messages.push(m); if (db.messages.length > 500) db.messages.shift(); save(); res.json(m);
 });
+// ---------- مرفقات الدردشة (صور / ملفات / صوت) ----------
+// التخزين: لو STORAGE_CHAT_ID متحدد بنخزن في تليجرام (مناسب لـ Render)، وإلا في مجلد uploads/ على السيرفر
+const STORAGE_CHAT = process.env.STORAGE_CHAT_ID;
+const BOT = process.env.TELEGRAM_BOT_TOKEN;
+const UP_DIR = path.join(__dirname, '..', 'uploads');
+async function storeFile(id, buf, fileName, mime) {
+  if (STORAGE_CHAT && BOT) {
+    const fd = new FormData();
+    fd.append('chat_id', STORAGE_CHAT);
+    fd.append('document', new Blob([buf], { type: mime }), fileName);
+    const r = await fetch(`https://api.telegram.org/bot${BOT}/sendDocument`, { method: 'POST', body: fd }).then(x => x.json());
+    if (!r.ok) throw new Error(r.description || 'telegram');
+    const d = r.result.document || r.result.audio || r.result.voice || r.result.video || r.result.animation;
+    return { store: 'tg', tgFileId: d.file_id };
+  }
+  fs.mkdirSync(UP_DIR, { recursive: true });
+  fs.writeFileSync(path.join(UP_DIR, id), buf);
+  return { store: 'disk' };
+}
+app.post('/api/chat/upload', auth, express.raw({ type: () => true, limit: '16mb' }), async (req, res) => {
+  try {
+    const buf = req.body;
+    if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: 'الملف فاضي' });
+    const kind = ['image', 'audio', 'file'].includes(req.query.kind) ? req.query.kind : 'file';
+    const fileName = String(req.query.name || 'file').replace(/[\\/\r\n]/g, '_').slice(0, 100);
+    const mime = String(req.headers['x-mime'] || 'application/octet-stream').slice(0, 100);
+    const fid = uid();
+    const stored = await storeFile(fid, buf, fileName, mime);
+    const m = { id: uid(), userId: req.user.id, name: req.user.name, role: req.user.role, text: String(req.query.caption || '').slice(0, 300), at: Date.now(),
+      att: { id: fid, kind, name: fileName, size: buf.length, mime, ...stored } };
+    db.messages.push(m); if (db.messages.length > 500) db.messages.shift(); save(); res.json(m);
+  } catch (e) { res.status(500).json({ error: 'فشل الرفع: ' + e.message }); }
+});
+app.get('/api/files/:id', auth, async (req, res) => {
+  const m = db.messages.find(x => x.att && x.att.id === req.params.id);
+  if (!m) return res.status(404).end();
+  const a = m.att;
+  res.setHeader('Content-Type', a.mime || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(a.name)}`);
+  try {
+    if (a.store === 'tg') {
+      const gf = await fetch(`https://api.telegram.org/bot${BOT}/getFile?file_id=${a.tgFileId}`).then(x => x.json());
+      if (!gf.ok) return res.status(502).end();
+      const r = await fetch(`https://api.telegram.org/file/bot${BOT}/${gf.result.file_path}`);
+      return res.send(Buffer.from(await r.arrayBuffer()));
+    }
+    const f = path.join(UP_DIR, a.id);
+    if (!fs.existsSync(f)) return res.status(404).end();
+    fs.createReadStream(f).pipe(res);
+  } catch { res.status(500).end(); }
+});
 app.delete('/api/chat/:id', auth, (req, res) => {
   if (req.user.role !== 'admin' && db.settings.chatModerator !== req.user.id) return res.status(403).end();
+  const gone = db.messages.find(m => m.id === req.params.id);
+  if (gone && gone.att && gone.att.store === 'disk') fs.unlink(path.join(UP_DIR, gone.att.id), () => {});
   db.messages = db.messages.filter(m => m.id !== req.params.id); save(); res.json({ ok: true });
 });
 
@@ -130,7 +197,7 @@ for (const key of ['configs', 'servers', 'hosts']) {
   A.get('/' + key, (req, res) => res.json(db[key]));
   A.post('/' + key, (req, res) => {
     const it = { id: uid(), enabled: true, ...req.body };
-    if (key === 'configs') { it.port = Number(it.port) || 443; it.link = buildLink(it); }
+    if (key === 'configs') { it.port = Number(it.port) || (it.protocol === 'ssh' ? 22 : 443); it.link = buildLink(it); }
     db[key].push(it); save(); res.json(it); });
   A.put('/' + key + '/:id', (req, res) => {
     const i = db[key].findIndex(x => x.id === req.params.id); if (i < 0) return res.status(404).end();

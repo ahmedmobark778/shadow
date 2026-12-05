@@ -1,0 +1,220 @@
+package PKG
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.os.Build
+import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.SocketFactory
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * نفق SSH: [TCP أو بروكسي] -> [TLS بـ SNI] -> [payload] -> SSH -> SOCKS5 محلي على 127.0.0.1:10808
+ * mode: ssl | payload | ssl_payload | direct
+ * رابط الكونفج: ssh://user:pass@host:port?mode=..&sni=..&payload=..&proxy=host:port
+ */
+class SshEngine(private val link: String) {
+    companion object { const val SOCKS_PORT = 10808 }
+
+    private var session: Session? = null
+    private var server: ServerSocket? = null
+    @Volatile private var running = false
+
+    fun start() {
+        val u = Uri.parse(link)
+        val host = u.host ?: throw IllegalArgumentException("عنوان السيرفر ناقص")
+        val port = if (u.port > 0) u.port else 22
+        val enc = u.encodedUserInfo ?: ""
+        val user = Uri.decode(enc.substringBefore(':'))
+        val pass = Uri.decode(enc.substringAfter(':', ""))
+        val mode = u.getQueryParameter("mode") ?: "ssl"
+        val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
+        val payload = u.getQueryParameter("payload") ?: ""
+        val proxy = u.getQueryParameter("proxy")?.takeIf { it.contains(":") }
+
+        val useSsl = mode == "ssl" || mode == "ssl_payload"
+        val usePayload = (mode == "payload" || mode == "ssl_payload") && payload.isNotBlank()
+
+        // 1) TCP: مباشر أو عن طريق بروكسي (الـ payload هو اللي بيطلب من البروكسي يوصّل للسيرفر)
+        val tHost = proxy?.substringBeforeLast(':') ?: host
+        val tPort = proxy?.substringAfterLast(':')?.toIntOrNull() ?: port
+        var sock = Socket()
+        sock.tcpNoDelay = true
+        sock.connect(InetSocketAddress(tHost, tPort), 15000)
+
+        // 2) TLS بالـ SNI المطلوب
+        if (useSsl) sock = tls(sock, sni, tPort)
+
+        // 3) payload
+        var ins: InputStream = sock.getInputStream()
+        val outs: OutputStream = sock.getOutputStream()
+        if (usePayload) ins = sendPayload(sock, ins, outs, payload, host, port)
+
+        // 4) SSH فوق السوكيت الجاهز
+        val finalIn = ins
+        val finalSock = sock
+        val jsch = JSch()
+        val s = jsch.getSession(user, host, port)
+        s.setSocketFactory(object : SocketFactory {
+            override fun createSocket(h: String?, p: Int): Socket = finalSock
+            override fun getInputStream(so: Socket?): InputStream = finalIn
+            override fun getOutputStream(so: Socket?): OutputStream = outs
+        })
+        s.setPassword(pass)
+        s.setConfig("StrictHostKeyChecking", "no")
+        s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+        // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
+        s.setConfig("server_host_key", JSch.getConfig("server_host_key") + ",ssh-rsa,ssh-dss")
+        s.setConfig("kex", JSch.getConfig("kex") + ",diffie-hellman-group14-sha1,diffie-hellman-group1-sha1")
+        s.setServerAliveInterval(25000)
+        s.setServerAliveCountMax(4)
+        s.connect(25000)
+        session = s
+
+        running = true
+        val ss = ServerSocket()
+        ss.reuseAddress = true
+        ss.bind(InetSocketAddress("127.0.0.1", SOCKS_PORT))
+        server = ss
+        Thread { acceptLoop(ss, s) }.start()
+    }
+
+    fun stop() {
+        running = false
+        try { server?.close() } catch (_: Throwable) {}
+        try { session?.disconnect() } catch (_: Throwable) {}
+        server = null; session = null
+    }
+
+    // ---------- TLS (بدون التحقق من الشهادة: SNI الوهمي بيبوّظ التحقق، وأمان الاتصال من SSH نفسه) ----------
+    @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")
+    private fun tls(raw: Socket, sni: String, port: Int): Socket {
+        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+            override fun checkClientTrusted(c: Array<X509Certificate>?, a: String?) {}
+            override fun checkServerTrusted(c: Array<X509Certificate>?, a: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+        })
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(null, trustAll, SecureRandom())
+        val s = ctx.socketFactory.createSocket(raw, sni, port, true) as SSLSocket
+        if (Build.VERSION.SDK_INT >= 24) {
+            val p = s.sslParameters
+            p.serverNames = listOf(SNIHostName(sni))
+            s.sslParameters = p
+        }
+        s.startHandshake()
+        return s
+    }
+
+    // ---------- Payload ----------
+    private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int): InputStream {
+        val p = payload
+            .replace("[crlf]", "\r\n").replace("[cr]", "\r").replace("[lf]", "\n")
+            .replace("[host_port]", "$host:$port").replace("[host]", host).replace("[port]", port.toString())
+            .replace("[protocol]", "HTTP/1.1").replace("[ua]", "Mozilla/5.0")
+        outs.write(p.toByteArray(Charsets.ISO_8859_1))
+        outs.flush()
+
+        // لو الرد بيبدأ بـ HTTP/ (200 أو 101) نستهلك الهيدر، ولو بيبدأ بـ SSH- نرجّعه للـ SSH
+        val pin = PushbackInputStream(ins0, 16)
+        sock.soTimeout = 8000
+        try {
+            var rounds = 0
+            while (rounds < 4) {
+                val head = ByteArray(5)
+                var n = 0
+                while (n < 5) { val r = pin.read(head, n, 5 - n); if (r < 0) break; n += r }
+                if (n > 0) pin.unread(head, 0, n)
+                if (n < 5 || String(head, Charsets.ISO_8859_1) != "HTTP/") break
+                readHeaders(pin)
+                rounds++
+                sock.soTimeout = 3000
+            }
+        } catch (_: java.net.SocketTimeoutException) {
+            // مفيش رد إضافي: نكمل على SSH
+        }
+        sock.soTimeout = 0
+        return pin
+    }
+
+    private fun readHeaders(i: InputStream) {
+        var state = 0
+        while (true) {
+            val b = i.read()
+            if (b < 0) return
+            state = when {
+                b == '\r'.code && (state == 0 || state == 2) -> state + 1
+                b == '\n'.code && (state == 1 || state == 3) -> state + 1
+                else -> 0
+            }
+            if (state == 4) return
+        }
+    }
+
+    // ---------- SOCKS5 محلي فوق قنوات SSH (TCP بس) ----------
+    private fun acceptLoop(ss: ServerSocket, s: Session) {
+        while (running) {
+            val c = try { ss.accept() } catch (_: Throwable) { break }
+            Thread { handle(c, s) }.start()
+        }
+    }
+
+    private fun readN(i: InputStream, n: Int): ByteArray {
+        val b = ByteArray(n); var off = 0
+        while (off < n) { val r = i.read(b, off, n - off); if (r < 0) throw java.io.IOException("eof"); off += r }
+        return b
+    }
+
+    private fun reply(o: OutputStream, code: Int) {
+        o.write(byteArrayOf(5, code.toByte(), 0, 1, 0, 0, 0, 0, 0, 0)); o.flush()
+    }
+
+    private fun handle(c: Socket, s: Session) {
+        try {
+            c.tcpNoDelay = true
+            val ci = c.getInputStream(); val co = c.getOutputStream()
+            if (ci.read() != 5) { c.close(); return }
+            readN(ci, ci.read())
+            co.write(byteArrayOf(5, 0)); co.flush()
+            val hdr = readN(ci, 4)
+            val cmd = hdr[1].toInt()
+            val host = when (hdr[3].toInt()) {
+                1 -> InetAddress.getByAddress(readN(ci, 4)).hostAddress
+                3 -> String(readN(ci, ci.read()), Charsets.ISO_8859_1)
+                4 -> InetAddress.getByAddress(readN(ci, 16)).hostAddress
+                else -> { reply(co, 8); c.close(); return }
+            } ?: run { reply(co, 1); c.close(); return }
+            val pb = readN(ci, 2)
+            val port = ((pb[0].toInt() and 0xff) shl 8) or (pb[1].toInt() and 0xff)
+            if (cmd != 1) { reply(co, 7); c.close(); return } // UDP غير مدعوم عبر SSH
+
+            val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            ch.setHost(host); ch.setPort(port)
+            val rin = ch.inputStream; val rout = ch.outputStream
+            try { ch.connect(15000) } catch (e: Throwable) { reply(co, 5); c.close(); return }
+            reply(co, 0)
+
+            val t = Thread { try { ci.copyTo(rout); rout.flush() } catch (_: Throwable) {} finally { try { ch.disconnect() } catch (_: Throwable) {} } }
+            t.start()
+            try { rin.copyTo(co) } catch (_: Throwable) {}
+            try { c.close() } catch (_: Throwable) {}
+            try { ch.disconnect() } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            try { c.close() } catch (_: Throwable) {}
+        }
+    }
+}
