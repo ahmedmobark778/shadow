@@ -12,7 +12,7 @@ cp "$ROOT/android_native/TProxyService.kt" android/app/src/main/kotlin/com/v2ray
 if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi
 if [ -d "$ROOT/native/icons" ]; then cp -r "$ROOT/native/icons/." android/app/src/main/res/; fi
 python3 - <<PY
-import re,glob
+import re,glob,os
 m=open('android/app/src/main/AndroidManifest.xml').read()
 if 'ShadowVpnService' not in m:
     perms='''<uses-permission android:name="android.permission.INTERNET"/>
@@ -39,6 +39,36 @@ if 'shadowterminal' not in m:
         '''
     m=m.replace('</activity>',link+'</activity>',1)
     open('android/app/src/main/AndroidManifest.xml','w').write(m)
+
+KTS_PATCH = """// shadow-compilesdk: بعض الـ plugins قديمة ومترجمة بـ compileSdk أقل من المطلوب
+subprojects {
+    afterEvaluate {
+        val ext = extensions.findByName("android")
+        if (ext != null) {
+            val cur = try { ext.javaClass.getMethod("getCompileSdk").invoke(ext) as? Int } catch (e: Throwable) { null }
+            if (cur == null || cur < 36) {
+                try { ext.javaClass.getMethod("setCompileSdk", Int::class.javaObjectType).invoke(ext, 36) }
+                catch (e: Throwable) { try { ext.javaClass.getMethod("compileSdkVersion", Int::class.javaPrimitiveType).invoke(ext, 36) } catch (e2: Throwable) {} }
+            }
+        }
+    }
+}
+
+"""
+GROOVY_PATCH = """// shadow-compilesdk
+subprojects {
+    afterEvaluate { p ->
+        if (p.hasProperty('android')) {
+            try { if (p.android.compileSdkVersion == null || p.android.compileSdkVersion.replace('android-', '').toInteger() < 36) { p.android.compileSdkVersion 36 } } catch (Throwable t) { try { p.android.compileSdkVersion 36 } catch (Throwable t2) {} }
+        }
+    }
+}
+
+"""
+for rg,patch in (('android/build.gradle.kts',KTS_PATCH),('android/build.gradle',GROOVY_PATCH)):
+    if os.path.exists(rg):
+        t=open(rg).read()
+        if 'shadow-compilesdk' not in t: open(rg,'w').write(patch+t)
 for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()
     if 'libv2ray.aar' not in s:

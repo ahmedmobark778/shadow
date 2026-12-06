@@ -7,7 +7,7 @@ import 'api.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -411,21 +411,23 @@ class _ChatPageState extends State<ChatPage> {
     if (mounted) setState(() => sending = false);
   }
 
-  Future<void> pick(FileType type, String kind) async {
+  Future<void> pick(String type, String kind) async {
     try {
-      final r = await FilePicker.platform.pickFiles(type: type, withData: true);
-      final f = r?.files.single;
+      final groups = type == 'image'
+          ? [const XTypeGroup(label: 'images', mimeTypes: ['image/*'])]
+          : (type == 'video' ? [const XTypeGroup(label: 'videos', mimeTypes: ['video/*'])] : <XTypeGroup>[]);
+      final f = await openFile(acceptedTypeGroups: groups);
       if (f == null) return;
-      final bytes = f.bytes ?? await File(f.path!).readAsBytes();
+      final bytes = await f.readAsBytes();
       await _upload(kind, f.name, _mime(f.name), bytes);
     } catch (e) { if (mounted) toast(context, 'خطأ: $e'); }
   }
 
   Future<void> attach() async {
     final v = await sheet<String>(context, 'إرفاق', const [MapEntry('صورة', 'image'), MapEntry('فيديو', 'video'), MapEntry('ملف', 'file')]);
-    if (v == 'image') pick(FileType.image, 'image');
-    if (v == 'video') pick(FileType.video, 'file');
-    if (v == 'file') pick(FileType.any, 'file');
+    if (v == 'image') pick('image', 'image');
+    if (v == 'video') pick('video', 'file');
+    if (v == 'file') pick('any', 'file');
   }
 
   Future<void> toggleRec() async {
