@@ -41,3 +41,6 @@ flutter pub get && flutter run
 - **كونفج SSH:** من لوحة الأدمين ← كونفج ← "+ SSH": الوضع SSL أو Payload أو SSL+Payload أو مباشر. الـ Payload بيدعم `[crlf]` و`[host]` و`[port]` و`[host_port]` و`[protocol]`.
 - **استيراد لينك:** "استيراد لينك" بيفكّ vless/vmess/trojan/ssh ويعرض الحقول، والناقص بيفضل فاضي ومكتوب فوق.
 - **الدردشة:** صور وفيديو وملفات (حد أقصى 15 ميجا) وتسجيل صوت. على Render لازم `STORAGE_CHAT_ID` عشان الملفات ما تضيعش.
+
+## حقوق
+المطوّر: ahmedmobark — قناة واتساب: https://whatsapp.com/channel/0029Vb7Tdre8qJ01I3DioT01 — تليجرام: https://t.me/SE_EH0

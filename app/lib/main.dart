@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/cupertino.dart' hide Text;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -201,6 +202,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const SizedBox(height: 40),
               CupertinoTextField(controller: url, placeholder: tr('عنوان السيرفر'), padding: const EdgeInsets.all(12),
                   style: const TextStyle(fontSize: 13, color: CupertinoColors.white), decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(10))),
+              const SizedBox(height: 26),
+              const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
             ]),
           )),
         ]),
@@ -230,47 +233,51 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   static const ch = MethodChannel('shadow/vpn');
-  List configs = [], servers = [];
-  Map? cfg, srv;
-  final Map<String, int?> pings = {};
+  List configs = [];
+  Map? cfg;
   String ann = '';
   bool connected = false, busy = false;
-  Timer? tick;
+  Timer? tick, auto, syncTimer;
   final sw = Stopwatch();
 
-  Timer? auto;
   @override
-  void initState() { super.initState(); load(); auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(); }); }
-  @override
-  void dispose() { tick?.cancel(); auto?.cancel(); super.dispose(); }
+  void initState() {
+    super.initState();
+    load();
+    _sync();
+    auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(); });
+    syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
+  }
 
-  List get _filtered => srv == null
-      ? configs
-      : configs.where((c) => c['serverId'] == null || c['serverId'] == '' || c['serverId'] == srv!['id']).toList();
+  @override
+  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); super.dispose(); }
 
   Future<void> load() async {
     try {
-      final prevSrv = srv?['id'], prevCfg = cfg?['id'];
-      final r = await Future.wait([Api.get('/configs'), Api.get('/servers'), Api.get('/announcement')]);
+      final prev = cfg?['id'];
+      final r = await Future.wait([Api.get('/configs'), Api.get('/announcement')]);
       if (!mounted) return;
       setState(() {
-        configs = r[0]; servers = r[1]; ann = (r[2]['announcement'] ?? '').toString();
-        srv = servers.cast<Map?>().firstWhere((x) => x!['id'] == prevSrv, orElse: () => servers.isNotEmpty ? servers.first as Map : null);
-        final f = _filtered;
-        cfg = f.cast<Map?>().firstWhere((x) => x!['id'] == prevCfg, orElse: () => f.isNotEmpty ? f.first as Map : null);
+        configs = r[0];
+        ann = (r[1]['announcement'] ?? '').toString();
+        cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
       });
-      for (final s in servers) { _ping(s); }
     } catch (e) { if (mounted) toast(context, 'فشل التحميل: $e'); }
   }
 
-  Future<void> _ping(Map s) async {
-    final t = Stopwatch()..start();
-    int? ms;
+  // بيزامن حالة الزرار مع حالة خدمة الـ VPN الفعلية (لو النفق وقع بنعرف)
+  Future<void> _sync() async {
+    if (busy) return;
     try {
-      final sock = await Socket.connect(s['address'], int.tryParse('${s['port']}') ?? 443, timeout: const Duration(seconds: 3));
-      sock.destroy(); ms = t.elapsedMilliseconds;
+      final r = await ch.invokeMethod('status');
+      final running = r is Map && r['running'] == true;
+      if (running != connected && mounted) {
+        final err = (r is Map && r['error'] != null) ? '${r['error']}' : null;
+        final wasConnected = connected;
+        setState(() => _set(running));
+        if (wasConnected && !running && err != null) toast(context, 'انقطع الاتصال: $err');
+      }
     } catch (_) {}
-    if (mounted) setState(() => pings['${s['id']}'] = ms ?? -1);
   }
 
   Future<void> toggle() async {
@@ -278,7 +285,7 @@ class _ConnectPageState extends State<ConnectPage> {
     setState(() => busy = true);
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
-      else { await ch.invokeMethod('connect', {'link': cfg!['link'], 'server': srv?['address']}); _set(true); }
+      else { await ch.invokeMethod('connect', {'link': cfg!['link']}); _set(true); }
     } on MissingPluginException {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
@@ -290,18 +297,19 @@ class _ConnectPageState extends State<ConnectPage> {
 
   void _set(bool v) {
     connected = v; tick?.cancel();
-    if (v) { sw..reset()..start(); tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {})); }
+    if (v) { sw..reset()..start(); tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); }); }
     else { sw.stop(); }
   }
 
-  Widget _row(IconData i, String t, String v, VoidCallback? f, {Widget? extra}) => CupertinoListTile(
-        leading: Icon(i, color: kAccent), title: Text(t), additionalInfo: Text(v, overflow: TextOverflow.ellipsis),
-        trailing: extra ?? const CupertinoListTileChevron(), onTap: f);
+  String _info(Map x) {
+    final p = '${x['protocol']}'.toUpperCase();
+    final mode = x['protocol'] == 'ssh' && '${x['mode'] ?? ''}'.isNotEmpty ? ' • ${x['mode']}' : '';
+    return '$p$mode • ${x['address']}:${x['port']}';
+  }
 
   @override
   Widget build(BuildContext c) {
     final col = connected ? kGreen : kAccent;
-    final p = srv == null ? null : pings['${srv!['id']}'];
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Shadow Tunnel'),
@@ -314,20 +322,18 @@ class _ConnectPageState extends State<ConnectPage> {
         SliverList(delegate: SliverChildListDelegate([
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
           CupertinoListSection.insetGrouped(children: [
-            _row(CupertinoIcons.doc_text, 'الملف', cfg?['name'] ?? 'اختر', connected ? null : () async {
-              await load();
-              if (_filtered.isEmpty) return;
-              final r = await sheet<Map>(context, 'اختر الملف', [for (final x in _filtered) MapEntry('${x['name']} • ${x['category'] ?? ''}', x as Map)]);
-              if (r != null) setState(() => cfg = r);
-            }),
-            _row(CupertinoIcons.cloud, 'السيرفرات', srv?['name'] ?? 'اختر', connected ? null : () async {
-              await load();
-              if (servers.isEmpty) return;
-              final r = await sheet<Map>(context, 'اختر السيرفر', [
-                for (final x in servers) MapEntry('${x['name']}  ${pings['${x['id']}'] == null ? '…' : (pings['${x['id']}']! < 0 ? '✕' : '${pings['${x['id']}']}ms')}', x as Map)]);
-              if (r != null) setState(() { srv = r; cfg = _filtered.isNotEmpty ? _filtered.first : null; });
-            }, extra: Text(p == null ? '' : (p < 0 ? 'غير متاح' : '$p ms'),
-                style: TextStyle(color: p == null || p < 0 ? kRed : kGreen, fontSize: 13))),
+            CupertinoListTile(
+              leading: Icon(cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill, color: kAccent),
+              title: Text('${cfg?['name'] ?? 'اختر'}'),
+              subtitle: cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: const CupertinoListTileChevron(),
+              onTap: connected ? null : () async {
+                await load();
+                if (configs.isEmpty) { if (mounted) toast(context, 'لا يوجد عناصر'); return; }
+                final r = await sheet<Map>(context, 'اختر الملف', [for (final x in configs) MapEntry('${x['name']}  •  ${x['category'] ?? ''}', x as Map)]);
+                if (r != null) setState(() => cfg = r);
+              },
+            ),
           ]),
           const SizedBox(height: 40),
           Center(child: GestureDetector(
@@ -350,6 +356,12 @@ class _ConnectPageState extends State<ConnectPage> {
           const SizedBox(height: 22),
           Center(child: Text(connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
+          const SizedBox(height: 30),
+          Center(child: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
+            child: const Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+          )),
         ])),
       ]))]),
     );
@@ -367,11 +379,14 @@ class _ChatPageState extends State<ChatPage> {
   List msgs = [];
   final t = TextEditingController();
   Timer? timer, recTimer;
-  final rec = AudioRecorder();
+  AudioRecorder? rec;
   final player = AudioPlayer();
+  final Map<String, Uint8List> _cache = {};
   bool recording = false, sending = false;
   int recSec = 0;
   String? playingId;
+  PlayerState pstate = PlayerState.stopped;
+  Duration pos = Duration.zero, dur = Duration.zero;
 
   @override
   void initState() {
@@ -379,14 +394,17 @@ class _ChatPageState extends State<ChatPage> {
     load();
     timer = Timer.periodic(const Duration(seconds: 4), (_) => load());
     t.addListener(() { if (mounted) setState(() {}); });
-    player.onPlayerComplete.listen((_) { if (mounted) setState(() => playingId = null); });
+    player.setReleaseMode(ReleaseMode.stop);
+    player.onPlayerStateChanged.listen((s) { if (mounted) setState(() => pstate = s); });
+    player.onPositionChanged.listen((d) { if (mounted) setState(() => pos = d); });
+    player.onDurationChanged.listen((d) { if (mounted) setState(() => dur = d); });
   }
 
   @override
   void dispose() {
     timer?.cancel();
     recTimer?.cancel();
-    rec.dispose();
+    rec?.dispose();
     player.dispose();
     super.dispose();
   }
@@ -411,10 +429,26 @@ class _ChatPageState extends State<ChatPage> {
     return b > 1048576 ? '${(b / 1048576).toStringAsFixed(1)} MB' : '${(b / 1024).toStringAsFixed(0)} KB';
   }
 
+  String _hm(DateTime d) => '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  String _dur(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+  String _dayLabel(DateTime d) {
+    final n = DateTime.now();
+    bool same(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
+    if (same(d, n)) return tr('اليوم');
+    if (same(d, n.subtract(const Duration(days: 1)))) return tr('أمس');
+    return '${d.day}/${d.month}/${d.year}';
+  }
+
+  Color _nameColor(String id) {
+    const cols = [Color(0xFFFF9F0A), Color(0xFF30D158), Color(0xFFBF5AF2), Color(0xFF64D2FF), Color(0xFFFF6482)];
+    return cols[id.hashCode.abs() % cols.length];
+  }
+
   Future<void> _upload(String kind, String name, String mime, List<int> bytes) async {
     if (bytes.length > 15 * 1024 * 1024) { if (mounted) toast(context, 'الحد الأقصى للملف 15 ميجا'); return; }
     setState(() => sending = true);
-    try { await Api.upload(kind, name, mime, bytes, caption: t.text.trim()); t.clear(); await load(); }
+    try { await Api.upload(kind, name, mime, bytes, caption: kind == 'audio' ? '' : t.text.trim()); if (kind != 'audio') t.clear(); await load(); }
     catch (e) { if (mounted) toast(context, 'فشل الرفع: $e'); }
     if (mounted) setState(() => sending = false);
   }
@@ -438,35 +472,51 @@ class _ChatPageState extends State<ChatPage> {
     if (v == 'file') pick('any', 'file');
   }
 
-  Future<void> toggleRec() async {
+  // ---------- تسجيل صوت: مسجّل جديد في كل مرة عشان ما يعلقش بعد أول تسجيل ----------
+  Future<void> startRec() async {
     try {
-      if (recording) {
-        recTimer?.cancel();
-        final p = await rec.stop();
-        setState(() => recording = false);
-        if (p == null) return;
-        final bytes = await File(p).readAsBytes();
-        await _upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes);
-        return;
-      }
-      if (!await rec.hasPermission()) { if (mounted) toast(context, 'محتاج إذن الميكروفون'); return; }
+      final r = AudioRecorder();
+      if (!await r.hasPermission()) { await r.dispose(); if (mounted) toast(context, 'محتاج إذن الميكروفون'); return; }
       final dir = await getTemporaryDirectory();
-      await rec.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 32000, sampleRate: 22050),
+      await r.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 44100),
           path: '${dir.path}/vn_${DateTime.now().millisecondsSinceEpoch}.m4a');
-      recSec = 0;
-      recTimer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => recSec++));
-      setState(() => recording = true);
-    } catch (e) { setState(() => recording = false); if (mounted) toast(context, 'خطأ: $e'); }
+      rec = r; recSec = 0;
+      recTimer?.cancel();
+      recTimer = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() => recSec++); });
+      if (mounted) setState(() => recording = true);
+    } catch (e) { if (mounted) { setState(() => recording = false); toast(context, 'خطأ: $e'); } }
   }
 
-  Future<void> _play(Map a) async {
+  Future<void> stopRec({bool send = true}) async {
+    recTimer?.cancel();
+    final r = rec; rec = null;
+    final secs = recSec;
+    if (mounted) setState(() => recording = false);
+    if (r == null) return;
     try {
-      if (playingId == a['id']) { await player.stop(); setState(() => playingId = null); return; }
-      final bytes = await Api.fileBytes('${a['id']}');
+      final p = await r.stop();
+      await r.dispose();
+      if (!send || p == null) return;
+      if (secs < 1) { if (mounted) toast(context, 'التسجيل قصير جداً'); return; }
+      final bytes = await File(p).readAsBytes();
+      if (bytes.isEmpty) { if (mounted) toast(context, 'التسجيل فاضي'); return; }
+      await _upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes);
+      try { await File(p).delete(); } catch (_) {}
+    } catch (e) { if (mounted) toast(context, 'خطأ: $e'); }
+  }
+
+  // ---------- تشغيل صوت: تشغيل / إيقاف مؤقت / استكمال / إعادة بعد الانتهاء ----------
+  Future<void> _togglePlay(Map a) async {
+    final id = '${a['id']}';
+    try {
+      if (playingId == id && pstate == PlayerState.playing) { await player.pause(); return; }
+      if (playingId == id && pstate == PlayerState.paused) { await player.resume(); return; }
       await player.stop();
-      await player.play(BytesSource(bytes));
-      setState(() => playingId = '${a['id']}');
-    } catch (e) { if (mounted) toast(context, '$e'); }
+      final bytes = _cache[id] ?? await Api.fileBytes(id);
+      _cache[id] = bytes;
+      if (mounted) setState(() { playingId = id; pos = Duration.zero; dur = Duration.zero; });
+      await player.play(BytesSource(bytes, mimeType: 'audio/mp4'));
+    } catch (e) { if (mounted) toast(context, 'تعذر تشغيل الصوت: $e'); }
   }
 
   Future<void> _open(Map a) async {
@@ -479,94 +529,186 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) { if (mounted) toast(context, '$e'); }
   }
 
-  Widget _att(Map m) {
+  Future<void> _actions(Map m) async {
+    final text = '${m['text'] ?? ''}';
+    final v = await sheet<String>(context, 'الرسالة', [
+      if (text.isNotEmpty) const MapEntry('نسخ', 'copy'),
+      const MapEntry('حذف', 'del'),
+    ]);
+    if (v == 'copy') { Clipboard.setData(ClipboardData(text: text)); if (mounted) toast(context, 'تم النسخ'); }
+    if (v == 'del') {
+      try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { if (mounted) toast(context, 'مش مسموح'); }
+    }
+  }
+
+  Widget _att(Map m, bool mine) {
     final a = Map<String, dynamic>.from(m['att']);
     final url = '${Api.base}/api/files/${a['id']}';
+    final fg = mine ? CupertinoColors.white : kAccent;
+    final sub = mine ? CupertinoColors.white.withOpacity(.75) : CupertinoColors.systemGrey;
     if (a['kind'] == 'image') {
       return GestureDetector(
         onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ImageViewPage(url: url))),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Image.network(url, headers: Api.authHeaders, width: 220, fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(width: 220, height: 80, child: Icon(CupertinoIcons.photo))),
+          borderRadius: BorderRadius.circular(14),
+          child: Image.network(url, headers: Api.authHeaders, width: 230, fit: BoxFit.cover,
+              loadingBuilder: (_, w, p) => p == null ? w : const SizedBox(width: 230, height: 120, child: Center(child: CupertinoActivityIndicator())),
+              errorBuilder: (_, __, ___) => const SizedBox(width: 230, height: 80, child: Icon(CupertinoIcons.photo))),
         ),
       );
     }
     if (a['kind'] == 'audio') {
-      final playing = playingId == a['id'];
-      return GestureDetector(
-        onTap: () => _play(a),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(playing ? CupertinoIcons.pause_circle_fill : CupertinoIcons.play_circle_fill, size: 36),
+      final id = '${a['id']}';
+      final active = playingId == id;
+      final playing = active && pstate == PlayerState.playing;
+      final hasDur = active && dur.inMilliseconds > 0;
+      final v = hasDur ? (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0).toDouble() : 0.0;
+      return SizedBox(
+        width: 220,
+        child: Row(children: [
+          GestureDetector(
+            onTap: () => _togglePlay(a),
+            child: Icon(playing ? CupertinoIcons.pause_circle_fill : CupertinoIcons.play_circle_fill, size: 42, color: fg),
+          ),
           const SizedBox(width: 8),
-          const Text('رسالة صوتية'),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Stack(children: [
+              Container(height: 4, decoration: BoxDecoration(color: fg.withOpacity(.3), borderRadius: BorderRadius.circular(2))),
+              FractionallySizedBox(widthFactor: v, child: Container(height: 4, decoration: BoxDecoration(color: fg, borderRadius: BorderRadius.circular(2)))),
+            ]),
+            const SizedBox(height: 5),
+            Text(hasDur ? '${_dur(pos)} / ${_dur(dur)}' : tr('رسالة صوتية'), style: TextStyle(fontSize: 11, color: sub)),
+          ])),
         ]),
       );
     }
     return GestureDetector(
       onTap: () => _open(a),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(CupertinoIcons.doc_fill),
-        const SizedBox(width: 8),
-        Flexible(child: Text('${a['name']} • ${_size(a['size'])}', maxLines: 2, overflow: TextOverflow.ellipsis)),
-      ]),
+      child: SizedBox(
+        width: 230,
+        child: Row(children: [
+          Container(
+            width: 42, height: 42,
+            decoration: BoxDecoration(color: fg.withOpacity(.18), borderRadius: BorderRadius.circular(10)),
+            child: Icon(CupertinoIcons.doc_fill, color: fg),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${a['name']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+            Text(_size(a['size']), style: TextStyle(fontSize: 11, color: sub)),
+          ])),
+        ]),
+      ),
     );
+  }
+
+  Widget _msg(int idx, dynamic myId) {
+    final m = msgs[idx] as Map;
+    final prev = idx > 0 ? msgs[idx - 1] as Map : null;
+    final mine = m['userId'] == myId;
+    final d = DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0);
+    final pd = prev == null ? null : DateTime.fromMillisecondsSinceEpoch((prev['at'] as num?)?.toInt() ?? 0);
+    final newDay = pd == null || pd.year != d.year || pd.month != d.month || pd.day != d.day;
+    final showName = !mine && (newDay || prev!['userId'] != m['userId']);
+    final text = '${m['text'] ?? ''}';
+    final hasAtt = m['att'] != null;
+    final isImg = hasAtt && m['att']['kind'] == 'image';
+    return Column(children: [
+      if (newDay)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(10)),
+            child: Text(_dayLabel(d), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+          ),
+        ),
+      Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: GestureDetector(
+          onLongPress: () => _actions(m),
+          child: Container(
+            margin: EdgeInsets.only(top: showName || newDay ? 6 : 2, bottom: 1),
+            padding: isImg ? const EdgeInsets.all(4) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .78),
+            decoration: BoxDecoration(
+              color: mine ? kAccent : kCard,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(18), topRight: const Radius.circular(18),
+                bottomLeft: Radius.circular(mine ? 18 : 4), bottomRight: Radius.circular(mine ? 4 : 18)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              if (showName)
+                Padding(
+                  padding: EdgeInsets.only(bottom: 3, left: isImg ? 8 : 0, right: isImg ? 8 : 0, top: isImg ? 4 : 0),
+                  child: Text('${m['name']}${m['role'] == 'admin' ? ' 👑' : ''}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _nameColor('${m['userId']}'))),
+                ),
+              if (hasAtt) _att(m, mine),
+              if (text.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: hasAtt ? 6 : 0, left: isImg ? 8 : 0, right: isImg ? 8 : 0),
+                  child: Text(text, style: TextStyle(fontSize: 16, color: mine ? CupertinoColors.white : null)),
+                ),
+              Padding(
+                padding: EdgeInsets.only(top: 2, left: isImg ? 8 : 0, right: isImg ? 8 : 0, bottom: isImg ? 4 : 0),
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: Text(_hm(d), style: TextStyle(fontSize: 10, color: mine ? CupertinoColors.white.withOpacity(.7) : CupertinoColors.systemGrey)),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    ]);
   }
 
   @override
   Widget build(BuildContext c) {
     final hasText = t.text.trim().isNotEmpty;
+    final myId = Api.user?['id'];
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
       child: SafeArea(child: Column(children: [
-        Expanded(child: ListView.builder(
-          reverse: true, padding: const EdgeInsets.all(12), itemCount: msgs.length,
-          itemBuilder: (_, i) {
-            final m = msgs[msgs.length - 1 - i];
-            final mine = m['userId'] == Api.user?['id'];
-            final text = '${m['text'] ?? ''}';
-            return Align(
-              alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-              child: GestureDetector(
-                onLongPress: () async { try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { toast(context, 'مش مسموح'); } },
-                child: Container(
-                  margin: const EdgeInsets.symmetric(vertical: 3), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .75),
-                  decoration: BoxDecoration(color: mine ? kAccent : kCard, borderRadius: BorderRadius.circular(18)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    if (!mine) Text('${m['name']}${m['role'] == 'admin' ? ' 👑' : ''}', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-                    if (m['att'] != null) _att(m),
-                    if (text.isNotEmpty) Padding(padding: EdgeInsets.only(top: m['att'] != null ? 6 : 0), child: Text(text, style: const TextStyle(fontSize: 16))),
-                  ]),
-                ),
-              ),
-            );
-          },
-        )),
-        if (sending) const Padding(padding: EdgeInsets.all(6), child: CupertinoActivityIndicator()),
+        Expanded(child: msgs.isEmpty
+            ? const Center(child: Text('ابدأ المحادثة', style: TextStyle(color: CupertinoColors.systemGrey)))
+            : ListView.builder(
+                reverse: true, padding: const EdgeInsets.fromLTRB(10, 8, 10, 8), itemCount: msgs.length,
+                itemBuilder: (_, i) => _msg(msgs.length - 1 - i, myId),
+              )),
+        if (sending)
+          const Padding(
+            padding: EdgeInsets.all(6),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              CupertinoActivityIndicator(), SizedBox(width: 8), Text('جاري الرفع...', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+            ]),
+          ),
         Container(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), color: kCard,
-          child: Row(children: [
-            CupertinoButton(padding: EdgeInsets.zero, onPressed: recording || sending ? null : attach, child: const Icon(CupertinoIcons.paperclip, size: 26)),
-            Expanded(child: recording
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: recording
+              ? Row(children: [
+                  CupertinoButton(padding: EdgeInsets.zero, onPressed: () => stopRec(send: false), child: const Icon(CupertinoIcons.delete, color: kRed)),
+                  const SizedBox(width: 6),
+                  const Icon(CupertinoIcons.circle_fill, color: kRed, size: 12),
+                  const SizedBox(width: 8),
+                  Text('${recSec ~/ 60}:${(recSec % 60).toString().padLeft(2, '0')}', style: const TextStyle(fontSize: 16)),
+                  const SizedBox(width: 10),
+                  const Expanded(child: Text('جاري التسجيل... اضغط للإرسال', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+                  CupertinoButton(padding: EdgeInsets.zero, onPressed: () => stopRec(), child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 38)),
+                ])
+              : Row(children: [
+                  CupertinoButton(padding: EdgeInsets.zero, onPressed: sending ? null : attach, child: const Icon(CupertinoIcons.paperclip, size: 26)),
+                  Expanded(child: CupertinoTextField(
+                    controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)),
-                    child: Row(children: [
-                      const Icon(CupertinoIcons.circle_fill, color: kRed, size: 12),
-                      const SizedBox(width: 8),
-                      Text('${recSec ~/ 60}:${(recSec % 60).toString().padLeft(2, '0')}'),
-                      const SizedBox(width: 10),
-                      const Expanded(child: Text('اضغط للإيقاف والإرسال', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
-                    ]))
-                : CupertinoTextField(controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10), decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(20)))),
-            if (hasText && !recording)
-              CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 34))
-            else
-              CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: sending ? null : toggleRec,
-                  child: Icon(recording ? CupertinoIcons.stop_circle_fill : CupertinoIcons.mic_circle_fill, size: 34, color: recording ? kRed : kAccent)),
-          ]),
+                  )),
+                  if (hasText)
+                    CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 36))
+                  else
+                    CupertinoButton(padding: const EdgeInsets.only(right: 4), onPressed: sending ? null : startRec, child: const Icon(CupertinoIcons.mic_circle_fill, size: 36)),
+                ]),
         ),
       ])),
     );
@@ -596,7 +738,7 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'سيرفر': const ServersTab(), 'أعضاء': const UsersTab(),
+      'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إعدادات': const SettingsTab(),
     };
@@ -721,8 +863,8 @@ class _ConfigsTabState extends State<ConfigsTab> {
   Future<void> form(String type, {Map<String, String> init = const {}, String note = ''}) async {
     final ssh = type == 'ssh';
     final keys = ssh
-        ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort', 'serverId']
-        : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType', 'serverId'];
+        ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort']
+        : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType'];
     final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '8080'};
     final ctl = {for (final k in keys) k: TextEditingController(text: init[k] ?? defs[k] ?? '')};
     String cat = init['category'] ?? 'net', mode = init['mode'] ?? 'ssl';
@@ -802,20 +944,6 @@ class _ConfigsTabState extends State<ConfigsTab> {
               ),
             ),
         ]),
-      ]);
-}
-
-class ServersTab extends StatelessWidget {
-  const ServersTab({super.key});
-  static String _t(Map m) => '${m['name']}';
-  static String _s(Map m) => '${m['address'] ?? ''} ${m['type'] ?? ''}';
-  @override
-  Widget build(BuildContext c) => ListView(children: [
-        SizedBox(height: 380, child: CrudList(path: '/admin/servers', title: _t, sub: _s, addLabel: 'سيرفر جديد',
-            dropdownKey: 'type', dropdownValues: const ['v2ray', 'xray', 'trojan'],
-            fields: const [['name', 'اسم السيرفر', ''], ['address', 'العنوان', ''], ['port', 'البورت', '443']])),
-        SizedBox(height: 380, child: CrudList(path: '/admin/hosts', title: _t, sub: _s, addLabel: 'هوست شركة',
-            fields: const [['name', 'اسم الشركة', ''], ['address', 'الهوست / SNI', '']])),
       ]);
 }
 
@@ -932,6 +1060,42 @@ class _SettingsTabState extends State<SettingsTab> {
       ]);
 }
 
+// ---------- حقوق المطوّر ----------
+class CreditsPage extends StatelessWidget {
+  const CreditsPage({super.key});
+  static const wa = 'https://whatsapp.com/channel/0029Vb7Tdre8qJ01I3DioT01';
+  static const tg = 'https://t.me/SE_EH0';
+  Future<void> _open(String u) => launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
+
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: const CupertinoNavigationBar(middle: Text('حقوق المطوّر')),
+        child: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
+          const SizedBox(height: 10),
+          Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 96, height: 96))),
+          const SizedBox(height: 12),
+          const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+          const SizedBox(height: 6),
+          const Center(child: Text('ahmedmobark', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
+          const SizedBox(height: 18),
+          CupertinoListSection.insetGrouped(header: const Text('تابعنا'), children: [
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.chat_bubble_text_fill, color: kGreen),
+              title: const Text('تابع قناة ShadowExploit في واتساب'),
+              trailing: const CupertinoListTileChevron(), onTap: () => _open(wa),
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.paperplane_fill, color: kAccent),
+              title: const Text('قناة تليجرام'), subtitle: const Text('t.me/SE_EH0'),
+              trailing: const CupertinoListTileChevron(), onTap: () => _open(tg),
+            ),
+          ]),
+          const SizedBox(height: 12),
+          const Center(child: Text('© ahmedmobark — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+        ])),
+      );
+}
+
 // ---------- الإعدادات: اللغة + المظهر + الحساب ----------
 class PrefsPage extends StatelessWidget {
   const PrefsPage({super.key});
@@ -952,6 +1116,14 @@ class PrefsPage extends StatelessWidget {
           _opt('تلقائي (النظام)', Settings.mode == 'system', () => Settings.setMode('system')),
           _opt('فاتح', Settings.mode == 'light', () => Settings.setMode('light')),
           _opt('داكن', Settings.mode == 'dark', () => Settings.setMode('dark')),
+        ]),
+        CupertinoListSection.insetGrouped(children: [
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.heart_fill, color: kRed),
+            title: const Text('حقوق المطوّر'), additionalInfo: const Text('ahmedmobark'),
+            trailing: const CupertinoListTileChevron(),
+            onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
+          ),
         ]),
         CupertinoListSection.insetGrouped(header: const Text('حسابي'), children: [
           CupertinoListTile(

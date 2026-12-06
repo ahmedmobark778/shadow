@@ -50,7 +50,9 @@ const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });
 // ---------- Auth ----------
 app.post('/api/auth/start', (req, res) => {
   const code = crypto.randomBytes(8).toString('hex');
+  for (const k of Object.keys(pending)) if (pending[k].exp < Date.now()) delete pending[k];
   pending[code] = { exp: Date.now() + 10 * 60e3, verified: false };
+  save();
   res.json({ code, botLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME}?start=${code}` });
 });
 app.get('/api/auth/status/:code', (req, res) => {
@@ -165,8 +167,10 @@ app.get('/api/files/:id', auth, async (req, res) => {
   } catch { res.status(500).end(); }
 });
 app.delete('/api/chat/:id', auth, (req, res) => {
-  if (req.user.role !== 'admin' && db.settings.chatModerator !== req.user.id) return res.status(403).end();
   const gone = db.messages.find(m => m.id === req.params.id);
+  if (!gone) return res.status(404).end();
+  // الأدمن ومسؤول الدردشة يمسحوا أي رسالة، والعضو يمسح رسالته هو
+  if (req.user.role !== 'admin' && db.settings.chatModerator !== req.user.id && gone.userId !== req.user.id) return res.status(403).end();
   if (gone && gone.att && gone.att.store === 'disk') fs.unlink(path.join(UP_DIR, gone.att.id), () => {});
   db.messages = db.messages.filter(m => m.id !== req.params.id); save(); res.json({ ok: true });
 });
@@ -210,4 +214,7 @@ A.put('/settings', (req, res) => {
   for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
   save(); res.json(db.settings); });
 
-loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => app.listen(PORT, () => { console.log('API on :' + PORT); startBot(pending); }));
+loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => {
+  Object.assign(pending, db.pending || {}); db.pending = pending;
+  app.listen(PORT, () => { console.log('API on :' + PORT); startBot(pending, save); });
+});
