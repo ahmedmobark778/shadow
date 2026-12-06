@@ -8,5 +8,5 @@ db.hosts.push({ id: crypto.randomUUID(), name: 'شركة تجريبية', addres
 db.configs.push({ id: crypto.randomUUID(), enabled: true, name: 'نت - تجريبي', category: 'net', protocol: 'vless', address: 'example.com', port: 443,
   uuid: crypto.randomUUID(), host: 'cdn.example.com', sni: 'cdn.example.com', path: '/', network: 'ws', serverId: sid,
   link: 'vless://' + crypto.randomUUID() + '@example.com:443?type=ws&security=tls&sni=cdn.example.com&host=cdn.example.com&path=%2F&encryption=none#demo' });
-db.settings.announcement = 'أهلاً في Shadow Terminal Plus';
+db.settings.announcement = 'أهلاً في Shadow Tunnel Plus';
 fs.writeFileSync(F, JSON.stringify(db, null, 2)); console.log('seeded');

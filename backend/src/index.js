@@ -29,7 +29,7 @@ const uid = () => crypto.randomUUID();
 const pending = {};
 
 const app = express(); app.use(cors()); app.use(express.json());
-app.get('/', (req, res) => res.send('Shadow Terminal Plus API OK'));
+app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // الهوية بالـ Telegram ID بس. الأدمن الأساسي (OWNER) من .env، وباقي الأدمنية من قائمة db.adminIds

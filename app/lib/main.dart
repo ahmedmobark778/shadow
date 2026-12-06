@@ -42,7 +42,7 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
         valueListenable: Settings.rev,
         builder: (_, rev, __) => CupertinoApp(
           key: ValueKey(rev),
-          title: 'Shadow Terminal Plus',
+          title: 'Shadow Tunnel Plus',
           debugShowCheckedModeBanner: false,
           theme: CupertinoThemeData(
               brightness: Settings.mode == 'system' ? null : (Settings.mode == 'dark' ? Brightness.dark : Brightness.light),
@@ -188,7 +188,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const SizedBox(height: 50),
               Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 104, height: 104))),
               const SizedBox(height: 16),
-              const Center(child: Text('Shadow Terminal Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
+              const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
               const SizedBox(height: 4),
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
               const SizedBox(height: 90),
@@ -300,7 +300,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final p = srv == null ? null : pings['${srv!['id']}'];
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        middle: const Text('Shadow Terminal'),
+        middle: const Text('Shadow Tunnel'),
         leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),

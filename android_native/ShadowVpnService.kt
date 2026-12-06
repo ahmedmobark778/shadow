@@ -69,7 +69,7 @@ class ShadowVpnService : VpnService() {
 
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) "198.18.0.2" else "1.1.1.1"
-            val b = Builder().setSession("Shadow Terminal Plus").setMtu(1500)
+            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1500)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer("8.8.8.8")
@@ -113,7 +113,7 @@ class ShadowVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(ch, "VPN", NotificationManager.IMPORTANCE_LOW))
         val pi = PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, ch).setContentTitle("Shadow Terminal Plus")
+        val n = Notification.Builder(this, ch).setContentTitle("Shadow Tunnel Plus")
             .setContentText("متصل").setSmallIcon(android.R.drawable.ic_lock_lock).setContentIntent(pi).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)

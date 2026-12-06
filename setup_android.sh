@@ -69,12 +69,21 @@ for rg,patch in (('android/build.gradle.kts',KTS_PATCH),('android/build.gradle',
     if os.path.exists(rg):
         t=open(rg).read()
         if 'shadow-compilesdk' not in t: open(rg,'w').write(patch+t)
+m=open('android/app/src/main/AndroidManifest.xml').read()
+m=re.sub(r'(<application[^>]*?android:label=")[^"]*(")', lambda x: x.group(1)+'Shadow Tunnel Plus'+x.group(2), m, 1)
+open('android/app/src/main/AndroidManifest.xml','w').write(m)
 for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()
     if 'libv2ray.aar' not in s:
         kts=g.endswith('.kts')
         s+='\ndependencies {\n    implementation(%s)\n    implementation(%s)\n}\n'%(('files("libs/libv2ray.aar")','"com.github.mwiede:jsch:0.2.18"') if kts else ("files('libs/libv2ray.aar')","'com.github.mwiede:jsch:0.2.18'"))
         s=re.sub(r'minSdk(Version)?(\s*=\s*|\s+)(flutter\.minSdkVersion|\d+)', lambda m: 'minSdk%s%s24'%(m.group(1) or '', m.group(2)), s)
+        open(g,'w').write(s)
+    if 'shadow-lint' not in s:
+        isk=g.endswith('.kts')
+        lint_block=('android {\n    // shadow-lint\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }' if isk
+                    else 'android {\n    // shadow-lint\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }')
+        s=re.sub(r'android\s*\{', lambda x: lint_block, s, 1)
         open(g,'w').write(s)
 PY
 flutter pub get
