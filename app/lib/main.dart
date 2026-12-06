@@ -238,10 +238,11 @@ class _ConnectPageState extends State<ConnectPage> {
   Timer? tick;
   final sw = Stopwatch();
 
+  Timer? auto;
   @override
-  void initState() { super.initState(); load(); }
+  void initState() { super.initState(); load(); auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(); }); }
   @override
-  void dispose() { tick?.cancel(); super.dispose(); }
+  void dispose() { tick?.cancel(); auto?.cancel(); super.dispose(); }
 
   List get _filtered => srv == null
       ? configs
@@ -249,11 +250,14 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> load() async {
     try {
+      final prevSrv = srv?['id'], prevCfg = cfg?['id'];
       final r = await Future.wait([Api.get('/configs'), Api.get('/servers'), Api.get('/announcement')]);
+      if (!mounted) return;
       setState(() {
         configs = r[0]; servers = r[1]; ann = (r[2]['announcement'] ?? '').toString();
-        srv = servers.isNotEmpty ? servers.first : null;
-        cfg = _filtered.isNotEmpty ? _filtered.first : null;
+        srv = servers.cast<Map?>().firstWhere((x) => x!['id'] == prevSrv, orElse: () => servers.isNotEmpty ? servers.first as Map : null);
+        final f = _filtered;
+        cfg = f.cast<Map?>().firstWhere((x) => x!['id'] == prevCfg, orElse: () => f.isNotEmpty ? f.first as Map : null);
       });
       for (final s in servers) { _ping(s); }
     } catch (e) { if (mounted) toast(context, 'فشل التحميل: $e'); }
@@ -305,16 +309,20 @@ class _ConnectPageState extends State<ConnectPage> {
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
-      child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(slivers: [
+      child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
         CupertinoSliverRefreshControl(onRefresh: load),
         SliverList(delegate: SliverChildListDelegate([
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
           CupertinoListSection.insetGrouped(children: [
-            _row(CupertinoIcons.doc_text, 'الملف', cfg?['name'] ?? 'اختر', connected || _filtered.isEmpty ? null : () async {
+            _row(CupertinoIcons.doc_text, 'الملف', cfg?['name'] ?? 'اختر', connected ? null : () async {
+              await load();
+              if (_filtered.isEmpty) return;
               final r = await sheet<Map>(context, 'اختر الملف', [for (final x in _filtered) MapEntry('${x['name']} • ${x['category'] ?? ''}', x as Map)]);
               if (r != null) setState(() => cfg = r);
             }),
-            _row(CupertinoIcons.cloud, 'السيرفرات', srv?['name'] ?? 'اختر', connected || servers.isEmpty ? null : () async {
+            _row(CupertinoIcons.cloud, 'السيرفرات', srv?['name'] ?? 'اختر', connected ? null : () async {
+              await load();
+              if (servers.isEmpty) return;
               final r = await sheet<Map>(context, 'اختر السيرفر', [
                 for (final x in servers) MapEntry('${x['name']}  ${pings['${x['id']}'] == null ? '…' : (pings['${x['id']}']! < 0 ? '✕' : '${pings['${x['id']}']}ms')}', x as Map)]);
               if (r != null) setState(() { srv = r; cfg = _filtered.isNotEmpty ? _filtered.first : null; });

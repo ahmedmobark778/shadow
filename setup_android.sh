@@ -10,6 +10,18 @@ for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/
 cp "$ROOT/android_native/TProxyService.kt" android/app/src/main/kotlin/com/v2ray/ang/service/
 [ -f "$ROOT/native/libv2ray.aar" ] && cp "$ROOT/native/libv2ray.aar" android/app/libs/ || echo "⚠️ حط libv2ray.aar في native/"
 if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi
+cat > android/app/proguard-rules.pro <<'RULES'
+-keep class com.jcraft.jsch.** { *; }
+-keep class com.v2ray.ang.** { *; }
+-keep class go.** { *; }
+-keep class libv2ray.** { *; }
+-dontwarn com.jcraft.jsch.**
+-dontwarn org.ietf.jgss.**
+-dontwarn org.slf4j.**
+-dontwarn org.apache.logging.log4j.**
+-dontwarn com.sun.jna.**
+-dontwarn javax.naming.**
+RULES
 if [ -d "$ROOT/native/icons" ]; then cp -r "$ROOT/native/icons/." android/app/src/main/res/; fi
 python3 - <<PY
 import re,glob,os
@@ -84,6 +96,12 @@ for g in glob.glob('android/app/build.gradle*'):
         lint_block=('android {\n    // shadow-lint\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }' if isk
                     else 'android {\n    // shadow-lint\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }')
         s=re.sub(r'android\s*\{', lambda x: lint_block, s, 1)
+        open(g,'w').write(s)
+    if 'shadow-r8' not in s:
+        isk2=g.endswith('.kts')
+        blk=('\n// shadow-r8\nandroid {\n    buildTypes {\n        getByName("release") {\n            isMinifyEnabled = false\n            isShrinkResources = false\n            proguardFiles("proguard-rules.pro")\n        }\n    }\n}\n' if isk2
+             else '\n// shadow-r8\nandroid {\n    buildTypes {\n        release {\n            minifyEnabled false\n            shrinkResources false\n            proguardFiles "proguard-rules.pro"\n        }\n    }\n}\n')
+        s=s+blk
         open(g,'w').write(s)
 PY
 flutter pub get
