@@ -61,6 +61,16 @@ class Text extends StatelessWidget {
 }
 
 const Map<String, String> _en = {
+  'الإجمالي': "Total",
+  'استهلاك الجلسة': "Session usage",
+  'ممتازة': "Excellent",
+  'جيدة': "Good",
+  'متوسطة': "Fair",
+  'ضعيفة': "Weak",
+  'بدون إشارة': "No signal",
+  'رفع': "Upload",
+  'تنزيل': "Download",
+  'الإشارة': "Signal",
   '© ahmedmobark — جميع الحقوق محفوظة': "© ahmedmobark — All rights reserved",
   'قناة تليجرام': "Telegram channel",
   'تابع قناة ShadowExploit في واتساب': "Follow the ShadowExploit channel on WhatsApp",

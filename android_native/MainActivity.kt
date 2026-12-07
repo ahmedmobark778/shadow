@@ -8,6 +8,10 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import com.v2ray.ang.service.TProxyService
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 
 class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
@@ -23,6 +27,11 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError))
+                "stats" -> result.success(readStats())
+                "ping" -> Thread {
+                    val ms = socksPing()
+                    runOnUiThread { result.success(ms) }
+                }.start()
                 else -> result.notImplemented()
             }
         }
@@ -63,5 +72,55 @@ class MainActivity : FlutterActivity() {
             if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, r)
             else r?.error("DENIED", "رفضت إذن VPN", null)
         }
+    }
+
+    // عداد البيانات من نفق hev: [tx_packets, tx_bytes, rx_packets, rx_bytes]
+    private fun readStats(): Map<String, Long>? {
+        if (!ShadowVpnService.running) return null
+        return try {
+            val st = TProxyService.TProxyGetStats()
+            if (st.size >= 4) mapOf("tx" to st[1], "rx" to st[3]) else null
+        } catch (_: Throwable) { null }
+    }
+
+    private fun readFully(i: InputStream, b: ByteArray) {
+        var o = 0
+        while (o < b.size) {
+            val r = i.read(b, o, b.size - o)
+            if (r < 0) throw java.io.IOException("eof")
+            o += r
+        }
+    }
+
+    // قوة الإشارة: زمن طلب HTTP صغير بيعدّي من جوه النفق نفسه (عن طريق SOCKS المحلي)، بالميلي ثانية. -1 = مفيش إشارة
+    private fun socksPing(): Int {
+        if (!ShadowVpnService.running) return -1
+        return try {
+            val t0 = System.nanoTime()
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", LinkParser.SOCKS_PORT), 2000)
+                s.soTimeout = 6000
+                val o = s.getOutputStream(); val i = s.getInputStream()
+                o.write(byteArrayOf(5, 1, 0)); o.flush()
+                readFully(i, ByteArray(2))
+                val host = "connectivitycheck.gstatic.com".toByteArray()
+                val req = ByteArray(7 + host.size)
+                req[0] = 5; req[1] = 1; req[2] = 0; req[3] = 3; req[4] = host.size.toByte()
+                System.arraycopy(host, 0, req, 5, host.size)
+                req[5 + host.size] = 0; req[6 + host.size] = 80
+                o.write(req); o.flush()
+                val h = ByteArray(4); readFully(i, h)
+                if (h[1].toInt() != 0) return@use -1
+                when (h[3].toInt()) {
+                    1 -> readFully(i, ByteArray(6))
+                    3 -> { val n = i.read(); readFully(i, ByteArray(n + 2)) }
+                    4 -> readFully(i, ByteArray(18))
+                }
+                o.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray()); o.flush()
+                val st = ByteArray(12); readFully(i, st)
+                if (!String(st).startsWith("HTTP/1.")) return@use -1
+                ((System.nanoTime() - t0) / 1_000_000).toInt()
+            }
+        } catch (_: Throwable) { -1 }
     }
 }

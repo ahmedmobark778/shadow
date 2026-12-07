@@ -5,6 +5,7 @@ import 'package:flutter/cupertino.dart' hide Text;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -82,6 +83,13 @@ Widget bgImage(String name, {double dim = .65}) => Stack(fit: StackFit.expand, c
       Container(color: dim < 0 ? null : (Settings.isDark ? CupertinoColors.black.withOpacity(dim) : CupertinoColors.white.withOpacity(.9))),
     ]);
 
+String fmtBytes(int b) {
+  if (b < 1024) return '$b B';
+  if (b < 1048576) return '${(b / 1024).toStringAsFixed(0)} KB';
+  if (b < 1073741824) return '${(b / 1048576).toStringAsFixed(1)} MB';
+  return '${(b / 1073741824).toStringAsFixed(2)} GB';
+}
+
 String fmt(Duration d) =>
     '${d.inHours.toString().padLeft(2, '0')}:${(d.inMinutes % 60).toString().padLeft(2, '0')}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
@@ -97,6 +105,7 @@ class _SplashState extends State<Splash> {
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
     Widget next = const LoginPage();
+    await Api.resolve(force: true);
     if (Api.token != null) {
       try {
         final r = await Api.get('/me');
@@ -124,7 +133,6 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
-  final url = TextEditingController(text: Api.base);
   bool busy = false, done = false, checking = false;
   String? code;
   Timer? timer;
@@ -163,9 +171,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   }
 
   Future<void> telegram() async {
-    Api.base = url.text.trim().replaceAll(RegExp(r'/+$'), '');
     setState(() => busy = true);
     try {
+      await Api.resolve(force: true);
       final s = await Api.post('/auth/start');
       code = s['code'];
       await launchUrl(Uri.parse(s['botLink']), mode: LaunchMode.externalApplication);
@@ -200,8 +208,6 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
               if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
               const SizedBox(height: 40),
-              CupertinoTextField(controller: url, placeholder: tr('عنوان السيرفر'), padding: const EdgeInsets.all(12),
-                  style: const TextStyle(fontSize: 13, color: CupertinoColors.white), decoration: BoxDecoration(color: const Color(0x66000000), borderRadius: BorderRadius.circular(10))),
               const SizedBox(height: 26),
               const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
             ]),
@@ -239,10 +245,15 @@ class _ConnectPageState extends State<ConnectPage> {
   bool connected = false, busy = false;
   Timer? tick, auto, syncTimer;
   final sw = Stopwatch();
+  Timer? netTimer;
+  int? ms; // null = بيفحص، -1 = مفيش إشارة
+  int up = 0, down = 0, lastUp = 0, lastDown = 0, totalBytes = 0, samples = 0;
+  double spUp = 0, spDown = 0;
 
   @override
   void initState() {
     super.initState();
+    SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
     load();
     _sync();
     auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(); });
@@ -250,7 +261,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   @override
-  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); super.dispose(); }
+  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); super.dispose(); }
 
   Future<void> load() async {
     try {
@@ -296,10 +307,75 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   void _set(bool v) {
-    connected = v; tick?.cancel();
-    if (v) { sw..reset()..start(); tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); }); }
-    else { sw.stop(); }
+    connected = v; tick?.cancel(); netTimer?.cancel();
+    if (v) {
+      sw..reset()..start();
+      tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
+      ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0;
+      netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
+    } else {
+      sw.stop();
+      _saveTotal();
+    }
   }
+
+  void _saveTotal() { SharedPreferences.getInstance().then((p) => p.setInt('usage_total', totalBytes)); }
+
+  // كل ثانيتين: بنقرأ عداد البيانات من النفق، وكل ~6 ثواني بنقيس قوة الإشارة (زمن الاستجابة عبر النفق)
+  Future<void> _sample() async {
+    try {
+      final s = await ch.invokeMethod('stats');
+      if (s is Map) {
+        final tx = (s['tx'] as num).toInt(), rx = (s['rx'] as num).toInt();
+        final dUp = tx >= lastUp ? tx - lastUp : tx, dDown = rx >= lastDown ? rx - lastDown : rx;
+        lastUp = tx; lastDown = rx; up = tx; down = rx;
+        totalBytes += dUp + dDown;
+        spUp = dUp / 2; spDown = dDown / 2;
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
+    samples++;
+    if (samples % 3 == 1) _pingOnce();
+    if (samples % 5 == 0) _saveTotal();
+  }
+
+  Future<void> _pingOnce() async {
+    try {
+      final r = await ch.invokeMethod('ping');
+      if (mounted) setState(() => ms = (r as num).toInt());
+    } catch (_) {}
+  }
+
+  int get _level {
+    final m = ms;
+    if (m == null || m < 0) return 0;
+    if (m <= 120) return 4;
+    if (m <= 250) return 3;
+    if (m <= 500) return 2;
+    return 1;
+  }
+
+  Widget _bars() {
+    final lv = _level;
+    final col = lv >= 3 ? kGreen : (lv == 2 ? CupertinoColors.systemOrange : (lv == 1 ? kRed : CupertinoColors.systemGrey));
+    return Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+      for (var i = 1; i <= 4; i++)
+        Container(
+          width: 6, height: 6.0 + i * 5, margin: const EdgeInsets.symmetric(horizontal: 1.5),
+          decoration: BoxDecoration(color: i <= lv ? col : kField, borderRadius: BorderRadius.circular(2)),
+        ),
+    ]);
+  }
+
+  Widget _stat(String title, Widget icon, String value) => Expanded(
+        child: Column(children: [
+          SizedBox(height: 28, child: Center(child: icon)),
+          const SizedBox(height: 4),
+          Text(value, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12)),
+          const SizedBox(height: 2),
+          Text(title, style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+        ]),
+      );
 
   String _info(Map x) {
     final p = '${x['protocol']}'.toUpperCase();
@@ -356,6 +432,19 @@ class _ConnectPageState extends State<ConnectPage> {
           const SizedBox(height: 22),
           Center(child: Text(connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
+          if (connected) ...[
+            const SizedBox(height: 18),
+            card(Column(children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                _stat('الإشارة', _bars(), ms == null ? '...' : (ms! < 0 ? tr('بدون إشارة') : '$ms ms\n${tr(const ['', 'ضعيفة', 'متوسطة', 'جيدة', 'ممتازة'][_level])}')),
+                _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s'),
+                _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s'),
+              ]),
+              const SizedBox(height: 12),
+              Text('${tr('استهلاك الجلسة')}: ${fmtBytes(up + down)}   •   ${tr('الإجمالي')}: ${fmtBytes(totalBytes)}',
+                  textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+            ])),
+          ],
           const SizedBox(height: 30),
           Center(child: CupertinoButton(
             padding: EdgeInsets.zero,

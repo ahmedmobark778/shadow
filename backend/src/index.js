@@ -27,6 +27,8 @@ async function loadRemote() {
 process.on('SIGTERM', () => { clearTimeout(saveTimer); Promise.resolve(flush()).finally(() => process.exit(0)); });
 const uid = () => crypto.randomUUID();
 const pending = {};
+// الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
+const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
 const app = express(); app.use(cors()); app.use(express.json());
 app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
@@ -216,5 +218,5 @@ A.put('/settings', (req, res) => {
 
 loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => {
   Object.assign(pending, db.pending || {}); db.pending = pending;
-  app.listen(PORT, () => { console.log('API on :' + PORT); startBot(pending, save); });
+  app.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT); startBot(pending, save); });
 });
