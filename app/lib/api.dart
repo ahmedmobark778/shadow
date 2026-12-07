@@ -89,7 +89,44 @@ class Api {
         return base;
       }
     }
+
+    // مفيش عنوان اشتغل: غالباً شبكتك مش بتحل اسم الدومين. بنسأل DNS-over-HTTPS ونجرّب العنوان بالـ IP.
+    final extra = <String>[];
+    for (final c in cands) {
+      final v = await _viaDoh(c);
+      if (v != null && !cands.contains(v) && !extra.contains(v)) extra.add(v);
+    }
+    if (extra.isNotEmpty) {
+      final ok2 = await Future.wait(extra.map(_healthy));
+      for (var i = 0; i < extra.length; i++) {
+        if (ok2[i]) {
+          base = extra[i];
+          await p.setString('lastGood', base);
+          return base;
+        }
+      }
+    }
     return base;
+  }
+
+  static final _ipRe = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
+
+  /// بيحوّل http://دومين:بورت لـ http://IP:بورت عن طريق DoH (بيتصل بـ 1.1.1.1 مباشرة من غير DNS عادي)
+  static Future<String?> _viaDoh(String url) async {
+    try {
+      final u = Uri.parse(url);
+      if (_ipRe.hasMatch(u.host)) return null;
+      final r = await http
+          .get(Uri.parse('https://1.1.1.1/dns-query?name=${u.host}&type=A'), headers: {'accept': 'application/dns-json'})
+          .timeout(const Duration(seconds: 5));
+      final ans = (jsonDecode(r.body)['Answer'] as List?) ?? [];
+      for (final a in ans) {
+        if (a['type'] == 1 && _ipRe.hasMatch('${a['data']}')) {
+          return '${u.scheme}://${a['data']}${u.hasPort ? ':${u.port}' : ''}';
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   static Map<String, String> get _h => {
