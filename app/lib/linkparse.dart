@@ -36,7 +36,7 @@ Map<String, String>? parseConfigLink(String raw) {
         'sshUser': dec(parts.first), 'sshPass': parts.length > 1 ? dec(parts.sublist(1).join(':')) : '',
         'mode': q['mode'] ?? 'ssl', 'sni': q['sni'] ?? '', 'payload': q['payload'] ?? '',
         'proxyHost': (q['proxy'] ?? '').contains(':') ? q['proxy']!.substring(0, q['proxy']!.lastIndexOf(':')) : '',
-        'proxyPort': (q['proxy'] ?? '').contains(':') ? q['proxy']!.substring(q['proxy']!.lastIndexOf(':') + 1) : '8080',
+        'proxyPort': (q['proxy'] ?? '').contains(':') ? q['proxy']!.substring(q['proxy']!.lastIndexOf(':') + 1) : '80',
       };
     }
   } catch (_) {}

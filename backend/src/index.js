@@ -97,10 +97,14 @@ const PLAIN_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095]; // بورتات ب
 // كونفج SSH بيتخزن كلينك واحد: ssh://user:pass@host:port?mode=..&sni=..&payload=..&proxy=host:port
 function buildSshLink(c) {
   const q = new URLSearchParams();
-  q.set('mode', ['ssl', 'payload', 'ssl_payload', 'direct'].includes(c.mode) ? c.mode : 'ssl');
-  if (c.sni) q.set('sni', c.sni);
-  if (c.payload) q.set('payload', c.payload);
-  if (c.proxyHost) q.set('proxy', `${c.proxyHost}:${c.proxyPort || 8080}`);
+  const mode = ['ssl', 'payload', 'ssl_payload', 'direct'].includes(c.mode) ? c.mode : 'ssl';
+  q.set('mode', mode);
+  // SNI بتاع SSL بس، والـ Payload والبروكسي بتوع Payload بس. كل واحد منهم مش بيتخلط مع التاني.
+  if ((mode === 'ssl' || mode === 'ssl_payload') && c.sni) q.set('sni', c.sni);
+  if (mode === 'payload' || mode === 'ssl_payload') {
+    if (c.payload) q.set('payload', c.payload);
+    if (c.proxyHost) q.set('proxy', `${c.proxyHost}:${c.proxyPort || 80}`);
+  }
   return `ssh://${encodeURIComponent(c.sshUser || '')}:${encodeURIComponent(c.sshPass || '')}@${c.address}:${Number(c.port) || 22}?${q}#${encodeURIComponent(c.name || 'SSH')}`;
 }
 function buildLink(c) {

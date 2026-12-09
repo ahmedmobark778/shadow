@@ -1001,15 +1001,27 @@ class _ConfigsTabState extends State<ConfigsTab> {
     'uuid': 'UUID / كلمة السر', 'host': 'الهوست (شركة)', 'sni': 'SNI', 'path': 'Path', 'network': 'ws / tcp / grpc',
     'security': 'tls / none (فاضي = تلقائي حسب البورت)', 'headerType': 'http لو payload على tcp (اختياري)',
     'serverId': 'serverId (اختياري)', 'sshUser': 'يوزر SSH', 'sshPass': 'باسورد SSH',
-    'payload': 'Payload  مثال: GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]', 'proxyHost': 'بروكسي (اختياري)', 'proxyPort': 'بورت البروكسي',
+    'payload': 'Payload  مثال: GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]', 'proxyHost': 'هوست نفق البروكسي', 'proxyPort': 'بورت البروكسي (مثال 80)',
   };
+
+  // الحقول اللي بتظهر لكل وضع SSH (الأساسي دايماً: الاسم والسيرفر والبورت واليوزر والباسورد)
+  //  SSL          ← + SNI (هوست الشركة)
+  //  Payload      ← + Payload + هوست/بورت نفق البروكسي
+  //  SSL+Payload  ← الاتنين
+  //  مباشر        ← الأساسي بس
+  static List<String> _sshKeys(String mode) => [
+        'name', 'address', 'port', 'sshUser', 'sshPass',
+        if (mode == 'ssl' || mode == 'ssl_payload') 'sni',
+        if (mode == 'payload' || mode == 'ssl_payload') ...['payload', 'proxyHost', 'proxyPort'],
+      ];
 
   Future<void> form(String type, {Map<String, String> init = const {}, String note = ''}) async {
     final ssh = type == 'ssh';
-    final keys = ssh
+    final allKeys = ssh
         ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort']
         : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType'];
-    final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '8080'};
+    final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '80'};
+    final keys = allKeys;
     final ctl = {for (final k in keys) k: TextEditingController(text: init[k] ?? defs[k] ?? '')};
     String cat = init['category'] ?? 'net', mode = init['mode'] ?? 'ssl';
     final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => StatefulBuilder(builder: (_, set) => CupertinoAlertDialog(
@@ -1025,8 +1037,9 @@ class _ConfigsTabState extends State<ConfigsTab> {
             'ssl': Text('SSL', style: TextStyle(fontSize: 11)), 'payload': Text('Payload', style: TextStyle(fontSize: 11)),
             'ssl_payload': Text('SSL+Payload', style: TextStyle(fontSize: 11)), 'direct': Text('مباشر', style: TextStyle(fontSize: 11))}),
         ],
-        for (final k in keys) Padding(padding: const EdgeInsets.only(top: 8),
-            child: CupertinoTextField(controller: ctl[k], placeholder: tr(_labels[k]!), maxLines: k == 'payload' ? 3 : 1)),
+        for (final k in (ssh ? _sshKeys(mode) : keys)) Padding(padding: const EdgeInsets.only(top: 8),
+            child: CupertinoTextField(controller: ctl[k],
+                placeholder: tr(ssh && k == 'sni' ? 'SNI (هوست الشركة)' : _labels[k]!), maxLines: k == 'payload' ? 3 : 1)),
       ]))),
       actions: [
         CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
@@ -1034,8 +1047,9 @@ class _ConfigsTabState extends State<ConfigsTab> {
       ],
     )));
     if (ok != true) return;
+    final shown = ssh ? _sshKeys(mode) : keys;
     final body = <String, dynamic>{
-      for (final k in keys) k: ctl[k]!.text.trim(),
+      for (final k in keys) k: shown.contains(k) ? ctl[k]!.text.trim() : '',
       'category': cat,
       'protocol': ssh ? 'ssh' : ctl['protocol']!.text.trim().toLowerCase(),
     };

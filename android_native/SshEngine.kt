@@ -44,10 +44,10 @@ class SshEngine(private val link: String, private val onStage: (String) -> Unit 
         val mode = u.getQueryParameter("mode") ?: "ssl"
         val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
         val payload = u.getQueryParameter("payload") ?: ""
-        val proxy = u.getQueryParameter("proxy")?.takeIf { it.contains(":") }
-
         val useSsl = mode == "ssl" || mode == "ssl_payload"
         val usePayload = (mode == "payload" || mode == "ssl_payload") && payload.isNotBlank()
+        // نفق البروكسي بتاع Payload بس: وضع SSL لا بيستخدمه ولا بيتأثر بيه
+        val proxy = if (mode == "payload" || mode == "ssl_payload") u.getQueryParameter("proxy")?.takeIf { it.contains(":") } else null
 
         // 1) TCP: مباشر أو عن طريق بروكسي (الـ payload هو اللي بيطلب من البروكسي يوصّل للسيرفر)
         val tHost = proxy?.substringBeforeLast(':') ?: host
