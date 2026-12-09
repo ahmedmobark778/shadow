@@ -27,7 +27,7 @@ import javax.net.ssl.X509TrustManager
  * mode: ssl | payload | ssl_payload | direct
  * رابط الكونفج: ssh://user:pass@host:port?mode=..&sni=..&payload=..&proxy=host:port
  */
-class SshEngine(private val link: String) {
+class SshEngine(private val link: String, private val onStage: (String) -> Unit = {}) {
     companion object { const val SOCKS_PORT = 10808 }
 
     private var session: Session? = null
@@ -53,45 +53,56 @@ class SshEngine(private val link: String) {
         val tHost = proxy?.substringBeforeLast(':') ?: host
         val tPort = proxy?.substringAfterLast(':')?.toIntOrNull() ?: port
         var sock = Socket()
-        sock.tcpNoDelay = true
-        sock.connect(InetSocketAddress(tHost, tPort), 15000)
+        try {
+            onStage("جاري الاتصال بـ $tHost:$tPort ...")
+            sock.tcpNoDelay = true
+            sock.connect(InetSocketAddress(tHost, tPort), 15000)
 
-        // 2) TLS بالـ SNI المطلوب
-        if (useSsl) sock = tls(sock, sni, tPort)
+            // 2) TLS بالـ SNI المطلوب
+            if (useSsl) { onStage("مصافحة TLS (SNI: $sni) ..."); sock = tls(sock, sni, tPort) }
 
-        // 3) payload
-        var ins: InputStream = sock.getInputStream()
-        val outs: OutputStream = sock.getOutputStream()
-        if (usePayload) ins = sendPayload(sock, ins, outs, payload, host, port)
+            // 3) payload
+            var ins: InputStream = sock.getInputStream()
+            val outs: OutputStream = sock.getOutputStream()
+            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port) }
 
-        // 4) SSH فوق السوكيت الجاهز
-        val finalIn = ins
-        val finalSock = sock
-        val jsch = JSch()
-        val s = jsch.getSession(user, host, port)
-        s.setSocketFactory(object : SocketFactory {
-            override fun createSocket(h: String?, p: Int): Socket = finalSock
-            override fun getInputStream(so: Socket?): InputStream = finalIn
-            override fun getOutputStream(so: Socket?): OutputStream = outs
-        })
-        s.setPassword(pass)
-        s.setConfig("StrictHostKeyChecking", "no")
-        s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-        // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
-        s.setConfig("server_host_key", JSch.getConfig("server_host_key") + ",ssh-rsa,ssh-dss")
-        s.setConfig("kex", JSch.getConfig("kex") + ",diffie-hellman-group14-sha1,diffie-hellman-group1-sha1")
-        s.setServerAliveInterval(25000)
-        s.setServerAliveCountMax(4)
-        s.connect(25000)
-        session = s
+            // 4) SSH فوق السوكيت الجاهز
+            onStage("مصادقة SSH ...")
+            val finalIn = ins
+            val finalSock = sock
+            val jsch = JSch()
+            val s = jsch.getSession(user, host, port)
+            s.setSocketFactory(object : SocketFactory {
+                override fun createSocket(h: String?, p: Int): Socket = finalSock
+                override fun getInputStream(so: Socket?): InputStream = finalIn
+                override fun getOutputStream(so: Socket?): OutputStream = outs
+            })
+            s.setPassword(pass)
+            s.setConfig("StrictHostKeyChecking", "no")
+            s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+            // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
+            s.setConfig("server_host_key", JSch.getConfig("server_host_key") + ",ssh-rsa,ssh-dss")
+            s.setConfig("kex", JSch.getConfig("kex") + ",diffie-hellman-group14-sha1,diffie-hellman-group1-sha1")
+            s.setServerAliveInterval(25000)
+            s.setServerAliveCountMax(4)
+            s.connect(25000)
+            session = s
+        } catch (e: Throwable) {
+            try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
+            throw e
+        }
 
         running = true
         val ss = ServerSocket()
         ss.reuseAddress = true
         ss.bind(InetSocketAddress("127.0.0.1", SOCKS_PORT))
         server = ss
-        Thread { acceptLoop(ss, s) }.start()
+        val live = session!!
+        Thread { acceptLoop(ss, live) }.start()
     }
+
+    /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */
+    fun isAlive(): Boolean = running && (session?.isConnected == true) && (server?.isClosed == false)
 
     fun stop() {
         running = false
@@ -124,10 +135,17 @@ class SshEngine(private val link: String) {
     private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int): InputStream {
         val p = payload
             .replace("[crlf]", "\r\n").replace("[cr]", "\r").replace("[lf]", "\n")
-            .replace("[host_port]", "$host:$port").replace("[host]", host).replace("[port]", port.toString())
-            .replace("[protocol]", "HTTP/1.1").replace("[ua]", "Mozilla/5.0")
-        outs.write(p.toByteArray(Charsets.ISO_8859_1))
-        outs.flush()
+            .replace("[host_port]", "$host:$port").replace("[netData]", "$host:$port").replace("[ssh]", "$host:$port")
+            .replace("[host]", host).replace("[port]", port.toString())
+            .replace("[protocol]", "HTTP/1.1").replace("[method]", "CONNECT").replace("[ua]", "Mozilla/5.0")
+            // [split] = نبعت اللي قبله ونستنى نص ثانية، [delay_split] = ثانية ونص، [instant_split] = من غير انتظار (زي HTTP Custom / NetMod)
+            .replace("[instant_split]", "\u0001I").replace("[delay_split]", "\u0001D").replace("[split]", "\u0001S")
+        val parts = Regex("\u0001([ISD])").split(p)
+        val marks = Regex("\u0001([ISD])").findAll(p).map { it.groupValues[1] }.toList()
+        for ((idx, part) in parts.withIndex()) {
+            if (part.isNotEmpty()) { outs.write(part.toByteArray(Charsets.ISO_8859_1)); outs.flush() }
+            if (idx < marks.size) when (marks[idx]) { "S" -> Thread.sleep(500); "D" -> Thread.sleep(1500) }
+        }
 
         // لو الرد بيبدأ بـ HTTP/ (200 أو 101) نستهلك الهيدر، ولو بيبدأ بـ SSH- نرجّعه للـ SSH
         val pin = PushbackInputStream(ins0, 16)

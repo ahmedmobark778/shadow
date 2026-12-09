@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -29,7 +30,9 @@ class ShadowVpnService : VpnService() {
         const val ACTION_STOP = "shadow.STOP"
         const val EXTRA_LINK = "link"
         @Volatile var running = false
+        @Volatile var starting = false
         @Volatile var lastError: String? = null
+        @Volatile var stage: String = ""
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -42,19 +45,47 @@ class ShadowVpnService : VpnService() {
             ACTION_START -> {
                 startFg()
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
+                if (starting || running) return START_NOT_STICKY   // اتصال شغال بالفعل: منبدأش واحد تاني فوقه
+                starting = true; lastError = null; stage = "جاري التحضير..."
                 Thread { start(link) }.start()
             }
         }
         return START_NOT_STICKY
     }
 
+    private fun hasNetwork(): Boolean = try {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val n = cm.activeNetwork
+        val c = if (n == null) null else cm.getNetworkCapabilities(n)
+        c != null && c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Throwable) { true } // لو الفحص نفسه فشل ما نمنعش الاتصال
+
+    // رسالة خطأ مفهومة بدل نص الاستثناء الخام
+    private fun friendly(e: Throwable): String {
+        val m = e.message ?: ""
+        return when {
+            e is java.net.UnknownHostException -> "مش قادر يوصل لعنوان السيرفر (DNS). اتأكد من النت أو من العنوان."
+            e is java.net.SocketTimeoutException || m.contains("timed out", true) || m.contains("timeout", true) ->
+                "انتهت مهلة الاتصال بالسيرفر. اتأكد إن بيانات الموبايل شغالة، وإن الـ Host/SNI/Payload صح."
+            e is java.net.ConnectException || m.contains("refused", true) -> "السيرفر رفض الاتصال. اتأكد من البورت والعنوان."
+            m.contains("Auth fail", true) || m.contains("Auth cancel", true) -> "اسم المستخدم أو الباسورد غلط (فشل مصادقة SSH)."
+            m.contains("Algorithm negotiation", true) -> "السيرفر بيستخدم خوارزميات تشفير مش مدعومة."
+            m.contains("Connection reset", true) || m.contains("EOF", true) || m.contains("eof") ->
+                "السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول عند الشبكة."
+            e is javax.net.ssl.SSLException -> "فشل TLS (الـ SNI أو البورت مش مناسب): $m"
+            else -> if (m.isBlank()) e.toString() else m
+        }
+    }
+
     private fun start(link: String) {
         try {
-            lastError = null
+            if (!hasNetwork()) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي الأول، النفق لازم يلاقي شبكة يعدّي منها.")
             val isSsh = link.startsWith("ssh://")
             if (isSsh) {
-                ssh = SshEngine(link).also { it.start() }
+                stage = "جاري الاتصال بالسيرفر..."
+                ssh = SshEngine(link) { stage = it }.also { it.start() }
             } else {
+                stage = "تشغيل نواة Xray..."
                 val config = LinkParser.toXrayConfig(link)
                 Seq.setContext(applicationContext)
                 Libv2ray.initCoreEnv(filesDir.absolutePath, "shadow-key")                       // [AAR]
@@ -67,6 +98,7 @@ class ShadowVpnService : VpnService() {
                 Thread.sleep(600)
             }
 
+            stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) "198.18.0.2" else "1.1.1.1"
             val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1500)
@@ -83,16 +115,36 @@ class ShadowVpnService : VpnService() {
             else yml.append("  udp: 'udp'\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
+            stage = "متصل"
             running = true
+            starting = false
+            watchdog()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
-            lastError = e.message ?: e.toString()
+            lastError = friendly(e)
             stopAll()
         }
     }
 
+    // لو نفق SSH وقع (الشبكة اتقطعت / السيرفر قفل) بنوقف الخدمة ونبلّغ التطبيق بدل ما يفضل شكله متصل وهو مش شغال
+    private fun watchdog() {
+        Thread {
+            while (running) {
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+                val s = ssh
+                if (running && s != null && !s.isAlive()) {
+                    lastError = "انقطع نفق SSH (الشبكة أو السيرفر). اضغط Connect تاني."
+                    stopAll()
+                    return@Thread
+                }
+            }
+        }.start()
+    }
+
     private fun stopAll() {
         running = false
+        starting = false
+        if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null

@@ -28,6 +28,7 @@ import re,glob,os
 m=open('android/app/src/main/AndroidManifest.xml').read()
 if 'ShadowVpnService' not in m:
     perms='''<uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

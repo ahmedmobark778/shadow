@@ -18,10 +18,18 @@ const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
 const kRed = Color(0xFFFF453A);
 
+final GlobalKey<NavigatorState> rootNav = GlobalKey<NavigatorState>();
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Api.load();
   await Settings.load();
+  // لو السيرفر رفض التوكن فعلاً (محظور / منتهي) نرجّع لشاشة الدخول. مفيش نت = مش سبب للخروج.
+  Api.onAuthFail = () {
+    if (Api.token == null) return;
+    Api.token = null; Api.user = null; Api.save();
+    rootNav.currentState?.pushAndRemoveUntil(CupertinoPageRoute(builder: (_) => const LoginPage()), (_) => false);
+  };
   runApp(const ShadowApp());
 }
 
@@ -44,6 +52,7 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
         valueListenable: Settings.rev,
         builder: (_, rev, __) => CupertinoApp(
           key: ValueKey(rev),
+          navigatorKey: rootNav,
           title: 'Shadow Tunnel Plus',
           debugShowCheckedModeBanner: false,
           theme: CupertinoThemeData(
@@ -105,15 +114,32 @@ class _SplashState extends State<Splash> {
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
     Widget next = const LoginPage();
-    await Api.resolve(force: true);
-    if (Api.token != null) {
+    if (Api.token != null && Api.user != null) {
+      // متسجل قبل كده: نفتح فوراً (حتى من غير نت)، ونحدّث البيانات في الخلفية
+      next = const HomePage();
+      _refresh();
+    } else if (Api.token != null) {
+      // توكن من نسخة قديمة من غير بيانات مستخدم محفوظة: محاولة واحدة، ولو مفيش نت نفتح على قدر الإمكان
       try {
+        await Api.resolve(force: true);
         final r = await Api.get('/me');
         Api.user = Map<String, dynamic>.from(r['user']);
+        await Api.save();
         next = const HomePage();
-      } catch (_) {}
+      } catch (e) {
+        if (Api.isNetworkError(e)) { Api.user = {'role': 'user', 'name': 'user'}; next = const HomePage(); }
+      }
     }
     if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => next));
+  }
+
+  Future<void> _refresh() async {
+    try {
+      await Api.resolve(force: true);
+      final r = await Api.get('/me');
+      Api.user = Map<String, dynamic>.from(r['user']);
+      await Api.save();
+    } catch (_) {} // أوفلاين أو السيرفر واقع: نكمل بالبيانات المحفوظة
   }
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
@@ -181,7 +207,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       timer = Timer.periodic(const Duration(seconds: 2), (_) => _check());
     } catch (e) {
       setState(() => busy = false);
-      toast(context, 'مقدرتش أتصل بالسيرفر: $e');
+      toast(context, Api.isNetworkError(e)
+          ? 'محتاج نت أول مرة بس عشان التحقق بتليجرام. افتح النت وجرّب تاني، وبعدها التطبيق بيفتح من غير نت.'
+          : 'مقدرتش أتصل بالسيرفر: $e');
     }
   }
 
@@ -242,8 +270,9 @@ class _ConnectPageState extends State<ConnectPage> {
   List configs = [];
   Map? cfg;
   String ann = '';
-  bool connected = false, busy = false;
-  Timer? tick, auto, syncTimer;
+  bool connected = false, busy = false, fromCache = false;
+  String stage = '';
+  Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
   Timer? netTimer;
   int? ms; // null = بيفحص، -1 = مفيش إشارة
@@ -256,24 +285,37 @@ class _ConnectPageState extends State<ConnectPage> {
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
     load();
     _sync();
-    auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(); });
+    auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
   }
 
   @override
-  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); super.dispose(); }
+  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); super.dispose(); }
 
-  Future<void> load() async {
+  // التحميل من السيرفر لو فيه نت، وإلا من آخر نسخة محفوظة على الجهاز. الاتصال نفسه مش بيحتاج السيرفر.
+  Future<void> load({bool silent = false}) async {
     try {
       final prev = cfg?['id'];
-      final r = await Future.wait([Api.get('/configs'), Api.get('/announcement')]);
+      var cached = false;
+      final r = await Future.wait([
+        Api.getCached('/configs', onSource: (c) => cached = cached || c),
+        Api.getCached('/announcement').catchError((_) => <String, dynamic>{}),
+      ]);
       if (!mounted) return;
       setState(() {
+        fromCache = cached;
         configs = r[0];
         ann = (r[1]['announcement'] ?? '').toString();
         cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
       });
-    } catch (e) { if (mounted) toast(context, 'فشل التحميل: $e'); }
+    } catch (e) {
+      // مفيش نت ومفيش نسخة محفوظة (أول تشغيل): رسالة هادية بدل خطأ
+      if (mounted && !silent && configs.isEmpty) {
+        toast(context, Api.isNetworkError(e)
+            ? 'مفيش ملفات محفوظة لسه. افتح النت مرة واحدة عشان الملفات تتحمّل، وبعدها تشتغل من غير نت.'
+            : 'فشل التحميل: $e');
+      }
+    }
   }
 
   // بيزامن حالة الزرار مع حالة خدمة الـ VPN الفعلية (لو النفق وقع بنعرف)
@@ -292,8 +334,17 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Future<void> toggle() async {
-    if (cfg == null) return toast(context, 'اختار ملف الأول');
-    setState(() => busy = true);
+    if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
+    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
+    // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)
+    stageTimer?.cancel();
+    stageTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      try {
+        final r = await ch.invokeMethod('status');
+        final st = (r is Map ? '${r['stage'] ?? ''}' : '');
+        if (st.isNotEmpty && st != stage && mounted && busy) setState(() => stage = st);
+      } catch (_) {}
+    });
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else { await ch.invokeMethod('connect', {'link': cfg!['link']}); _set(true); }
@@ -303,7 +354,8 @@ class _ConnectPageState extends State<ConnectPage> {
     } on PlatformException catch (e) {
       if (mounted) toast(context, e.message ?? 'خطأ');
     } catch (e) { if (mounted) toast(context, '$e'); }
-    if (mounted) setState(() => busy = false);
+    stageTimer?.cancel();
+    if (mounted) setState(() { busy = false; stage = ''; });
   }
 
   void _set(bool v) {
@@ -391,7 +443,7 @@ class _ConnectPageState extends State<ConnectPage> {
         middle: const Text('Shadow Tunnel'),
         leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
-            onPressed: () { Api.token = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
+            onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
       child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
         CupertinoSliverRefreshControl(onRefresh: load),
@@ -430,8 +482,11 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
-          Center(child: Text(connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل',
+          Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
+              textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
+          if (fromCache && !connected && !busy)
+            const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected) ...[
             const SizedBox(height: 18),
             card(Column(children: [

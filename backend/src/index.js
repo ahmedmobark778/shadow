@@ -1,4 +1,8 @@
-require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
+const _p = require('path'), _fs = require('fs');
+// بيدوّر على .env في: مجلد السيرفر (استضافة Pterodactyl/Spaceify) ثم جذر المشروع. ومتغيرات لوحة الاستضافة ليها الأولوية.
+for (const f of [_p.join(__dirname, '..', '.env'), _p.join(__dirname, '..', '..', '.env')]) {
+  if (_fs.existsSync(f)) { require('dotenv').config({ path: f }); break; }
+}
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { startBot } = require('./bot');
@@ -9,7 +13,10 @@ const FILE = path.join(__dirname, '..', 'data.json');
 const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
 const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' }, adminIds: [] };
 let db = JSON.parse(JSON.stringify(DEFAULT_DB));
-if (!UURL && fs.existsSync(FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(FILE)) };
+if (!UURL && fs.existsSync(FILE)) {
+  try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; }
+  catch (e) { console.log('[db] data.json تالف، هبدأ بنسخة فاضية وأحتفظ بالقديم:', e.message); try { fs.copyFileSync(FILE, FILE + '.bad'); } catch {} }
+}
 
 // تخزين دائم مجاني على Upstash Redis (لو متوفر)، وإلا ملف data.json
 const redis = cmd => fetch(UURL, { method: 'POST', headers: { Authorization: 'Bearer ' + UTOK, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) }).then(r => r.json());
@@ -47,7 +54,7 @@ function upsertUser(tgId, name) {
   refresh(u); u.lastSeen = Date.now(); save(); return u;
 }
 const isBanned = u => u.banUntil === 'perm' || (u.banUntil && u.banUntil > Date.now());
-const sign = u => jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '30d' });
+const sign = u => jwt.sign({ id: u.id, tg: u.telegramId, n: u.name }, JWT_SECRET, { expiresIn: '365d' });
 
 // ---------- Auth ----------
 app.post('/api/auth/start', (req, res) => {
@@ -71,8 +78,14 @@ app.get('/return', (req, res) => res.send('<!doctype html><meta charset="utf-8">
 const auth = (req, res, next) => {
   try {
     const t = (req.headers.authorization || '').replace('Bearer ', '');
-    const u = db.users.find(x => x.id === jwt.verify(t, JWT_SECRET).id);
-    if (!u) return res.status(401).json({ error: 'no user' });
+    const payload = jwt.verify(t, JWT_SECRET);
+    let u = db.users.find(x => x.id === payload.id);
+    // السيرفر اتعمله restart والداتا ضاعت؟ التوكن سليم، نرجّع المستخدم من بياناته بدل ما نطلب تحقق تاني
+    if (!u && payload.tg) {
+      u = { id: payload.id, telegramId: String(payload.tg), name: payload.n || 'user', banUntil: null, createdAt: Date.now() };
+      db.users.push(u); save();
+    }
+    if (!u) return res.status(401).json({ error: 'unauthorized' });
     if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
     u.lastSeen = Date.now(); req.user = refresh(u); next();
   } catch { res.status(401).json({ error: 'unauthorized' }); }

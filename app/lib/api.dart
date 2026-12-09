@@ -12,7 +12,22 @@ class _Cfg {
   _Cfg(this.servers, this.remote);
 }
 
+/// خطأ جاي من السيرفر نفسه (يعني فيه نت). عكس SocketException/TimeoutException اللي معناها مفيش اتصال.
+class ApiException implements Exception {
+  final int status;
+  final String message;
+  ApiException(this.status, this.message);
+  @override
+  String toString() => message;
+}
+
 class Api {
+  /// بيتنادى لما السيرفر يرفض التوكن فعلاً (401 / محظور). مش بيتنادى لما النت يكون واقع.
+  static void Function()? onAuthFail;
+  static bool offline = false; // آخر طلب فشل بسبب مفيش اتصال
+
+  static bool isNetworkError(Object e) => e is SocketException || e is http.ClientException || e is TimeoutException || e is HandshakeException;
+
   // عنوان السيرفر مش بيتعدّل يدوي: بيتحدد تلقائي من assets/server.json (ومن ملف إعدادات على الموقع لو متحدد)
   static String base = 'http://de28.spaceify.eu:26255';
   static String? token;
@@ -32,6 +47,8 @@ class Api {
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     token = p.getString('token');
+    final u = p.getString('user');
+    if (u != null && u.isNotEmpty) { try { user = Map<String, dynamic>.from(jsonDecode(u) as Map); } catch (_) {} }
     final good = p.getString('lastGood');
     if (good != null && good.isNotEmpty) {
       base = good;
@@ -43,7 +60,39 @@ class Api {
 
   static Future<void> save() async {
     final p = await SharedPreferences.getInstance();
-    if (token == null) { await p.remove('token'); } else { await p.setString('token', token!); }
+    if (token == null) { await p.remove('token'); await p.remove('user'); }
+    else {
+      await p.setString('token', token!);
+      if (user != null) await p.setString('user', jsonEncode(user));
+    }
+  }
+
+  // ---------- كاش محلي: التطبيق يفتح ويشتغل من غير نت ----------
+  static Future<void> cacheSet(String key, dynamic value) async {
+    try { (await SharedPreferences.getInstance()).setString('cache:$key', jsonEncode(value)); } catch (_) {}
+  }
+
+  static Future<dynamic> cacheGet(String key) async {
+    try {
+      final v = (await SharedPreferences.getInstance()).getString('cache:$key');
+      return v == null ? null : jsonDecode(v);
+    } catch (_) { return null; }
+  }
+
+  /// GET بيحفظ النتيجة، ولو مفيش نت بيرجّع آخر نسخة محفوظة. [fromCache] بيتحدد لو رجع من الكاش.
+  static Future<dynamic> getCached(String path, {void Function(bool fromCache)? onSource}) async {
+    try {
+      final r = await get(path);
+      await cacheSet(path, r);
+      onSource?.call(false);
+      return r;
+    } catch (e) {
+      if (!isNetworkError(e)) rethrow;
+      final c = await cacheGet(path);
+      if (c == null) rethrow;
+      onSource?.call(true);
+      return c;
+    }
   }
 
   static Future<bool> _healthy(String u) async {
@@ -137,19 +186,24 @@ class Api {
   static Future<dynamic> _go(Future<http.Response> Function() f) async {
     http.Response r;
     try {
-      r = await f().timeout(const Duration(seconds: 15));
+      r = await f().timeout(const Duration(seconds: 12));
+      offline = false;
     } on Exception catch (e) {
-      if (e is SocketException || e is http.ClientException || e is TimeoutException) {
-        final before = base;
-        await resolve(force: true);
-        if (base == before) rethrow;
-        r = await f().timeout(const Duration(seconds: 15));
-      } else {
-        rethrow;
-      }
+      if (!isNetworkError(e)) rethrow;
+      // مفيش رد: نجرّب نعيد اختيار العنوان مرة واحدة (لو العنوان اتغير)، ولو لسه مفيش نت نسيب الخطأ يطلع
+      final before = base;
+      try { await resolve(); } catch (_) {}
+      if (base == before) { offline = true; rethrow; }
+      r = await f().timeout(const Duration(seconds: 12));
+      offline = false;
     }
-    final body = r.body.isEmpty ? null : jsonDecode(r.body);
-    if (r.statusCode >= 400) throw Exception(body is Map ? (body['error'] ?? r.statusCode) : r.statusCode);
+    dynamic body;
+    try { body = r.body.isEmpty ? null : jsonDecode(r.body); } catch (_) { body = null; }
+    final msg = body is Map ? '${body['error'] ?? r.statusCode}' : '${r.statusCode}';
+    if (r.statusCode >= 400) {
+      if (token != null && (r.statusCode == 401 || (r.statusCode == 403 && msg == 'banned'))) onAuthFail?.call();
+      throw ApiException(r.statusCode, msg);
+    }
     return body;
   }
 
@@ -167,7 +221,7 @@ class Api {
         .post(u, headers: {...authHeaders, 'Content-Type': 'application/octet-stream', 'x-mime': mime}, body: bytes)
         .timeout(const Duration(minutes: 3));
     final body = r.body.isEmpty ? null : jsonDecode(r.body);
-    if (r.statusCode >= 400) throw Exception(body is Map ? (body['error'] ?? r.statusCode) : r.statusCode);
+    if (r.statusCode >= 400) throw ApiException(r.statusCode, body is Map ? '${body['error'] ?? r.statusCode}' : '${r.statusCode}');
     return body;
   }
 

@@ -26,7 +26,7 @@ class MainActivity : FlutterActivity() {
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
                     result.success(true)
                 }
-                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError))
+                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage))
                 "stats" -> result.success(readStats())
                 "ping" -> Thread {
                     val ms = socksPing()
@@ -50,16 +50,23 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun begin(link: String, result: MethodChannel.Result) {
+        // لازم نصفّر الخطأ القديم هنا، وإلا الانتظار تحت بيقرأ خطأ المحاولة السابقة ويفشل فوراً
+        ShadowVpnService.lastError = null
+        ShadowVpnService.stage = ""
         val i = Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_START)
             .putExtra(ShadowVpnService.EXTRA_LINK, link)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-        // انتظر قليلاً لحد ما الخدمة تبدأ أو تفشل
+        // SSH ممكن ياخد لحد ~50 ثانية (اتصال 15 + TLS + Payload 8 + مصادقة 25)، فالمهلة 70 ثانية مش 10
         Thread {
             var t = 0
-            while (t < 100 && !ShadowVpnService.running && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
+            while (t < 700 && !ShadowVpnService.running && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
             runOnUiThread {
                 if (ShadowVpnService.running) result.success(true)
-                else result.error("VPN_FAIL", ShadowVpnService.lastError ?: "انتهت المهلة", null)
+                else {
+                    val err = ShadowVpnService.lastError ?: "انتهت المهلة. السيرفر مش بيرد."
+                    if (ShadowVpnService.lastError == null) startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
+                    result.error("VPN_FAIL", err, null)
+                }
             }
         }.start()
     }
