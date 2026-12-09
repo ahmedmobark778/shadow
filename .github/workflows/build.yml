@@ -41,6 +41,18 @@ jobs:
           echo "--- API of libv2ray.aar ---"
           unzip -p native/libv2ray.aar classes.jar > /tmp/c.jar || true
           javap -cp /tmp/c.jar libv2ray.Libv2ray libv2ray.CoreController libv2ray.CoreCallbackHandler || true
+      - name: Detect JNI class of hev tunnel
+        run: |
+          SO=$(ls native/jniLibs/*/libhev-socks5-tunnel.so | head -n1)
+          echo "--- JNI-related strings in $SO ---"
+          strings -a "$SO" | grep -E 'TProxy|htproxy|v2ray|Tunnel' | sort -u || true
+          # الـ .so بيسجّل دوالُه (RegisterNatives) على مسار كلاس مكتوب جواه، زي hev/htproxy/TProxyService
+          CLS=$(strings -a "$SO" | grep -E '^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)+$' | grep -E '/TProxyService$' | head -n1 || true)
+          if [ -z "$CLS" ]; then
+            CLS=$(strings -a "$SO" | grep -E '^(hev|com)/[A-Za-z0-9_/]*(Proxy|Tunnel|Hev)[A-Za-z0-9_]*$' | head -n1 || true)
+          fi
+          echo "detected JNI class: ${CLS:-<none, using default>}"
+          if [ -n "$CLS" ]; then echo "$CLS" > native/tproxy_class.txt; fi
       - name: Setup android project
         run: chmod +x setup_android.sh && ./setup_android.sh
       - name: Build
