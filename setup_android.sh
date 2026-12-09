@@ -7,13 +7,19 @@ PKG="com.shadow.shadow_terminal_plus"
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
-# اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا JNI_OnLoad بيرجّع JNI_ERR
-TP_CLASS="com/v2ray/ang/service/TProxyService"
-[ -s "$ROOT/native/tproxy_class.txt" ] && TP_CLASS="$(head -n1 "$ROOT/native/tproxy_class.txt" | tr -d '\r\n ')"
-TP_PKG_PATH="$(dirname "$TP_CLASS")"; TP_NAME="$(basename "$TP_CLASS")"; TP_PKG="$(echo "$TP_PKG_PATH" | tr / .)"
-echo "hev JNI class: $TP_PKG.$TP_NAME"
-mkdir -p "android/app/src/main/kotlin/$TP_PKG_PATH"
-cat > "android/app/src/main/kotlin/$TP_PKG_PATH/$TP_NAME.kt" <<KT
+# اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا التحميل بيفشل.
+# بنولّد كلاس لكل مسار مكتشف، والكود بيتربط بالأول. الافتراضي لو مفيش اكتشاف: com/v2ray/ang/service/TProxyService
+TP_LIST="$(grep -E '^[A-Za-z0-9_/]+$' "$ROOT/native/tproxy_class.txt" 2>/dev/null || true)"
+[ -n "$TP_LIST" ] || TP_LIST="com/v2ray/ang/service/TProxyService"
+echo "$TP_LIST" | grep -qx "com/v2ray/ang/service/TProxyService" || TP_LIST="$TP_LIST"$'\n'"com/v2ray/ang/service/TProxyService"
+TP_FIRST=""
+while IFS= read -r TP_CLASS; do
+  [ -n "$TP_CLASS" ] || continue
+  TP_PKG_PATH="$(dirname "$TP_CLASS")"; TP_NAME="$(basename "$TP_CLASS")"; TP_PKG="$(echo "$TP_PKG_PATH" | tr / .)"
+  [ -n "$TP_FIRST" ] || TP_FIRST="$TP_PKG.$TP_NAME"
+  echo "hev JNI class: $TP_PKG.$TP_NAME"
+  mkdir -p "android/app/src/main/kotlin/$TP_PKG_PATH"
+  cat > "android/app/src/main/kotlin/$TP_PKG_PATH/$TP_NAME.kt" <<KT
 package $TP_PKG
 
 // الاسم والـ package لازم يطابقوا اللي جوه libhev-socks5-tunnel.so، والدوال التلاتة لازم تفضل
@@ -27,9 +33,10 @@ class $TP_NAME {
     }
 }
 KT
+done <<< "$TP_LIST"
 # باقي الكود بينادي TProxyService، فبنربطه بالكلاس المكتشف بـ import alias
 for f in MainActivity ShadowVpnService; do
-  sed -i "s#^import com.v2ray.ang.service.TProxyService#import $TP_PKG.$TP_NAME as TProxyService#" "$KDIR/$f.kt"
+  sed -i "s#^import com.v2ray.ang.service.TProxyService\$#import $TP_FIRST as TProxyService#" "$KDIR/$f.kt"
 done
 [ -f "$ROOT/native/libv2ray.aar" ] && cp "$ROOT/native/libv2ray.aar" android/app/libs/ || echo "⚠️ حط libv2ray.aar في native/"
 if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi

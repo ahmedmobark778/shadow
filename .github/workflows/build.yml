@@ -41,18 +41,41 @@ jobs:
           echo "--- API of libv2ray.aar ---"
           unzip -p native/libv2ray.aar classes.jar > /tmp/c.jar || true
           javap -cp /tmp/c.jar libv2ray.Libv2ray libv2ray.CoreController libv2ray.CoreCallbackHandler || true
+      - name: Build hev-socks5-tunnel from source (matching JNI class)
+        continue-on-error: true
+        run: |
+          set -x
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          [ -d "$NDK" ] || NDK="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n1)"
+          echo "NDK: $NDK"
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel /tmp/hev
+          cd /tmp/hev
+          "$NDK/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
+            APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24 \
+            NDK_LIBS_OUT="$PWD/libs" NDK_OUT="$PWD/obj" \
+            APP_CFLAGS="-O3 -DPKGNAME=com/v2ray/ang/service -DCLSNAME=TProxyService" \
+            APP_LDFLAGS="-Wl,--build-id=none -Wl,-z,max-page-size=16384"
+          # نقبل المكتبة المبنية بس لو الاسم جواها فعلاً هو المتوقع
+          for a in arm64-v8a armeabi-v7a; do
+            f="/tmp/hev/libs/$a/libhev-socks5-tunnel.so"
+            if [ -f "$f" ] && strings -a "$f" | grep -qx 'com/v2ray/ang/service/TProxyService'; then
+              mkdir -p "$GITHUB_WORKSPACE/native/jniLibs/$a"; cp "$f" "$GITHUB_WORKSPACE/native/jniLibs/$a/"
+              echo "using source-built hev for $a"
+            else
+              echo "source build not usable for $a, keeping prebuilt"
+            fi
+          done
       - name: Detect JNI class of hev tunnel
         run: |
-          SO=$(ls native/jniLibs/*/libhev-socks5-tunnel.so | head -n1)
+          SO=$(ls native/jniLibs/arm64-v8a/libhev-socks5-tunnel.so native/jniLibs/*/libhev-socks5-tunnel.so 2>/dev/null | head -n1)
           echo "--- JNI-related strings in $SO ---"
-          strings -a "$SO" | grep -E 'TProxy|htproxy|v2ray|Tunnel' | sort -u || true
-          # الـ .so بيسجّل دوالُه (RegisterNatives) على مسار كلاس مكتوب جواه، زي hev/htproxy/TProxyService
-          CLS=$(strings -a "$SO" | grep -E '^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)+$' | grep -E '/TProxyService$' | head -n1 || true)
-          if [ -z "$CLS" ]; then
-            CLS=$(strings -a "$SO" | grep -E '^(hev|com)/[A-Za-z0-9_/]*(Proxy|Tunnel|Hev)[A-Za-z0-9_]*$' | head -n1 || true)
-          fi
-          echo "detected JNI class: ${CLS:-<none, using default>}"
-          if [ -n "$CLS" ]; then echo "$CLS" > native/tproxy_class.txt; fi
+          strings -a "$SO" | grep -E 'TProxy|htproxy|v2ray|Tunnel|^\(.*\)' | sort -u || true
+          # كل مسارات الكلاسات اللي شبه TProxyService جوه الـ .so، والمطابق للافتراضي أول واحد
+          strings -a "$SO" | grep -E '^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)+$' | grep -E '/TProxyService$' | sort -u > /tmp/cls.txt || true
+          : > native/tproxy_class.txt
+          grep -x 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
+          grep -vx 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
+          echo "detected JNI classes:"; cat native/tproxy_class.txt
       - name: Setup android project
         run: chmod +x setup_android.sh && ./setup_android.sh
       - name: Build
