@@ -73,3 +73,9 @@ flutter pub get && flutter run
 
 ## رفع الباك إند على Spaceify
 شوف `SPACEIFY.md`.
+
+## هيكل الطبقة الأصلية (Native) بعد التعديل
+- مكتبة النفق `libhev-socks5-tunnel.so` بتتبني في الـ CI من سورس hev الرسمي (مش بتتسحب جاهزة من v2rayNG).
+- `tools/gen_tproxy.py` بيقرا جدول الدوال من `hev-jni.c` ويولّد كلاس Java `TProxyService` مطابق للمكتبة بالتعريف، فمفيش `JNI_ERR`.
+- لو بناء السورس فشل لأي سبب، الـ workflow بيرجع للمكتبة الجاهزة (ممكن تفشل على بعض الإصدارات).
+- الـ APK الناتج بيتحمّل من Actions ← artifact اسمه `shadow-apk`.

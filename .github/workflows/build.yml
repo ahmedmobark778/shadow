@@ -41,32 +41,31 @@ jobs:
           echo "--- API of libv2ray.aar ---"
           unzip -p native/libv2ray.aar classes.jar > /tmp/c.jar || true
           javap -cp /tmp/c.jar libv2ray.Libv2ray libv2ray.CoreController libv2ray.CoreCallbackHandler || true
-      - name: Build hev-socks5-tunnel from source (matching JNI class)
+      - name: Build hev-socks5-tunnel from source + generate matching JNI class
         continue-on-error: true
         run: |
-          set -x
+          set -ex
           NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
           [ -d "$NDK" ] || NDK="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n1)"
           echo "NDK: $NDK"
-          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel /tmp/hev
-          cd /tmp/hev
-          "$NDK/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk \
-            APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24 \
-            NDK_LIBS_OUT="$PWD/libs" NDK_OUT="$PWD/obj" \
-            APP_CFLAGS="-O3 -DPKGNAME=com/v2ray/ang/service -DCLSNAME=TProxyService" \
-            APP_LDFLAGS="-Wl,--build-id=none -Wl,-z,max-page-size=16384"
-          # نقبل المكتبة المبنية بس لو الاسم جواها فعلاً هو المتوقع
+          # نفس الهيكل الرسمي في README بتاع hev: jni/Android.mk + jni/Application.mk + السورس جوه jni/
+          mkdir -p /tmp/proj/jni && cd /tmp/proj
+          echo 'include $(call all-subdir-makefiles)' > jni/Android.mk
+          printf 'APP_ABI := arm64-v8a armeabi-v7a\nAPP_PLATFORM := android-24\nAPP_LDFLAGS += -Wl,-z,max-page-size=16384\n' > jni/Application.mk
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni/hev-socks5-tunnel
+          "$NDK/ndk-build" -j4
+          ls -la libs/*/
+          # كلاس Java مولَّد من جدول الدوال في السورس نفسه (يطابق المكتبة المبنية بالتعريف)
+          rm -rf "$GITHUB_WORKSPACE/native/tproxy_gen"
+          python3 "$GITHUB_WORKSPACE/tools/gen_tproxy.py" jni/hev-socks5-tunnel "$GITHUB_WORKSPACE/native/tproxy_gen" "$GITHUB_WORKSPACE/native/tproxy_class.txt"
           for a in arm64-v8a armeabi-v7a; do
-            f="/tmp/hev/libs/$a/libhev-socks5-tunnel.so"
-            if [ -f "$f" ] && strings -a "$f" | grep -qx 'com/v2ray/ang/service/TProxyService'; then
-              mkdir -p "$GITHUB_WORKSPACE/native/jniLibs/$a"; cp "$f" "$GITHUB_WORKSPACE/native/jniLibs/$a/"
-              echo "using source-built hev for $a"
-            else
-              echo "source build not usable for $a, keeping prebuilt"
-            fi
+            mkdir -p "$GITHUB_WORKSPACE/native/jniLibs/$a"
+            cp "libs/$a/libhev-socks5-tunnel.so" "$GITHUB_WORKSPACE/native/jniLibs/$a/"
           done
+          echo "SOURCE BUILD OK"
       - name: Detect JNI class of hev tunnel
         run: |
+          if [ -d native/tproxy_gen ]; then echo "using class generated from source: $(cat native/tproxy_class.txt)"; exit 0; fi
           SO=$(ls native/jniLibs/arm64-v8a/libhev-socks5-tunnel.so native/jniLibs/*/libhev-socks5-tunnel.so 2>/dev/null | head -n1)
           echo "--- JNI-related strings in $SO ---"
           strings -a "$SO" | grep -E 'TProxy|htproxy|v2ray|Tunnel|^\(.*\)' | sort -u || true

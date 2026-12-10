@@ -11,17 +11,22 @@ for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/
 # بنولّد كلاس لكل مسار مكتشف، والكود بيتربط بالأول. الافتراضي لو مفيش اكتشاف: com/v2ray/ang/service/TProxyService
 TP_LIST="$(grep -E '^[A-Za-z0-9_/]+$' "$ROOT/native/tproxy_class.txt" 2>/dev/null || true)"
 [ -n "$TP_LIST" ] || TP_LIST="com/v2ray/ang/service/TProxyService"
-echo "$TP_LIST" | grep -qx "com/v2ray/ang/service/TProxyService" || TP_LIST="$TP_LIST"$'\n'"com/v2ray/ang/service/TProxyService"
+if [ ! -d "$ROOT/native/tproxy_gen" ]; then
+  echo "$TP_LIST" | grep -qx "com/v2ray/ang/service/TProxyService" || TP_LIST="$TP_LIST"$'\n'"com/v2ray/ang/service/TProxyService"
+fi
 TP_FIRST=""
 while IFS= read -r TP_CLASS; do
   [ -n "$TP_CLASS" ] || continue
   TP_PKG_PATH="$(dirname "$TP_CLASS")"; TP_NAME="$(basename "$TP_CLASS")"; TP_PKG="$(echo "$TP_PKG_PATH" | tr / .)"
   [ -n "$TP_FIRST" ] || TP_FIRST="$TP_PKG.$TP_NAME"
   echo "hev JNI class: $TP_PKG.$TP_NAME"
-  # Java عادي (public static native) بدل Kotlin companion: ده الشكل اللي مكتبة JNI بتسجّل عليه
   mkdir -p "android/app/src/main/java/$TP_PKG_PATH"
   rm -f "android/app/src/main/kotlin/$TP_PKG_PATH/$TP_NAME.kt"
-  cat > "android/app/src/main/java/$TP_PKG_PATH/$TP_NAME.java" <<JV
+  if [ -f "$ROOT/native/tproxy_gen/$TP_PKG_PATH/$TP_NAME.java" ]; then
+    # الكلاس اتولّد من سورس hev نفسه: مطابق للمكتبة المبنية 100%
+    cp "$ROOT/native/tproxy_gen/$TP_PKG_PATH/$TP_NAME.java" "android/app/src/main/java/$TP_PKG_PATH/$TP_NAME.java"
+  else
+    cat > "android/app/src/main/java/$TP_PKG_PATH/$TP_NAME.java" <<JV
 package $TP_PKG;
 
 // الاسم والـ package لازم يطابقوا اللي جوه libhev-socks5-tunnel.so، والدوال التلاتة لازم تفضل
@@ -33,6 +38,7 @@ public class $TP_NAME {
     public static native long[] TProxyGetStats();
 }
 JV
+  fi
 done <<< "$TP_LIST"
 # باقي الكود بينادي TProxyService، فبنربطه بالكلاس المكتشف بـ import alias
 for f in MainActivity ShadowVpnService; do
