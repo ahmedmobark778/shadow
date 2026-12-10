@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+permissions:
+  contents: write   # لنشر الـ APK في Releases
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -86,7 +88,19 @@ jobs:
           echo "--- classes in dex ---"
           for f in /tmp/apk/classes*.dex; do strings -a "$f" | grep -E 'TProxyService' | sort -u; done
           echo "--- native libs ---"; ls -la /tmp/apk/lib/*/ | grep -i hev || true
+      # الـ APK بيتنشر في Releases (مش بيستهلك حصة الـ artifacts اللي امتلت) تحت تاج ثابت اسمه latest
+      - name: Publish APK to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
+            --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
+      # نسخة احتياطية كـ artifact (لو الحصة فاضية). لو فشلت ما توقفش البناء، ومدة الحفظ يوم واحد عشان ما تملاش الحصة.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: shadow-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 1
