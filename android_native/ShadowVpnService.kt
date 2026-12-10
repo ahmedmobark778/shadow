@@ -64,7 +64,9 @@ class ShadowVpnService : VpnService() {
     private fun friendly(e: Throwable): String {
         val m = e.message ?: ""
         return when {
-            (e is UnsatisfiedLinkError || e is NoClassDefFoundError) -> "مكتبة النفق (hev) مش متوافقة مع التطبيق. أعد بناء التطبيق من GitHub. ($m)"
+            (e is UnsatisfiedLinkError || e is NoClassDefFoundError || e is ExceptionInInitializerError) ->
+                "مكتبة النفق (hev) مش متوافقة مع التطبيق.\n[${e.javaClass.simpleName}] $m" +
+                (e.cause?.let { "\nالسبب: ${it.javaClass.simpleName}: ${it.message}" } ?: "")
             e is java.net.UnknownHostException -> "مش قادر يوصل لعنوان السيرفر (DNS). اتأكد من النت أو من العنوان."
             e is java.net.SocketTimeoutException || m.contains("timed out", true) || m.contains("timeout", true) ->
                 "انتهت مهلة الاتصال بالسيرفر. اتأكد إن بيانات الموبايل شغالة، وإن الـ Host/SNI/Payload صح."

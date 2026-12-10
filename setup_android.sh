@@ -18,21 +18,21 @@ while IFS= read -r TP_CLASS; do
   TP_PKG_PATH="$(dirname "$TP_CLASS")"; TP_NAME="$(basename "$TP_CLASS")"; TP_PKG="$(echo "$TP_PKG_PATH" | tr / .)"
   [ -n "$TP_FIRST" ] || TP_FIRST="$TP_PKG.$TP_NAME"
   echo "hev JNI class: $TP_PKG.$TP_NAME"
-  mkdir -p "android/app/src/main/kotlin/$TP_PKG_PATH"
-  cat > "android/app/src/main/kotlin/$TP_PKG_PATH/$TP_NAME.kt" <<KT
-package $TP_PKG
+  # Java عادي (public static native) بدل Kotlin companion: ده الشكل اللي مكتبة JNI بتسجّل عليه
+  mkdir -p "android/app/src/main/java/$TP_PKG_PATH"
+  rm -f "android/app/src/main/kotlin/$TP_PKG_PATH/$TP_NAME.kt"
+  cat > "android/app/src/main/java/$TP_PKG_PATH/$TP_NAME.java" <<JV
+package $TP_PKG;
 
 // الاسم والـ package لازم يطابقوا اللي جوه libhev-socks5-tunnel.so، والدوال التلاتة لازم تفضل
-class $TP_NAME {
-    companion object {
-        init { System.loadLibrary("hev-socks5-tunnel") }
+public class $TP_NAME {
+    static { System.loadLibrary("hev-socks5-tunnel"); }
 
-        @JvmStatic external fun TProxyStartService(configPath: String, fd: Int)
-        @JvmStatic external fun TProxyStopService()
-        @JvmStatic external fun TProxyGetStats(): LongArray
-    }
+    public static native void TProxyStartService(String configPath, int fd);
+    public static native void TProxyStopService();
+    public static native long[] TProxyGetStats();
 }
-KT
+JV
 done <<< "$TP_LIST"
 # باقي الكود بينادي TProxyService، فبنربطه بالكلاس المكتشف بـ import alias
 for f in MainActivity ShadowVpnService; do

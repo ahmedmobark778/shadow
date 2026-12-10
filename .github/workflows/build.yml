@@ -80,6 +80,13 @@ jobs:
         run: chmod +x setup_android.sh && ./setup_android.sh
       - name: Build
         run: cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm
+      - name: Verify TProxyService inside the APK
+        continue-on-error: true
+        run: |
+          rm -rf /tmp/apk && mkdir /tmp/apk && unzip -q -o app/build/app/outputs/flutter-apk/app-release.apk 'classes*.dex' 'lib/*' -d /tmp/apk
+          echo "--- classes in dex ---"
+          for f in /tmp/apk/classes*.dex; do strings -a "$f" | grep -E 'TProxyService' | sort -u; done
+          echo "--- native libs ---"; ls -la /tmp/apk/lib/*/ | grep -i hev || true
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-apk
