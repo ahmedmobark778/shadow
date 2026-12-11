@@ -26,7 +26,7 @@ class MainActivity : FlutterActivity() {
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
                     result.success(true)
                 }
-                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage))
+                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
                 "stats" -> result.success(readStats())
                 "ping" -> Thread {
                     val ms = socksPing()

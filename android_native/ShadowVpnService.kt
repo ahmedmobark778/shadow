@@ -33,6 +33,7 @@ class ShadowVpnService : VpnService() {
         @Volatile var starting = false
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
+        @Volatile var diag: String = ""
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -114,7 +115,7 @@ class ShadowVpnService : VpnService() {
 
             val cfg = File(filesDir, "tun.yml")
             val yml = StringBuilder("tunnel:\n  mtu: 1500\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
-            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 240.0.0.0\n  netmask: 240.0.0.0\n  cache-size: 10000\n")
+            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 10000\n")
             else yml.append("  udp: 'udp'\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
@@ -135,6 +136,7 @@ class ShadowVpnService : VpnService() {
             while (running) {
                 try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
                 val s = ssh
+                if (s != null) diag = s.diag()
                 if (running && s != null && !s.isAlive()) {
                     lastError = "انقطع نفق SSH (الشبكة أو السيرفر). اضغط Connect تاني."
                     stopAll()
@@ -147,6 +149,7 @@ class ShadowVpnService : VpnService() {
     private fun stopAll() {
         running = false
         starting = false
+        diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}

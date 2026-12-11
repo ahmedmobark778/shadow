@@ -99,6 +99,37 @@ class SshEngine(private val link: String, private val onStage: (String) -> Unit 
         server = ss
         val live = session!!
         Thread { acceptLoop(ss, live) }.start()
+        runSelfTest(live)
+    }
+
+    // ---- تشخيص: كام طلب SOCKS وصل، كام نجح، وآخر سبب فشل ----
+    @Volatile private var reqCount = 0
+    @Volatile private var okCount = 0
+    @Volatile private var failCount = 0
+    @Volatile private var lastFail = ""
+    @Volatile private var selfTest = ""
+
+    fun diag(): String =
+        "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
+            (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
+
+    // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
+    private fun runSelfTest(s: Session) {
+        Thread {
+            try {
+                val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
+                val rin = ch.inputStream; val rout = ch.outputStream
+                ch.connect(10000)
+                rout.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray()); rout.flush()
+                val buf = ByteArray(64); val n = rin.read(buf)
+                val line = if (n > 0) String(buf, 0, n, Charsets.ISO_8859_1).lineSequence().first().trim() else "لا رد"
+                selfTest = if (line.contains("204")) "ناجح (السيرفر بيمرّر الترافيك)" else "اتصل بس الرد: $line"
+                try { ch.disconnect() } catch (_: Throwable) {}
+            } catch (e: Throwable) {
+                selfTest = "فشل: ${e.message ?: e.javaClass.simpleName} (السيرفر ممكن يكون مانع التمرير)"
+            }
+        }.start()
     }
 
     /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */
@@ -219,11 +250,16 @@ class SshEngine(private val link: String, private val onStage: (String) -> Unit 
             val pb = readN(ci, 2)
             val port = ((pb[0].toInt() and 0xff) shl 8) or (pb[1].toInt() and 0xff)
             if (cmd != 1) { reply(co, 7); c.close(); return } // UDP غير مدعوم عبر SSH
+            reqCount++
 
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(host); ch.setPort(port)
             val rin = ch.inputStream; val rout = ch.outputStream
-            try { ch.connect(15000) } catch (e: Throwable) { reply(co, 5); c.close(); return }
+            try { ch.connect(15000) } catch (e: Throwable) {
+                failCount++; lastFail = "$host:$port ← ${e.message ?: e.javaClass.simpleName}"
+                reply(co, 5); c.close(); return
+            }
+            okCount++
             reply(co, 0)
 
             val t = Thread { try { ci.copyTo(rout); rout.flush() } catch (_: Throwable) {} finally { try { ch.disconnect() } catch (_: Throwable) {} } }
