@@ -27,7 +27,12 @@ import javax.net.ssl.X509TrustManager
  * mode: ssl | payload | ssl_payload | direct
  * رابط الكونفج: ssh://user:pass@host:port?mode=..&sni=..&payload=..&proxy=host:port
  */
-class SshEngine(private val link: String, private val onStage: (String) -> Unit = {}) {
+class SshEngine(
+    private val link: String,
+    private val onStage: (String) -> Unit = {},
+    // بيستثني سوكيت SSH بس من النفق (VpnService.protect)، وباقي ترافيك التطبيق (الدردشة وغيره) بيعدّي من النفق
+    private val protect: (Socket) -> Boolean = { true }
+) {
     companion object { const val SOCKS_PORT = 10808 }
 
     private var session: Session? = null
@@ -54,6 +59,8 @@ class SshEngine(private val link: String, private val onStage: (String) -> Unit 
         val tPort = proxy?.substringAfterLast(':')?.toIntOrNull() ?: port
         var sock = Socket()
         try {
+            sock.bind(null)   // بيعمل الـ fd فعلياً، لازم قبل protect
+            if (!protect(sock)) throw java.io.IOException("فشل استثناء سوكيت SSH من النفق (protect)")
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
             sock.connect(InetSocketAddress(tHost, tPort), 15000)

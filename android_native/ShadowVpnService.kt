@@ -87,7 +87,7 @@ class ShadowVpnService : VpnService() {
             val isSsh = link.startsWith("ssh://")
             if (isSsh) {
                 stage = "جاري الاتصال بالسيرفر..."
-                ssh = SshEngine(link) { stage = it }.also { it.start() }
+                ssh = SshEngine(link, { stage = it }, { sk -> protect(sk) }).also { it.start() }
             } else {
                 stage = "تشغيل نواة Xray..."
                 val config = LinkParser.toXrayConfig(link)
@@ -109,8 +109,9 @@ class ShadowVpnService : VpnService() {
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer("8.8.8.8")
-            // يمنع حلقة: كل ترافيك التطبيق نفسه (ومنه Xray / SSH) بره النفق
-            b.addDisallowedApplication(packageName)
+            // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
+            // Xray: سوكتاته جوه النواة ومينفعش نحميها، فالتطبيق كله بره النفق لمنع الحلقة.
+            if (!isSsh) b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
 
             val cfg = File(filesDir, "tun.yml")

@@ -186,7 +186,7 @@ class Api {
   static Future<dynamic> _go(Future<http.Response> Function() f) async {
     http.Response r;
     try {
-      r = await f().timeout(const Duration(seconds: 12));
+      r = await f().timeout(const Duration(seconds: 25));
       offline = false;
     } on Exception catch (e) {
       if (!isNetworkError(e)) rethrow;
@@ -194,7 +194,7 @@ class Api {
       final before = base;
       try { await resolve(); } catch (_) {}
       if (base == before) { offline = true; rethrow; }
-      r = await f().timeout(const Duration(seconds: 12));
+      r = await f().timeout(const Duration(seconds: 25));
       offline = false;
     }
     dynamic body;

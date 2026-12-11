@@ -349,7 +349,10 @@ class _ConnectPageState extends State<ConnectPage> {
     });
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
-      else { await ch.invokeMethod('connect', {'link': cfg!['link']}); _set(true); }
+      else {
+        await ch.invokeMethod('connect', {'link': cfg!['link']}); _set(true);
+        Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
+      }
     } on MissingPluginException {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
@@ -557,11 +560,40 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
-  Future<void> load() async { try { final r = await Api.get('/chat'); if (mounted) setState(() => msgs = r); } catch (_) {} }
+  bool offlineChat = false;
+
+  // الرسايل بتتحمّل من السيرفر لو فيه اتصال (حتى عبر النفق)، وإلا بتظهر آخر نسخة محفوظة
+  Future<void> load() async {
+    try {
+      await _flushOutbox();
+      var cached = false;
+      final r = await Api.getCached('/chat', onSource: (c) => cached = c);
+      if (mounted) setState(() { msgs = r; offlineChat = cached; });
+    } catch (_) {}
+  }
+
+  // رسايل اتكتبت وفيه مفيش اتصال: بتتحفظ وتتبعت لوحدها أول ما الاتصال يرجع
+  Future<List> _outbox() async { final o = await Api.cacheGet('chat_outbox'); return o is List ? List.from(o) : []; }
+
+  Future<void> _flushOutbox() async {
+    final box = await _outbox();
+    if (box.isEmpty) return;
+    final left = [];
+    for (final m in box) {
+      try { await Api.post('/chat', {'text': m}); } catch (e) { if (Api.isNetworkError(e)) left.add(m); }
+    }
+    await Api.cacheSet('chat_outbox', left);
+  }
 
   Future<void> send() async {
     final m = t.text.trim(); if (m.isEmpty) return; t.clear();
-    try { await Api.post('/chat', {'text': m}); load(); } catch (e) { if (mounted) toast(context, '$e'); }
+    try { await Api.post('/chat', {'text': m}); load(); }
+    catch (e) {
+      if (Api.isNetworkError(e)) {
+        final box = await _outbox(); box.add(m); await Api.cacheSet('chat_outbox', box);
+        if (mounted) toast(context, 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
+      } else if (mounted) { toast(context, '$e'); }
+    }
   }
 
   String _mime(String n) {
@@ -819,6 +851,8 @@ class _ChatPageState extends State<ChatPage> {
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
       child: SafeArea(child: Column(children: [
+        if (offlineChat)
+          const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('وضع أوفلاين • آخر رسايل محفوظة، الجديدة هتتبعت لما الاتصال يرجع', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
         Expanded(child: msgs.isEmpty
             ? const Center(child: Text('ابدأ المحادثة', style: TextStyle(color: CupertinoColors.systemGrey)))
             : ListView.builder(
