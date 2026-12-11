@@ -269,9 +269,32 @@ class SshEngine(
             okCount++
             reply(co, 0)
 
-            val t = Thread { try { ci.copyTo(rout); rout.flush() } catch (_: Throwable) {} finally { try { ch.disconnect() } catch (_: Throwable) {} } }
+            // اتجاه التطبيق ← السيرفر: لازم flush بعد كل قطعة. OutputStream بتاع JSch بيجمّع البيانات في حزمة ومبيبعتهاش إلا بالـ flush،
+            // وبدونه الطلبات الصغيرة (TLS ClientHello / HTTP GET) بتفضل واقفة ومفيش رد بيرجع.
+            val t = Thread {
+                try {
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = ci.read(buf)
+                        if (n < 0) break
+                        rout.write(buf, 0, n); rout.flush()
+                    }
+                    // التطبيق خلّص إرسال: نبعت EOF للسيرفر ونسيب قناة الرد مفتوحة لحد ما السيرفر يقفلها
+                    try { rout.flush(); rout.close() } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                    try { ch.disconnect() } catch (_: Throwable) {}
+                }
+            }
             t.start()
-            try { rin.copyTo(co) } catch (_: Throwable) {}
+            // اتجاه السيرفر ← التطبيق
+            try {
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    val n = rin.read(buf)
+                    if (n < 0) break
+                    co.write(buf, 0, n); co.flush()
+                }
+            } catch (_: Throwable) {}
             try { c.close() } catch (_: Throwable) {}
             try { ch.disconnect() } catch (_: Throwable) {}
         } catch (_: Throwable) {
