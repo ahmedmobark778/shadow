@@ -11,7 +11,7 @@ const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
 const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
-const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], settings: { logo: '', chatModerator: '', announcement: '' }, adminIds: [] };
+const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], notices: [], settings: { logo: '', chatModerator: '', announcement: '', chatOpen: true }, adminIds: [] };
 let db = JSON.parse(JSON.stringify(DEFAULT_DB));
 if (!UURL && fs.existsSync(FILE)) {
   try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; }
@@ -129,7 +129,12 @@ app.get('/api/configs', auth, (req, res) => res.json(db.configs.filter(c => c.en
 app.get('/api/servers', auth, (req, res) => res.json(db.servers.filter(s => s.enabled !== false)));
 app.get('/api/announcement', auth, (req, res) => res.json(db.settings));
 app.get('/api/chat', auth, (req, res) => res.json(db.messages.slice(-100)));
+// إشعارات للجميع (الأحدث أولاً)
+app.get('/api/notices', auth, (req, res) => res.json((db.notices || []).slice(-50).reverse()));
+// الدردشة مقفولة؟ الأدمن بس يقدر يكتب وقتها
+const chatBlocked = req => db.settings.chatOpen === false && req.user.role !== 'admin';
 app.post('/api/chat', auth, (req, res) => {
+  if (chatBlocked(req)) return res.status(403).json({ error: 'chat_closed' });
   const text = String(req.body.text || '').slice(0, 500).trim(); if (!text) return res.status(400).end();
   const m = { id: uid(), userId: req.user.id, name: req.user.name, role: req.user.role, text, at: Date.now() };
   db.messages.push(m); if (db.messages.length > 500) db.messages.shift(); save(); res.json(m);
@@ -154,6 +159,7 @@ async function storeFile(id, buf, fileName, mime) {
   return { store: 'disk' };
 }
 app.post('/api/chat/upload', auth, express.raw({ type: () => true, limit: '16mb' }), async (req, res) => {
+  if (chatBlocked(req)) return res.status(403).json({ error: 'chat_closed' });
   try {
     const buf = req.body;
     if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: 'الملف فاضي' });
@@ -229,7 +235,15 @@ for (const key of ['configs', 'servers', 'hosts']) {
     save(); res.json(db[key][i]); });
   A.delete('/' + key + '/:id', (req, res) => { db[key] = db[key].filter(x => x.id !== req.params.id); save(); res.json({ ok: true }); });
 }
+A.post('/notices', (req, res) => {
+  const text = String(req.body.text || '').trim().slice(0, 1000); if (!text) return res.status(400).json({ error: 'empty' });
+  db.notices = db.notices || [];
+  const n = { id: uid(), text, at: Date.now(), by: req.user.name };
+  db.notices.push(n); if (db.notices.length > 200) db.notices.shift(); save(); res.json(n);
+});
+A.delete('/notices/:id', (req, res) => { db.notices = (db.notices || []).filter(x => x.id !== req.params.id); save(); res.json({ ok: true }); });
 A.put('/settings', (req, res) => {
+  if ('chatOpen' in req.body) db.settings.chatOpen = req.body.chatOpen !== false && req.body.chatOpen !== 'false';
   for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
   save(); res.json(db.settings); });
 

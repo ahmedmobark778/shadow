@@ -183,10 +183,11 @@ class Api {
         if (token != null) 'Authorization': 'Bearer $token',
       };
 
-  static Future<dynamic> _go(Future<http.Response> Function() f) async {
+  static Future<dynamic> _go(Future<http.Response> Function() f, [Duration? to]) async {
+    final t = to ?? const Duration(seconds: 25);
     http.Response r;
     try {
-      r = await f().timeout(const Duration(seconds: 25));
+      r = await f().timeout(t);
       offline = false;
     } on Exception catch (e) {
       if (!isNetworkError(e)) rethrow;
@@ -194,7 +195,7 @@ class Api {
       final before = base;
       try { await resolve(); } catch (_) {}
       if (base == before) { offline = true; rethrow; }
-      r = await f().timeout(const Duration(seconds: 25));
+      r = await f().timeout(t);
       offline = false;
     }
     dynamic body;
@@ -207,7 +208,12 @@ class Api {
     return body;
   }
 
-  static Future get(String p) => _go(() => http.get(Uri.parse('$base/api$p'), headers: _h));
+  static Future get(String p, {Duration? timeout}) => _go(() => http.get(Uri.parse('$base/api$p'), headers: _h), timeout);
+
+  // ---- سياسة التحديث: مرة كل فترة بس (الافتراضي 6 ساعات) أو لما المستخدم يطلب ----
+  static Future<int> lastSync() async => (await SharedPreferences.getInstance()).getInt('last_sync') ?? 0;
+  static Future<void> markSynced() async => (await SharedPreferences.getInstance()).setInt('last_sync', DateTime.now().millisecondsSinceEpoch);
+  static Future<bool> syncDue({int hours = 6}) async => DateTime.now().millisecondsSinceEpoch - await lastSync() > hours * 3600 * 1000;
   static Future post(String p, [Map? b]) => _go(() => http.post(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b ?? {})));
   static Future put(String p, Map b) => _go(() => http.put(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b)));
   static Future del(String p) => _go(() => http.delete(Uri.parse('$base/api$p'), headers: _h));

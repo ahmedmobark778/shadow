@@ -7,6 +7,7 @@ import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
@@ -63,6 +64,7 @@ class SshEngine(
             if (!protect(sock)) throw java.io.IOException("فشل استثناء سوكيت SSH من النفق (protect)")
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
+            sock.keepAlive = true
             sock.connect(InetSocketAddress(tHost, tPort), 15000)
 
             // 2) TLS بالـ SNI المطلوب
@@ -90,7 +92,7 @@ class SshEngine(
             // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
             s.setConfig("server_host_key", JSch.getConfig("server_host_key") + ",ssh-rsa,ssh-dss")
             s.setConfig("kex", JSch.getConfig("kex") + ",diffie-hellman-group14-sha1,diffie-hellman-group1-sha1")
-            s.setServerAliveInterval(25000)
+            s.setServerAliveInterval(if (usePayload) 10000 else 25000)
             s.setServerAliveCountMax(4)
             s.connect(25000)
             session = s
@@ -115,9 +117,15 @@ class SshEngine(
     @Volatile private var failCount = 0
     @Volatile private var lastFail = ""
     @Volatile private var selfTest = ""
+    @Volatile private var payloadReply = ""
+    private val pending = AtomicInteger(0)
+    @Volatile private var openMsTotal = 0L
+    @Volatile private var openCount = 0
 
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
+            "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
+            (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
 
     // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
@@ -195,8 +203,12 @@ class SshEngine(
                 var n = 0
                 while (n < 5) { val r = pin.read(head, n, 5 - n); if (r < 0) break; n += r }
                 if (n > 0) pin.unread(head, 0, n)
-                if (n < 5 || String(head, Charsets.ISO_8859_1) != "HTTP/") break
-                readHeaders(pin)
+                if (n < 5 || String(head, Charsets.ISO_8859_1) != "HTTP/") {
+                    if (rounds == 0) payloadReply = "بدون رد HTTP (الرد بدأ بـ ${String(head, 0, n, Charsets.ISO_8859_1).take(5)})"
+                    break
+                }
+                val line = readHeaders(pin)
+                payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
                 rounds++
                 sock.soTimeout = 3000
             }
@@ -207,17 +219,19 @@ class SshEngine(
         return pin
     }
 
-    private fun readHeaders(i: InputStream) {
+    private fun readHeaders(i: InputStream): String {
         var state = 0
+        val first = StringBuilder(); var inFirst = true
         while (true) {
             val b = i.read()
-            if (b < 0) return
+            if (b < 0) return first.toString()
+            if (inFirst) { if (b == '\r'.code || b == '\n'.code) inFirst = false else if (first.length < 80) first.append(b.toChar()) }
             state = when {
                 b == '\r'.code && (state == 0 || state == 2) -> state + 1
                 b == '\n'.code && (state == 1 || state == 3) -> state + 1
                 else -> 0
             }
-            if (state == 4) return
+            if (state == 4) return first.toString()
         }
     }
 
@@ -262,10 +276,15 @@ class SshEngine(
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(host); ch.setPort(port)
             val rin = ch.inputStream; val rout = ch.outputStream
+            val t0 = System.currentTimeMillis()
+            pending.incrementAndGet()
             try { ch.connect(15000) } catch (e: Throwable) {
+                pending.decrementAndGet()
                 failCount++; lastFail = "$host:$port ← ${e.message ?: e.javaClass.simpleName}"
                 reply(co, 5); c.close(); return
             }
+            pending.decrementAndGet()
+            openMsTotal += System.currentTimeMillis() - t0; openCount++
             okCount++
             reply(co, 0)
 

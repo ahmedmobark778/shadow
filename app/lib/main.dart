@@ -269,7 +269,9 @@ class _ConnectPageState extends State<ConnectPage> {
   static const ch = MethodChannel('shadow/vpn');
   List configs = [];
   Map? cfg;
-  String ann = '';
+  String ann = '', syncText = '';
+  List notices = [];
+  int unread = 0;
   bool connected = false, busy = false, fromCache = false;
   String stage = '', diag = '';
   Timer? tick, auto, syncTimer, stageTimer;
@@ -285,35 +287,78 @@ class _ConnectPageState extends State<ConnectPage> {
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
     load();
     _sync();
-    auto = Timer.periodic(const Duration(seconds: 20), (_) { if (!connected && !busy) load(silent: true); });
+    // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
+    auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
   }
 
   @override
   void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); super.dispose(); }
 
-  // التحميل من السيرفر لو فيه نت، وإلا من آخر نسخة محفوظة على الجهاز. الاتصال نفسه مش بيحتاج السيرفر.
-  Future<void> load({bool silent = false}) async {
-    try {
+  String _fmtTime(int ms) {
+    if (ms <= 0) return 'لسه';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${d.day}/${d.month} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  Future<void> _calcUnread() async {
+    final seen = await Api.cacheGet('notices_seen');
+    final s0 = seen is int ? seen : 0;
+    var n = 0;
+    for (final x in notices) { if (x is Map && (x['at'] ?? 0) > s0) n++; }
+    final ls = await Api.lastSync();
+    if (mounted) setState(() { unread = n; syncText = 'آخر تحديث: ${_fmtTime(ls)}'; });
+  }
+
+  // 1) بيعرض الملفات المحفوظة فوراً من الجهاز (من غير أي انتظار نت)
+  // 2) بيحدّث من السيرفر بس لو [force] (زرار / سحب) أو عدّى 6 ساعات من آخر تحديث أو مفيش حاجة محفوظة
+  Future<void> load({bool silent = false, bool force = false}) async {
+    final cc = await Api.cacheGet('/configs');
+    final ca = await Api.cacheGet('/announcement');
+    final cn = await Api.cacheGet('/notices');
+    if (mounted && cc is List) {
       final prev = cfg?['id'];
-      var cached = false;
-      final r = await Future.wait([
-        Api.getCached('/configs', onSource: (c) => cached = cached || c),
-        Api.getCached('/announcement').catchError((_) => <String, dynamic>{}),
-      ]);
-      if (!mounted) return;
       setState(() {
-        fromCache = cached;
-        configs = r[0];
-        ann = (r[1]['announcement'] ?? '').toString();
+        fromCache = true;
+        configs = cc;
+        if (ca is Map) ann = (ca['announcement'] ?? '').toString();
+        if (cn is List) notices = cn;
         cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
       });
+      _calcUnread();
+    }
+    if (!force && cc is List && !(await Api.syncDue())) return;
+    try {
+      const to = Duration(seconds: 10);
+      final r = await Future.wait([
+        Api.get('/configs', timeout: to),
+        Api.get('/announcement', timeout: to).catchError((_) => <String, dynamic>{}),
+        Api.get('/notices', timeout: to).catchError((_) => []),
+      ]);
+      await Api.cacheSet('/configs', r[0]);
+      if (r[1] is Map && (r[1] as Map).isNotEmpty) await Api.cacheSet('/announcement', r[1]);
+      if (r[2] is List) await Api.cacheSet('/notices', r[2]);
+      await Api.markSynced();
+      if (!mounted) return;
+      final prev = cfg?['id'];
+      setState(() {
+        fromCache = false;
+        configs = r[0];
+        if (r[1] is Map) ann = ((r[1] as Map)['announcement'] ?? '').toString();
+        if (r[2] is List) notices = r[2];
+        cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
+      });
+      _calcUnread();
+      if (force && !silent) toast(context, 'تم تحديث الملفات');
     } catch (e) {
-      // مفيش نت ومفيش نسخة محفوظة (أول تشغيل): رسالة هادية بدل خطأ
-      if (mounted && !silent && configs.isEmpty) {
+      if (!mounted || silent) return;
+      if (configs.isEmpty) {
         toast(context, Api.isNetworkError(e)
             ? 'مفيش ملفات محفوظة لسه. افتح النت مرة واحدة عشان الملفات تتحمّل، وبعدها تشتغل من غير نت.'
             : 'فشل التحميل: $e');
+      } else if (force) {
+        toast(context, Api.isNetworkError(e) ? 'مفيش اتصال دلوقتي. شغّال بالملفات المحفوظة.' : 'فشل التحديث: $e');
       }
     }
   }
@@ -451,9 +496,27 @@ class _ConnectPageState extends State<ConnectPage> {
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
       child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
-        CupertinoSliverRefreshControl(onRefresh: load),
+        CupertinoSliverRefreshControl(onRefresh: () => load(force: true)),
         SliverList(delegate: SliverChildListDelegate([
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
+          CupertinoListSection.insetGrouped(children: [
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.bell_fill, color: kAccent),
+              title: Text(tr('الإشعارات')),
+              additionalInfo: unread > 0 ? Text('$unread جديد', style: const TextStyle(color: kRed)) : null,
+              trailing: const CupertinoListTileChevron(),
+              onTap: () async {
+                await Navigator.push(context, CupertinoPageRoute(builder: (_) => const NoticesPage()));
+                _calcUnread();
+              },
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.arrow_clockwise, color: kAccent),
+              title: Text(tr('تحديث الملفات')),
+              subtitle: syncText.isEmpty ? null : Text(syncText),
+              onTap: () => load(force: true),
+            ),
+          ]),
           CupertinoListSection.insetGrouped(children: [
             CupertinoListTile(
               leading: Icon(cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill, color: kAccent),
@@ -461,8 +524,8 @@ class _ConnectPageState extends State<ConnectPage> {
               subtitle: cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis),
               trailing: const CupertinoListTileChevron(),
               onTap: connected ? null : () async {
-                await load();
-                if (configs.isEmpty) { if (mounted) toast(context, 'لا يوجد عناصر'); return; }
+                if (configs.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
+                if (configs.isEmpty) { if (mounted) toast(context, 'لا يوجد عناصر. افتح النت مرة واحدة لتحميل الملفات.'); return; }
                 final r = await sheet<Map>(context, 'اختر الملف', [for (final x in configs) MapEntry('${x['name']}  •  ${x['category'] ?? ''}', x as Map)]);
                 if (r != null) setState(() => cfg = r);
               },
@@ -533,7 +596,7 @@ class _ChatPageState extends State<ChatPage> {
   AudioRecorder? rec;
   final player = AudioPlayer();
   final Map<String, Uint8List> _cache = {};
-  bool recording = false, sending = false;
+  bool recording = false, sending = false, chatClosed = false;
   int recSec = 0;
   String? playingId;
   PlayerState pstate = PlayerState.stopped;
@@ -568,7 +631,9 @@ class _ChatPageState extends State<ChatPage> {
       await _flushOutbox();
       var cached = false;
       final r = await Api.getCached('/chat', onSource: (c) => cached = c);
-      if (mounted) setState(() { msgs = r; offlineChat = cached; });
+      var closed = chatClosed;
+      try { final a = await Api.getCached('/announcement'); closed = a is Map && a['chatOpen'] == false; } catch (_) {}
+      if (mounted) setState(() { msgs = r; offlineChat = cached; chatClosed = closed; });
     } catch (_) {}
   }
 
@@ -592,7 +657,7 @@ class _ChatPageState extends State<ChatPage> {
       if (Api.isNetworkError(e)) {
         final box = await _outbox(); box.add(m); await Api.cacheSet('chat_outbox', box);
         if (mounted) toast(context, 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
-      } else if (mounted) { toast(context, '$e'); }
+      } else if (mounted) { toast(context, '$e' == 'chat_closed' ? 'الدردشة مقفولة حالياً من الإدارة' : '$e'); if ('$e' == 'chat_closed') setState(() => chatClosed = true); }
     }
   }
 
@@ -851,6 +916,8 @@ class _ChatPageState extends State<ChatPage> {
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
       child: SafeArea(child: Column(children: [
+        if (chatClosed && Api.user?['role'] == 'admin')
+          const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('الدردشة مقفولة للأعضاء (انت أدمن فتقدر تكتب)', style: TextStyle(fontSize: 11, color: kRed))),
         if (offlineChat)
           const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('وضع أوفلاين • آخر رسايل محفوظة، الجديدة هتتبعت لما الاتصال يرجع', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
         Expanded(child: msgs.isEmpty
@@ -866,6 +933,12 @@ class _ChatPageState extends State<ChatPage> {
               CupertinoActivityIndicator(), SizedBox(width: 8), Text('جاري الرفع...', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
             ]),
           ),
+        if (chatClosed && Api.user?['role'] != 'admin')
+          Container(
+            width: double.infinity, padding: const EdgeInsets.all(16), color: kCard,
+            child: const Text('🔒 الدردشة مقفولة حالياً من الإدارة', textAlign: TextAlign.center, style: TextStyle(color: CupertinoColors.systemGrey)),
+          )
+        else
         Container(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), color: kCard,
           child: recording
@@ -922,6 +995,7 @@ class _AdminPageState extends State<AdminPage> {
     final tabs = <String, Widget>{
       'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
+      'إشعارات': const NoticesTab(),
       'إعدادات': const SettingsTab(),
     };
     final names = tabs.keys.toList();
@@ -1236,13 +1310,24 @@ class _AdminsTabState extends State<AdminsTab> {
 class SettingsTab extends StatefulWidget { const SettingsTab({super.key}); @override State<SettingsTab> createState() => _SettingsTabState(); }
 class _SettingsTabState extends State<SettingsTab> {
   final logo = TextEditingController(), ann = TextEditingController(), mod = TextEditingController();
+  bool chatOpen = true;
   @override
   void initState() {
     super.initState();
-    Api.get('/announcement').then((r) { logo.text = r['logo'] ?? ''; ann.text = r['announcement'] ?? ''; mod.text = r['chatModerator'] ?? ''; });
+    Api.get('/announcement').then((r) { logo.text = r['logo'] ?? ''; ann.text = r['announcement'] ?? ''; mod.text = r['chatModerator'] ?? ''; if (mounted) setState(() => chatOpen = r['chatOpen'] != false); });
   }
   @override
   Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
+        CupertinoListTile(
+          title: Text(tr('الدردشة مفتوحة للأعضاء')),
+          subtitle: Text(chatOpen ? 'الكل يقدر يكتب' : 'مقفولة: الأدمن بس يكتب'),
+          trailing: CupertinoSwitch(value: chatOpen, onChanged: (v) async {
+            setState(() => chatOpen = v);
+            try { await Api.put('/admin/settings', {'chatOpen': v}); await Api.cacheSet('/announcement', {...(await Api.get('/announcement') as Map)}); }
+            catch (e) { if (mounted) { setState(() => chatOpen = !v); toast(context, '$e'); } }
+          }),
+        ),
+        const SizedBox(height: 10),
         CupertinoTextField(controller: ann, placeholder: tr('شعار / إعلان للجميع'), padding: const EdgeInsets.all(14), maxLines: 3),
         const SizedBox(height: 10),
         CupertinoTextField(controller: logo, placeholder: tr('رابط اللوجو'), padding: const EdgeInsets.all(14)),
@@ -1253,6 +1338,97 @@ class _SettingsTabState extends State<SettingsTab> {
           await Api.put('/admin/settings', {'announcement': ann.text, 'logo': logo.text, 'chatModerator': mod.text});
           if (mounted) toast(context, 'تم الحفظ');
         }, child: const Text('حفظ')),
+      ]);
+}
+
+// ---------- الإشعارات ----------
+String _noticeTime(dynamic ms) {
+  if (ms is! int || ms <= 0) return '';
+  final d = DateTime.fromMillisecondsSinceEpoch(ms);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${d.day}/${d.month}/${d.year}  ${two(d.hour)}:${two(d.minute)}';
+}
+
+class NoticesPage extends StatefulWidget { const NoticesPage({super.key}); @override State<NoticesPage> createState() => _NoticesPageState(); }
+class _NoticesPageState extends State<NoticesPage> {
+  List items = [];
+  bool cached = false;
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async {
+    // الأول من المحفوظ فوراً، وبعدين من السيرفر لو فيه اتصال
+    final c = await Api.cacheGet('/notices');
+    if (mounted && c is List) setState(() { items = c; cached = true; });
+    _markSeen();
+    try {
+      final r = await Api.get('/notices', timeout: const Duration(seconds: 10));
+      await Api.cacheSet('/notices', r);
+      if (mounted) setState(() { items = r; cached = false; });
+      _markSeen();
+    } catch (_) {}
+  }
+  void _markSeen() {
+    var m = 0;
+    for (final x in items) { if (x is Map && x['at'] is int && x['at'] > m) m = x['at']; }
+    if (m > 0) Api.cacheSet('notices_seen', m);
+  }
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: const CupertinoNavigationBar(middle: Text('الإشعارات')),
+        child: SafeArea(child: items.isEmpty
+            ? const Center(child: Text('مفيش إشعارات', style: TextStyle(color: CupertinoColors.systemGrey)))
+            : ListView(padding: const EdgeInsets.all(12), children: [
+                if (cached) const Padding(padding: EdgeInsets.only(bottom: 8), child: Center(child: Text('وضع أوفلاين • آخر إشعارات محفوظة', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)))),
+                for (final n in items)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10), padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('${n['text'] ?? ''}', style: const TextStyle(fontSize: 15)),
+                      const SizedBox(height: 6),
+                      Text(_noticeTime(n['at']), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                    ]),
+                  ),
+              ])),
+      );
+}
+
+class NoticesTab extends StatefulWidget { const NoticesTab({super.key}); @override State<NoticesTab> createState() => _NoticesTabState(); }
+class _NoticesTabState extends State<NoticesTab> {
+  final t = TextEditingController();
+  List items = [];
+  bool busy = false;
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async { try { final r = await Api.get('/notices'); if (mounted) setState(() => items = r); } catch (_) {} }
+  Future<void> _send() async {
+    final m = t.text.trim(); if (m.isEmpty) return;
+    setState(() => busy = true);
+    try { await Api.post('/admin/notices', {'text': m}); t.clear(); await _load(); if (mounted) toast(context, 'اتبعت لكل الأعضاء'); }
+    catch (e) { if (mounted) toast(context, '$e'); }
+    if (mounted) setState(() => busy = false);
+  }
+  @override
+  Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
+        CupertinoTextField(controller: t, placeholder: tr('اكتب إشعار للجميع'), padding: const EdgeInsets.all(14), maxLines: 4),
+        const SizedBox(height: 12),
+        CupertinoButton.filled(onPressed: busy ? null : _send, child: const Text('إرسال للجميع')),
+        const SizedBox(height: 16),
+        for (final n in items)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12)),
+            child: Row(children: [
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${n['text'] ?? ''}'),
+                const SizedBox(height: 4),
+                Text(_noticeTime(n['at']), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+              ])),
+              CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.delete, color: kRed), onPressed: () async {
+                try { await Api.del('/admin/notices/${n['id']}'); await _load(); } catch (e) { if (mounted) toast(context, '$e'); }
+              }),
+            ]),
+          ),
       ]);
 }
 
