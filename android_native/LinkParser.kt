@@ -9,7 +9,7 @@ import org.json.JSONObject
 object LinkParser {
     const val SOCKS_PORT = 10808
 
-    fun toXrayConfig(link: String): String {
+    fun toXrayConfig(link: String, dns: String = "1.1.1.1"): String {
         val outbound = when {
             link.startsWith("vmess://") -> vmess(link)
             link.startsWith("vless://") -> uriBased(link, "vless")
@@ -18,7 +18,7 @@ object LinkParser {
         }
         return JSONObject().apply {
             put("log", JSONObject().put("loglevel", "warning"))
-            put("dns", JSONObject().put("servers", JSONArray().put("1.1.1.1").put("8.8.8.8")))
+            put("dns", JSONObject().put("servers", JSONArray().put(dns).put(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")))
             put("inbounds", JSONArray().put(JSONObject().apply {
                 put("tag", "socks-in"); put("port", SOCKS_PORT); put("listen", "127.0.0.1"); put("protocol", "socks")
                 put("settings", JSONObject().put("auth", "noauth").put("udp", true))

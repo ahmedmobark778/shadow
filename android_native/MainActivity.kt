@@ -15,6 +15,8 @@ import java.net.Socket
 
 class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
+    private var pendingApps: Array<String>? = null
+    private var pendingDns: String? = null
     private var pendingResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -28,6 +30,19 @@ class MainActivity : FlutterActivity() {
                 }
                 "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
                 "stats" -> result.success(readStats())
+                // كل التطبيقات اللي ليها أيقونة تشغيل (لاختيار الألعاب)
+                "listApps" -> Thread {
+                    val list = try {
+                        val pm = packageManager
+                        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        pm.queryIntentActivities(i, 0)
+                            .map { mapOf("pkg" to it.activityInfo.packageName, "label" to it.loadLabel(pm).toString()) }
+                            .filter { it["pkg"] != packageName }
+                            .distinctBy { it["pkg"] }
+                            .sortedBy { (it["label"] ?: "").lowercase() }
+                    } catch (_: Throwable) { emptyList<Map<String, String>>() }
+                    runOnUiThread { result.success(list) }
+                }.start()
                 "ping" -> Thread {
                     val ms = socksPing()
                     runOnUiThread { result.success(ms) }
@@ -42,24 +57,29 @@ class MainActivity : FlutterActivity() {
     private fun connect(call: MethodCall, result: MethodChannel.Result) {
         val link = call.argument<String>("link")
         if (link.isNullOrEmpty()) return result.error("NO_LINK", "مفيش لينك للكونفج", null)
+        // تسريع الألعاب: لو فيه قايمة تطبيقات، النفق بيمرّر ترافيكها بس
+        val apps = call.argument<List<String>>("apps")?.filter { it.isNotBlank() }?.toTypedArray()
+        val dns = call.argument<String>("dns")
         val prep = VpnService.prepare(this)
         if (prep != null) {
-            pendingLink = link; pendingResult = result
+            pendingLink = link; pendingApps = apps; pendingDns = dns; pendingResult = result
             startActivityForResult(prep, 100)
-        } else begin(link, result)
+        } else begin(link, apps, dns, result)
     }
 
-    private fun begin(link: String, result: MethodChannel.Result) {
+    private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {
         // لازم نصفّر الخطأ القديم هنا، وإلا الانتظار تحت بيقرأ خطأ المحاولة السابقة ويفشل فوراً
         ShadowVpnService.lastError = null
         ShadowVpnService.stage = ""
         val i = Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_START)
             .putExtra(ShadowVpnService.EXTRA_LINK, link)
+            .putExtra(ShadowVpnService.EXTRA_APPS, apps)
+            .putExtra(ShadowVpnService.EXTRA_DNS, dns)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-        // SSH ممكن ياخد لحد ~50 ثانية (اتصال 15 + TLS + Payload 8 + مصادقة 25)، فالمهلة 70 ثانية مش 10
+        // SSH ممكن ياخد لحد ~50 ثانية للمحاولة الواحدة، ومعاه إعادة محاولة تلقائية لحد 3 مرات، فالمهلة 180 ثانية
         Thread {
             var t = 0
-            while (t < 700 && !ShadowVpnService.running && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
+            while (t < 1800 && !ShadowVpnService.running && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
             runOnUiThread {
                 if (ShadowVpnService.running) result.success(true)
                 else {
@@ -75,8 +95,8 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 100) {
-            val r = pendingResult; val l = pendingLink; pendingResult = null; pendingLink = null
-            if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, r)
+            val r = pendingResult; val l = pendingLink; val ap = pendingApps; val dn = pendingDns; pendingResult = null; pendingLink = null; pendingApps = null; pendingDns = null
+            if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, ap, dn, r)
             else r?.error("DENIED", "رفضت إذن VPN", null)
         }
     }

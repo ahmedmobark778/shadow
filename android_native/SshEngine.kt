@@ -108,7 +108,6 @@ class SshEngine(
         server = ss
         val live = session!!
         Thread { acceptLoop(ss, live) }.start()
-        runSelfTest(live)
     }
 
     // ---- تشخيص: كام طلب SOCKS وصل، كام نجح، وآخر سبب فشل ----
@@ -157,6 +156,36 @@ class SshEngine(
                 selfTest = "فشل: ${why(code)}"
             }
         }.start()
+    }
+
+    val selfTestText: String get() = selfTest
+
+    /**
+     * بيجرّب يفتح قناة تمرير حقيقية لوجهات معروفة. نجاح فتح القناة بيثبت إن السيرفر بيمرّر ويتصل بره.
+     * بيرجّع false لو السيرفر ما ردّش أو رفض (والسبب بيتسجّل في selfTest).
+     */
+    fun selfTestBlocking(): Boolean {
+        val s = session ?: return false
+        val targets = listOf("1.1.1.1" to 443, "connectivitycheck.gstatic.com" to 80, "8.8.8.8" to 443)
+        var lastWhy = ""
+        for ((h, p) in targets) {
+            var ch: ChannelDirectTCPIP? = null
+            try {
+                ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                ch.setHost(h); ch.setPort(p)
+                ch.connect(7000)
+                selfTest = "ناجح (فتح قناة إلى $h:$p)"
+                try { ch.disconnect() } catch (_: Throwable) {}
+                return true
+            } catch (e: Throwable) {
+                val code = try { ch?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
+                lastWhy = why(code)
+                try { ch?.disconnect() } catch (_: Throwable) {}
+                if (code == 1) break   // السيرفر مانع التمرير: مفيش داعي نكمّل
+            }
+        }
+        selfTest = "فشل: $lastWhy"
+        return false
     }
 
     /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */

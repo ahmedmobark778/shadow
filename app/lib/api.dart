@@ -184,7 +184,7 @@ class Api {
       };
 
   static Future<dynamic> _go(Future<http.Response> Function() f, [Duration? to]) async {
-    final t = to ?? const Duration(seconds: 25);
+    final t = to ?? const Duration(seconds: 15);
     http.Response r;
     try {
       r = await f().timeout(t);
@@ -209,6 +209,19 @@ class Api {
   }
 
   static Future get(String p, {Duration? timeout}) => _go(() => http.get(Uri.parse('$base/api$p'), headers: _h), timeout);
+
+  // ---- تفضيلات المستخدم (اتصال تلقائي، DNS) ----
+  static Future<String?> prefGet(String k) async => (await SharedPreferences.getInstance()).getString('pref:$k');
+  static Future<void> prefSet(String k, String v) async => (await SharedPreferences.getInstance()).setString('pref:$k', v);
+
+  /// بيمسح الملفات والإشعارات والرسايل المحفوظة (مش بيمسح الدخول ولا اختيارات الألعاب ولا الرسايل المنتظرة للإرسال)
+  static Future<void> clearCache() async {
+    final p = await SharedPreferences.getInstance();
+    const keep = {'cache:chat_outbox', 'cache:game_apps', 'cache:game_cfg', 'cache:last_cfg'};
+    for (final k in p.getKeys().toList()) {
+      if ((k.startsWith('cache:') && !keep.contains(k)) || k == 'last_sync') await p.remove(k);
+    }
+  }
 
   // ---- سياسة التحديث: مرة كل فترة بس (الافتراضي 6 ساعات) أو لما المستخدم يطلب ----
   static Future<int> lastSync() async => (await SharedPreferences.getInstance()).getInt('last_sync') ?? 0;

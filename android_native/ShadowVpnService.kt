@@ -29,6 +29,8 @@ class ShadowVpnService : VpnService() {
         const val ACTION_START = "shadow.START"
         const val ACTION_STOP = "shadow.STOP"
         const val EXTRA_LINK = "link"
+        const val EXTRA_APPS = "apps"
+        const val EXTRA_DNS = "dns"
         @Volatile var running = false
         @Volatile var starting = false
         @Volatile var lastError: String? = null
@@ -48,6 +50,8 @@ class ShadowVpnService : VpnService() {
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
                 if (starting || running) return START_NOT_STICKY   // اتصال شغال بالفعل: منبدأش واحد تاني فوقه
                 starting = true; lastError = null; stage = "جاري التحضير..."
+                allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
+                dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
                 Thread { start(link) }.start()
             }
         }
@@ -81,16 +85,40 @@ class ShadowVpnService : VpnService() {
         }
     }
 
+    @Volatile private var allowedApps: Array<String>? = null
+    @Volatile private var dnsPref: String? = null
+
     private fun start(link: String) {
         try {
             if (!hasNetwork()) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي الأول، النفق لازم يلاقي شبكة يعدّي منها.")
             val isSsh = link.startsWith("ssh://")
             if (isSsh) {
-                stage = "جاري الاتصال بالسيرفر..."
-                ssh = SshEngine(link, { stage = it }, { sk -> protect(sk) }).also { it.start() }
+                // لو السيرفر اتصل بس مش بيمرّر الترافيك (بيحصل مع سيرفرات Payload أحياناً) بنعيد المحاولة تلقائياً
+                val maxTry = 3
+                var attempt = 0
+                while (true) {
+                    attempt++
+                    stage = if (attempt == 1) "جاري الاتصال بالسيرفر..." else "إعادة المحاولة $attempt/$maxTry..."
+                    val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) })
+                    try { eng.start() } catch (e: Throwable) {
+                        try { eng.stop() } catch (_: Throwable) {}
+                        val m = e.message ?: ""
+                        // باسورد غلط أو حساب مرفوض: الإعادة مش هتفيد
+                        if (attempt >= maxTry || m.contains("Auth", true)) throw e
+                        Thread.sleep(800); continue
+                    }
+                    ssh = eng
+                    stage = "فحص النفق..."
+                    if (eng.selfTestBlocking()) break
+                    val why = eng.selfTestText
+                    try { eng.stop() } catch (_: Throwable) {}
+                    ssh = null
+                    if (attempt >= maxTry) throw IllegalStateException("السيرفر اتصل بس مش بيمرّر الترافيك بعد $maxTry محاولات ($why). غالباً الباقة خلصت أو الحساب مانع التمرير.")
+                    Thread.sleep(800)
+                }
             } else {
                 stage = "تشغيل نواة Xray..."
-                val config = LinkParser.toXrayConfig(link)
+                val config = LinkParser.toXrayConfig(link, dnsPref ?: "1.1.1.1")
                 Seq.setContext(applicationContext)
                 Libv2ray.initCoreEnv(filesDir.absolutePath, "shadow-key")                       // [AAR]
                 core = Libv2ray.newCoreController(object : CoreCallbackHandler {                // [AAR]
@@ -104,14 +132,20 @@ class ShadowVpnService : VpnService() {
 
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
-            val dns = if (isSsh) "198.18.0.2" else "1.1.1.1"
+            val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
             val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1500)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
-            if (!isSsh) b.addDnsServer("8.8.8.8")
+            if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
             // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
             // Xray: سوكتاته جوه النواة ومينفعش نحميها، فالتطبيق كله بره النفق لمنع الحلقة.
-            if (!isSsh) b.addDisallowedApplication(packageName)
+            val picked = allowedApps?.filter { it != packageName }.orEmpty()
+            if (picked.isNotEmpty()) {
+                // تسريع الألعاب: التطبيقات المختارة بس هي اللي بتعدّي من النفق، والباقي (والتطبيق نفسه) مباشر
+                var added = 0
+                for (a in picked) try { b.addAllowedApplication(a); added++ } catch (_: Exception) {}
+                if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
+            } else if (!isSsh) b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
 
             val cfg = File(filesDir, "tun.yml")
