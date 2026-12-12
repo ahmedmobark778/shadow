@@ -122,6 +122,15 @@ class SshEngine(
     @Volatile private var openMsTotal = 0L
     @Volatile private var openCount = 0
 
+    private fun why(code: Int): String = when (code) {
+        -1 -> "مهلة: السيرفر ما ردّش على طلب فتح القناة"
+        1 -> "السيرفر رفض: التمرير ممنوع على الحساب ده"
+        2 -> "السيرفر ما قدرش يتصل بالوجهة"
+        3 -> "السيرفر مش بيدعم نوع القناة"
+        4 -> "السيرفر مشغول (موارد)"
+        else -> "رد السيرفر بكود $code"
+    }
+
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
@@ -131,8 +140,10 @@ class SshEngine(
     // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
     private fun runSelfTest(s: Session) {
         Thread {
+            var chRef: ChannelDirectTCPIP? = null
             try {
                 val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                chRef = ch
                 ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
                 val rin = ch.inputStream; val rout = ch.outputStream
                 ch.connect(10000)
@@ -142,7 +153,8 @@ class SshEngine(
                 selfTest = if (line.contains("204")) "ناجح (السيرفر بيمرّر الترافيك)" else "اتصل بس الرد: $line"
                 try { ch.disconnect() } catch (_: Throwable) {}
             } catch (e: Throwable) {
-                selfTest = "فشل: ${e.message ?: e.javaClass.simpleName} (السيرفر ممكن يكون مانع التمرير)"
+                val code = try { chRef?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
+                selfTest = "فشل: ${why(code)}"
             }
         }.start()
     }
@@ -280,7 +292,8 @@ class SshEngine(
             pending.incrementAndGet()
             try { ch.connect(15000) } catch (e: Throwable) {
                 pending.decrementAndGet()
-                failCount++; lastFail = "$host:$port ← ${e.message ?: e.javaClass.simpleName}"
+                val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
+                failCount++; lastFail = "$host:$port ← ${why(code)}"
                 reply(co, 5); c.close(); return
             }
             pending.decrementAndGet()
