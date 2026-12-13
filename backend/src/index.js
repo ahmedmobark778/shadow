@@ -11,7 +11,7 @@ const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
 const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
-const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], notices: [], settings: { logo: '', chatModerator: '', announcement: '', chatOpen: true }, adminIds: [] };
+const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], notices: [], scripts: [], settings: { logo: '', chatModerator: '', announcement: '', chatOpen: true }, adminIds: [] };
 let db = JSON.parse(JSON.stringify(DEFAULT_DB));
 if (!UURL && fs.existsSync(FILE)) {
   try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; }
@@ -37,7 +37,7 @@ const pending = {};
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
-const app = express(); app.use(cors()); app.use(express.json());
+const app = express(); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
@@ -297,6 +297,22 @@ for (const key of ['configs', 'servers', 'hosts']) {
     save(); res.json(db[key][i]); });
   A.delete('/' + key + '/:id', (req, res) => { db[key] = db[key].filter(x => x.id !== req.params.id); save(); res.json({ ok: true }); });
 }
+const cleanScript = b => ({
+  name: String(b.name || '').trim().slice(0, 80), desc: String(b.desc || '').trim().slice(0, 300),
+  req: String(b.req || '').trim().slice(0, 300), code: String(b.code || '').slice(0, 300000),
+});
+A.post('/scripts', (req, res) => {
+  const x = cleanScript(req.body); if (!x.name || !x.code.trim()) return res.status(400).json({ error: 'empty' });
+  db.scripts = db.scripts || [];
+  const n = { id: uid(), ...x, at: Date.now(), by: req.user.name };
+  db.scripts.push(n); save(); res.json({ id: n.id });
+});
+A.put('/scripts/:id', (req, res) => {
+  const i = (db.scripts || []).findIndex(x => x.id === req.params.id); if (i < 0) return res.status(404).json({ error: 'not found' });
+  const x = cleanScript(req.body); if (!x.name || !x.code.trim()) return res.status(400).json({ error: 'empty' });
+  db.scripts[i] = { ...db.scripts[i], ...x, at: Date.now() }; save(); res.json({ ok: true });
+});
+A.delete('/scripts/:id', (req, res) => { db.scripts = (db.scripts || []).filter(x => x.id !== req.params.id); save(); res.json({ ok: true }); });
 A.post('/notices', (req, res) => {
   const text = String(req.body.text || '').trim().slice(0, 1000); if (!text) return res.status(400).json({ error: 'empty' });
   db.notices = db.notices || [];

@@ -30,19 +30,25 @@ class MainActivity : FlutterActivity() {
                 }
                 "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
                 "stats" -> result.success(readStats())
-                // كل التطبيقات اللي ليها أيقونة تشغيل (لاختيار الألعاب)
-                "listApps" -> Thread {
-                    val list = try {
-                        val pm = packageManager
-                        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        pm.queryIntentActivities(i, 0)
-                            .map { mapOf("pkg" to it.activityInfo.packageName, "label" to it.loadLabel(pm).toString()) }
-                            .filter { it["pkg"] != packageName }
-                            .distinctBy { it["pkg"] }
-                            .sortedBy { (it["label"] ?: "").lowercase() }
-                    } catch (_: Throwable) { emptyList<Map<String, String>>() }
-                    runOnUiThread { result.success(list) }
-                }.start()
+                "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
+                // تشغيل سكريبت بايثون في Termux (بيفتح جلسة ترمينال ويشغّله)
+                "runScript" -> runScript(call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "", result)
+                "openApp" -> {
+                    val i = packageManager.getLaunchIntentForPackage(call.argument<String>("pkg") ?: "")
+                    if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); result.success(true) } else result.success(false)
+                }
+                // طلب تجاهل توفير البطارية عشان النفق يفضل شغال في الخلفية
+                "batteryOpt" -> {
+                    try {
+                        val pm = getSystemService(android.os.PowerManager::class.java)
+                        if (pm.isIgnoringBatteryOptimizations(packageName)) result.success(true)
+                        else {
+                            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                .setData(android.net.Uri.parse("package:$packageName")))
+                            result.success(false)
+                        }
+                    } catch (e: Throwable) { result.success(false) }
+                }
                 "ping" -> Thread {
                     val ms = socksPing()
                     runOnUiThread { result.success(ms) }
@@ -60,11 +66,41 @@ class MainActivity : FlutterActivity() {
         // تسريع الألعاب: لو فيه قايمة تطبيقات، النفق بيمرّر ترافيكها بس
         val apps = call.argument<List<String>>("apps")?.filter { it.isNotBlank() }?.toTypedArray()
         val dns = call.argument<String>("dns")
+        ShadowVpnService.autoReconnect = call.argument<Boolean>("reconnect") ?: true
         val prep = VpnService.prepare(this)
         if (prep != null) {
             pendingLink = link; pendingApps = apps; pendingDns = dns; pendingResult = result
             startActivityForResult(prep, 100)
         } else begin(link, apps, dns, result)
+    }
+
+    private fun runScript(name: String, code: String, req: String, result: MethodChannel.Result) {
+        val safe = name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifEmpty { "script" }
+        val b64 = android.util.Base64.encodeToString(code.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val pip = req.trim().split(Regex("\\s+")).filter { it.matches(Regex("[A-Za-z0-9_.\\-=<>!\\[\\]]+")) }.joinToString(" ")
+        val cmd = "mkdir -p ~/shadow_scripts && echo '$b64' | base64 -d > ~/shadow_scripts/$safe.py && " +
+            "(command -v python >/dev/null 2>&1 || pkg install -y python) && " +
+            (if (pip.isNotEmpty()) "pip install -q $pip; " else "") +
+            "python ~/shadow_scripts/$safe.py; echo; echo '[انتهى التنفيذ]'; exec bash"
+        val reply = { status: String -> result.success(mapOf("status" to status, "cmd" to cmd)) }
+        try {
+            packageManager.getPackageInfo("com.termux", 0)
+        } catch (_: Throwable) { reply("no_termux"); return }
+        if (checkSelfPermission("com.termux.permission.RUN_COMMAND") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"), 77)
+            reply("need_permission"); return
+        }
+        try {
+            val i = Intent().setClassName("com.termux", "com.termux.app.RunCommandService").setAction("com.termux.RUN_COMMAND")
+                .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", cmd))
+                .putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+                .putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
+                .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            reply("started")
+        } catch (e: SecurityException) { reply("no_permission") }
+        catch (e: Throwable) { reply("error: ${e.message}") }
     }
 
     private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {

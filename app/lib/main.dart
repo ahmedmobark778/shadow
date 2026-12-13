@@ -262,309 +262,12 @@ class HomePage extends StatelessWidget {
   Widget build(BuildContext c) => CupertinoTabScaffold(
         tabBar: CupertinoTabBar(items: [
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
-          BottomNavigationBarItem(icon: Icon(CupertinoIcons.game_controller_solid), label: tr('تسريع الألعاب')),
+          BottomNavigationBarItem(icon: Icon(CupertinoIcons.chevron_left_slash_chevron_right), label: tr('بايثون')),
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
           if (Api.isAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمن')),
         ]),
-        tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => [const ConnectPage(), const GamePage(), const ChatPage(), const AdminPage()][i]),
+        tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => [const ConnectPage(), const ScriptsPage(), const ChatPage(), const AdminPage()][i]),
       );
-}
-
-// ---------- تسريع الألعاب ----------
-// ألعاب معروفة بتظهر فوق في قايمة الاختيار
-const kGamePkgs = <String, String>{
-  'com.tencent.ig': 'PUBG Mobile',
-  'com.pubg.krmobile': 'PUBG Mobile KR',
-  'com.tencent.iglite': 'PUBG Mobile Lite',
-  'com.pubg.newstate': 'PUBG: New State',
-  'com.dts.freefireth': 'Free Fire',
-  'com.dts.freefiremax': 'Free Fire MAX',
-  'com.activision.callofduty.shooter': 'Call of Duty Mobile',
-  'com.mobile.legends': 'Mobile Legends',
-  'com.riotgames.league.wildrift': 'Wild Rift',
-  'com.supercell.clashofclans': 'Clash of Clans',
-  'com.supercell.clashroyale': 'Clash Royale',
-  'com.supercell.brawlstars': 'Brawl Stars',
-  'com.miHoYo.GenshinImpact': 'Genshin Impact',
-  'com.roblox.client': 'Roblox',
-  'com.mojang.minecraftpe': 'Minecraft',
-  'jp.konami.pesam': 'eFootball',
-  'com.ea.gp.fifamobile': 'FIFA Mobile',
-  'com.axlebolt.standoff2': 'Standoff 2',
-  'com.innersloth.spacemafia': 'Among Us',
-  'com.miniclip.eightballpool': '8 Ball Pool',
-};
-
-class GamePage extends StatefulWidget { const GamePage({super.key}); @override State<GamePage> createState() => _GamePageState(); }
-class _GamePageState extends State<GamePage> {
-  static const ch = MethodChannel('shadow/vpn');
-  List<Map> cfgs = [];
-  Map? cfg;
-  List<String> apps = [];
-  final Map<String, int?> pings = {};
-  bool connected = false, busy = false, loaded = false;
-  String stage = '', diag = '';
-  Timer? syncT, stageT;
-
-  @override
-  void initState() {
-    super.initState();
-    _init();
-    syncT = Timer.periodic(const Duration(seconds: 2), (_) => _sync());
-    _sync();
-  }
-
-  @override
-  void dispose() { syncT?.cancel(); stageT?.cancel(); super.dispose(); }
-
-  Future<void> _init() async {
-    final a = await Api.cacheGet('game_apps');
-    if (a is List) apps = a.map((e) => '$e').toList();
-    final id = await Api.cacheGet('game_cfg');
-    await _readCfgs(id);
-    if (cfgs.isEmpty) await _refresh(silent: true);   // أول مرة ومفيش حاجة محفوظة
-    if (mounted) setState(() => loaded = true);
-  }
-
-  // من المحفوظ على الجهاز (من غير نت)
-  Future<void> _readCfgs([dynamic keepId]) async {
-    final c = await Api.cacheGet('/configs');
-    final all = c is List ? c : [];
-    cfgs = all.whereType<Map>().where((x) => x['category'] == 'games').toList();
-    final want = keepId ?? cfg?['id'];
-    cfg = cfgs.cast<Map?>().firstWhere((x) => x!['id'] == want, orElse: () => cfgs.isNotEmpty ? cfgs.first : null);
-    if (mounted) setState(() {});
-    _pingAll();
-  }
-
-  Future<void> _refresh({bool silent = false}) async {
-    try {
-      final r = await Api.get('/configs', timeout: const Duration(seconds: 10));
-      await Api.cacheSet('/configs', r);
-      await Api.markSynced();
-      await _readCfgs();
-      if (!silent && mounted) toast(context, 'تم تحديث ملفات التسريع');
-    } catch (e) {
-      if (!silent && mounted) toast(context, Api.isNetworkError(e) ? 'مفيش اتصال دلوقتي. شغّال بالملفات المحفوظة.' : '$e');
-    }
-  }
-
-  Future<int?> _ping(Map c) async {
-    final viaProxy = '${c['mode'] ?? ''}'.contains('payload') && '${c['proxyHost'] ?? ''}'.isNotEmpty;
-    final h = '${viaProxy ? c['proxyHost'] : c['address'] ?? ''}';
-    final p = int.tryParse('${viaProxy ? (c['proxyPort'] ?? 80) : c['port'] ?? ''}') ?? 443;
-    if (h.isEmpty) return null;
-    final sw = Stopwatch()..start();
-    try {
-      final s = await Socket.connect(h, p, timeout: const Duration(seconds: 4));
-      sw.stop(); s.destroy();
-      return sw.elapsedMilliseconds;
-    } catch (_) { return null; }
-  }
-
-  Future<void> _pingAll() async {
-    if (connected) return;   // وانت متصل الـ ping هيعدّي من النفق ومش هيبقى دقيق
-    for (final c in cfgs.take(8)) {
-      final ms = await _ping(c);
-      if (!mounted) return;
-      setState(() => pings['${c['id']}'] = ms);
-    }
-  }
-
-  Future<void> _sync() async {
-    try {
-      final r = await ch.invokeMethod('status');
-      final run = r is Map && r['running'] == true;
-      final d = (r is Map && run) ? '${r['diag'] ?? ''}' : '';
-      if (mounted && (run != connected || d != diag)) setState(() { connected = run; diag = d; });
-    } on MissingPluginException {
-      // وضع محاكاة بدون نواة
-    } catch (_) {}
-  }
-
-  Future<void> _pickCfg() async {
-    final r = await sheet<Map>(context, 'اختر ملف التسريع', [
-      for (final x in cfgs) MapEntry('${x['name']}  •  ${pings['${x['id']}'] == null ? '—' : '${pings['${x['id']}']} ms'}', x),
-    ]);
-    if (r != null && mounted) { setState(() => cfg = r); Api.cacheSet('game_cfg', r['id']); }
-  }
-
-  Future<void> _pickApps() async {
-    final r = await Navigator.push<List<String>>(context, CupertinoPageRoute(builder: (_) => GameAppsPage(selected: apps)));
-    if (r != null && mounted) setState(() => apps = r);
-  }
-
-  Future<void> _toggle() async {
-    if (busy) return;
-    if (!connected) {
-      if (cfg == null) { toast(context, 'مفيش ملف تسريع. الأدمن بيضيفه من لوحة الأدمن.'); return; }
-      if (apps.isEmpty) { toast(context, 'اختار الألعاب اللي عايز تسرّعها الأول'); _pickApps(); return; }
-    }
-    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
-    stageT?.cancel();
-    stageT = Timer.periodic(const Duration(milliseconds: 500), (_) async {
-      try {
-        final r = await ch.invokeMethod('status');
-        final st = r is Map ? '${r['stage'] ?? ''}' : '';
-        if (st.isNotEmpty && st != stage && mounted && busy) setState(() => stage = st);
-      } catch (_) {}
-    });
-    try {
-      if (connected) { await ch.invokeMethod('disconnect'); connected = false; }
-      else { await ch.invokeMethod('connect', {'link': cfg!['link'], 'apps': apps, 'dns': await Api.prefGet('dns')}); connected = true; }
-    } on MissingPluginException {
-      connected = !connected;
-      if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
-    } on PlatformException catch (e) {
-      if (mounted) toast(context, e.message ?? 'خطأ');
-    } catch (e) { if (mounted) toast(context, errText(e)); }
-    stageT?.cancel();
-    if (mounted) setState(() { busy = false; stage = ''; });
-  }
-
-  String get _appsSummary {
-    if (apps.isEmpty) return 'لسه ما اخترتش ألعاب';
-    final names = [for (final a in apps) kGamePkgs[a] ?? a.split('.').last];
-    return names.length <= 3 ? names.join('، ') : '${names.take(3).join('، ')} +${names.length - 3}';
-  }
-
-  String _pingText(Map? c) {
-    if (c == null) return '';
-    final p = pings['${c['id']}'];
-    return p == null ? (pings.containsKey('${c['id']}') ? 'غير متاح' : '...') : '$p ms';
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    final isSsh = cfg?['protocol'] == 'ssh';
-    return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(middle: Text('تسريع الألعاب')),
-      child: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(14, 10, 14, 24), children: [
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
-          child: const Text('🎮  التسريع بيمرّر ترافيك الألعاب اللي تختارها بس من خلال النفق، وباقي التطبيقات بتفضل مباشرة. اختار ملف تسريع واللعبة وابدأ.',
-              style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
-        ),
-        const SizedBox(height: 10),
-        if (loaded && cfgs.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
-            child: Column(children: [
-              const Text('مفيش ملفات تسريع ألعاب لسه.\nالأدمن بيضيفها من لوحة الأدمن ← كونفج ← القسم: تسريع ألعاب.', textAlign: TextAlign.center),
-              CupertinoButton(onPressed: () => _refresh(), child: const Text('تحديث')),
-            ]),
-          )
-        else
-          CupertinoListSection.insetGrouped(margin: EdgeInsets.zero, children: [
-            CupertinoListTile(
-              leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
-              title: Text(cfg == null ? '...' : '${cfg!['name']}'),
-              subtitle: Text(cfg == null ? '' : '${cfg!['protocol'] == 'ssh' ? 'SSH' : cfg!['protocol']} • ${cfg!['address']}'),
-              additionalInfo: connected ? null : Text(_pingText(cfg)),
-              trailing: const CupertinoListTileChevron(),
-              onTap: (connected || busy || cfgs.isEmpty) ? null : _pickCfg,
-            ),
-            CupertinoListTile(
-              leading: const Icon(CupertinoIcons.game_controller_solid, color: kAccent),
-              title: const Text('الألعاب المفعّل لها التسريع'),
-              subtitle: Text(_appsSummary),
-              trailing: const CupertinoListTileChevron(),
-              onTap: (connected || busy) ? null : _pickApps,
-            ),
-          ]),
-        const SizedBox(height: 18),
-        CupertinoButton(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          color: connected ? kRed : kGreen,
-          borderRadius: BorderRadius.circular(16),
-          onPressed: busy ? null : _toggle,
-          child: Text(busy ? (stage.isEmpty ? '...' : stage) : (connected ? 'إيقاف التسريع' : 'ابدأ التسريع'),
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: CupertinoColors.white)),
-        ),
-        if (connected && diag.isNotEmpty)
-          Padding(padding: const EdgeInsets.only(top: 12), child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
-        if (isSsh && !connected)
-          const Padding(padding: EdgeInsets.only(top: 14), child: Text(
-              '⚠️ ملف SSH مبيدعمش UDP، وأغلب الألعاب بتعتمد على UDP. للتسريع الحقيقي استخدم ملف V2Ray/VLESS/VMess.',
-              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: kRed))),
-        const SizedBox(height: 8),
-        CupertinoButton(onPressed: busy ? null : () { _refresh(); _pingAll(); }, child: const Text('تحديث الملفات وقياس السرعة')),
-      ])),
-    );
-  }
-}
-
-class GameAppsPage extends StatefulWidget {
-  final List<String> selected;
-  const GameAppsPage({super.key, required this.selected});
-  @override
-  State<GameAppsPage> createState() => _GameAppsPageState();
-}
-
-class _GameAppsPageState extends State<GameAppsPage> {
-  static const ch = MethodChannel('shadow/vpn');
-  List<Map<String, String>> all = [];
-  late final Set<String> sel;
-  String q = '';
-  bool loading = true, unsupported = false;
-
-  @override
-  void initState() { super.initState(); sel = widget.selected.toSet(); _load(); }
-
-  Future<void> _load() async {
-    try {
-      final r = await ch.invokeMethod('listApps');
-      all = [for (final e in (r as List)) Map<String, String>.from(e as Map)];
-      // الألعاب المعروفة الأول، وبعدين الباقي أبجدياً
-      all.sort((a, b) {
-        final ka = kGamePkgs.containsKey(a['pkg']) ? 0 : 1, kb = kGamePkgs.containsKey(b['pkg']) ? 0 : 1;
-        if (ka != kb) return ka - kb;
-        return (a['label'] ?? '').toLowerCase().compareTo((b['label'] ?? '').toLowerCase());
-      });
-    } on MissingPluginException {
-      unsupported = true;
-    } catch (_) {}
-    if (mounted) setState(() => loading = false);
-  }
-
-  void _done() {
-    final r = sel.toList();
-    Api.cacheSet('game_apps', r);
-    Navigator.pop(context, r);
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    final list = all.where((a) => q.isEmpty || (a['label'] ?? '').toLowerCase().contains(q.toLowerCase()) || (a['pkg'] ?? '').toLowerCase().contains(q.toLowerCase())).toList();
-    return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: const Text('اختار الألعاب'),
-        trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: _done, child: const Text('تم')),
-      ),
-      child: SafeArea(child: loading
-          ? const Center(child: CupertinoActivityIndicator())
-          : unsupported
-              ? const Center(child: Text('القايمة متاحة على أندرويد بس'))
-              : Column(children: [
-                  Padding(padding: const EdgeInsets.all(10), child: CupertinoSearchTextField(placeholder: 'ابحث', onChanged: (v) => setState(() => q = v))),
-                  Expanded(child: ListView.builder(
-                    itemCount: list.length,
-                    itemBuilder: (_, i) {
-                      final a = list[i], pkg = a['pkg'] ?? '';
-                      return CupertinoListTile(
-                        leading: kGamePkgs.containsKey(pkg) ? const Text('🎮') : null,
-                        title: Text(a['label'] ?? pkg),
-                        subtitle: Text(pkg, style: const TextStyle(fontSize: 11)),
-                        trailing: CupertinoSwitch(value: sel.contains(pkg), onChanged: (v) => setState(() { v ? sel.add(pkg) : sel.remove(pkg); })),
-                        onTap: () => setState(() { sel.contains(pkg) ? sel.remove(pkg) : sel.add(pkg); }),
-                      );
-                    },
-                  )),
-                ])),
-    );
-  }
 }
 
 // ---------- Connect ----------
@@ -581,7 +284,7 @@ class _ConnectPageState extends State<ConnectPage> {
   String ann = '', syncText = '';
   List notices = [];
   int unread = 0;
-  bool connected = false, busy = false, fromCache = false;
+  bool connected = false, busy = false, fromCache = false, reconnect = true;
   String stage = '', diag = '';
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
@@ -594,6 +297,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
+    Api.prefGet('reconnect').then((v) { if (mounted) setState(() => reconnect = v != '0'); });
     load().then((_) => _autoConnect());
     _sync();
     // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
@@ -612,8 +316,7 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted && !connected && !busy && cfg != null) toggle();
   }
 
-  // كونفجات الألعاب بتظهر في قسم تسريع الألعاب بس
-  List _normal(List l) => l.where((x) => x is Map && x['category'] != 'games').toList();
+  List _normal(List l) => l;
 
   String _fmtTime(int ms) {
     if (ms <= 0) return 'لسه';
@@ -715,7 +418,7 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else {
-        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns')}); _set(true);
+        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect}); _set(true);
         Api.cacheSet('last_cfg', cfg!['id']);
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
@@ -836,6 +539,16 @@ class _ConnectPageState extends State<ConnectPage> {
               title: Text(tr('تحديث الملفات')),
               subtitle: syncText.isEmpty ? null : Text(syncText),
               onTap: () => load(force: true),
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.arrow_2_circlepath, color: kAccent),
+              title: Text(tr('إعادة الاتصال تلقائياً')),
+              subtitle: const Text('لو النفق وقع أو الداتا اتقفلت وفتحت، بيرجع لوحده'),
+              trailing: CupertinoSwitch(value: reconnect, onChanged: (v) {
+                setState(() => reconnect = v);
+                Api.prefSet('reconnect', v ? '1' : '0');
+                ch.invokeMethod('setReconnect', {'value': v}).catchError((_) {});
+              }),
             ),
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.share, color: kAccent),
@@ -1327,6 +1040,7 @@ class _AdminPageState extends State<AdminPage> {
       'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
+      'بايثون': const ScriptsTab(),
       'إعدادات': const SettingsTab(),
     };
     final names = tabs.keys.toList();
@@ -1466,21 +1180,21 @@ class _ConfigsTabState extends State<ConfigsTab> {
     final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '80'};
     final keys = allKeys;
     final ctl = {for (final k in keys) k: TextEditingController(text: init[k] ?? defs[k] ?? '')};
-    String cat = init['category'] ?? 'net', mode = init['mode'] ?? 'ssl';
+    String cat = (init['category'] == 'company') ? 'company' : 'net', mode = init['mode'] ?? 'ssl';
     final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => StatefulBuilder(builder: (_, set) => CupertinoAlertDialog(
       title: Text(ssh ? 'كونفج SSH جديد' : 'كونفج V2Ray جديد'),
       content: SizedBox(height: 380, child: SingleChildScrollView(child: Column(children: [
         if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(note, style: const TextStyle(color: kRed, fontSize: 12))),
         const SizedBox(height: 8),
         CupertinoSlidingSegmentedControl<String>(groupValue: cat, onValueChanged: (v) => set(() => cat = v ?? cat), children: const {
-          'net': Text('نت', style: TextStyle(fontSize: 12)), 'games': Text('تسريع ألعاب', style: TextStyle(fontSize: 12)), 'company': Text('شركة', style: TextStyle(fontSize: 12))}),
+          'net': Text('نت', style: TextStyle(fontSize: 12)), 'company': Text('شركة', style: TextStyle(fontSize: 12))}),
         if (ssh) ...[
           const SizedBox(height: 8),
           CupertinoSlidingSegmentedControl<String>(groupValue: mode, onValueChanged: (v) => set(() => mode = v ?? mode), children: const {
             'ssl': Text('SSL', style: TextStyle(fontSize: 11)), 'payload': Text('Payload', style: TextStyle(fontSize: 11)),
             'ssl_payload': Text('SSL+Payload', style: TextStyle(fontSize: 11)), 'direct': Text('مباشر', style: TextStyle(fontSize: 11))}),
         ],
-        for (final k in (ssh ? _sshKeys(mode) : keys)) Padding(padding: const EdgeInsets.only(top: 8),
+        for (final k in (ssh ? _sshKeys(mode) : keys.where((x) => x != 'headerType'))) Padding(padding: const EdgeInsets.only(top: 8),
             child: CupertinoTextField(controller: ctl[k],
                 placeholder: tr(ssh && k == 'sni' ? 'SNI (هوست الشركة)' : _labels[k]!), maxLines: k == 'payload' ? 3 : 1)),
       ]))),
@@ -1763,6 +1477,168 @@ class _NoticesTabState extends State<NoticesTab> {
       ]);
 }
 
+// ---------- ملفات بايثون ----------
+const _termuxHelp = 'عشان التشغيل يبقى تلقائي لازم مرة واحدة:\n'
+    '1) افتح Termux واكتب:\nmkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\nوبعدين اقفل Termux وافتحه تاني.\n'
+    '2) إعدادات الموبايل ← التطبيقات ← Shadow Tunnel ← الأذونات ← "Run commands in Termux environment" ← اسمح.\n'
+    'الأمر اتنسخ، تقدر تلزقه في Termux دلوقتي.';
+
+class ScriptsPage extends StatefulWidget { const ScriptsPage({super.key}); @override State<ScriptsPage> createState() => _ScriptsPageState(); }
+class _ScriptsPageState extends State<ScriptsPage> {
+  static const ch = MethodChannel('shadow/vpn');
+  List items = [];
+  bool cached = false, loading = true;
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    final c = await Api.cacheGet('/scripts');
+    if (c is List && mounted) setState(() { items = c; cached = true; loading = false; });
+    try {
+      final r = await Api.get('/scripts', timeout: const Duration(seconds: 10));
+      await Api.cacheSet('/scripts', r);
+      if (mounted) setState(() { items = r; cached = false; loading = false; });
+    } catch (_) { if (mounted) setState(() => loading = false); }
+  }
+
+  Future<void> _run(Map sc) async {
+    try {
+      final r = await ch.invokeMethod('runScript', {'name': '${sc['name']}', 'code': '${sc['code']}', 'req': '${sc['req'] ?? ''}'});
+      final st = r is Map ? '${r['status']}' : 'error';
+      final cmd = r is Map ? '${r['cmd']}' : '';
+      if (st == 'started') return;
+      if (cmd.isNotEmpty) await Clipboard.setData(ClipboardData(text: cmd));
+      if (!mounted) return;
+      if (st == 'no_termux') {
+        toast(context, 'Termux مش مثبّت على الجهاز. ثبّته الأول (من F-Droid أو GitHub) وجرّب تاني.');
+      } else if (st == 'need_permission') {
+        toast(context, 'اسمح بصلاحية تشغيل الأوامر في Termux (هتظهر نافذة)، وبعدها اضغط تشغيل تاني.');
+      } else {
+        await showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
+          title: const Text('تشغيل تلقائي مش متاح لسه'), content: const Text(_termuxHelp),
+          actions: [
+            CupertinoDialogAction(onPressed: () { ch.invokeMethod('openApp', {'pkg': 'com.termux'}).catchError((_) {}); Navigator.pop(d); }, child: const Text('فتح Termux')),
+            CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('حسناً')),
+          ]));
+      }
+    } on MissingPluginException {
+      if (mounted) toast(context, 'التشغيل متاح على أندرويد بس');
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  Future<void> _open(Map sc) async {
+    final r = await sheet<String>(context, '${sc['name']}', [
+      const MapEntry('تشغيل في Termux', 'run'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
+    ]);
+    if (r == 'run') { await _run(sc); }
+    else if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
+    else if (r == 'view' && mounted) {
+      showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
+        title: Text('${sc['name']}'),
+        content: SizedBox(height: 320, child: SingleChildScrollView(child: Padding(padding: const EdgeInsets.only(top: 8), child: Text('${sc['code']}', textAlign: TextAlign.left, style: const TextStyle(fontSize: 11, fontFamily: 'monospace'))))),
+        actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('إغلاق'))]));
+    }
+  }
+
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: const CupertinoNavigationBar(middle: Text('ملفات بايثون')),
+        child: SafeArea(child: loading && items.isEmpty
+            ? const Center(child: CupertinoActivityIndicator())
+            : items.isEmpty
+                ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('مفيش ملفات لسه. الأدمن بيضيفها من لوحة الأدمن ← بايثون.', textAlign: TextAlign.center, style: TextStyle(color: CupertinoColors.systemGrey))))
+                : CustomScrollView(slivers: [
+                    CupertinoSliverRefreshControl(onRefresh: _load),
+                    SliverToBoxAdapter(child: Column(children: [
+                      if (cached) const Padding(padding: EdgeInsets.only(top: 8), child: Text('وضع أوفلاين • الملفات المحفوظة', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+                      CupertinoListSection.insetGrouped(children: [
+                        for (final sc in items)
+                          CupertinoListTile(
+                            leading: const Icon(CupertinoIcons.chevron_left_slash_chevron_right, color: kAccent),
+                            title: Text('${sc['name']}'),
+                            subtitle: ('${sc['desc'] ?? ''}').isEmpty ? null : Text('${sc['desc']}'),
+                            trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: () => _run(sc as Map), child: const Icon(CupertinoIcons.play_circle_fill, size: 30, color: kGreen)),
+                            onTap: () => _open(sc as Map),
+                          ),
+                      ]),
+                    ])),
+                  ])),
+      );
+}
+
+class ScriptsTab extends StatefulWidget { const ScriptsTab({super.key}); @override State<ScriptsTab> createState() => _ScriptsTabState(); }
+class _ScriptsTabState extends State<ScriptsTab> {
+  final name = TextEditingController(), desc = TextEditingController(), req = TextEditingController(), code = TextEditingController();
+  List items = [];
+  String? editId;
+  bool busy = false;
+  @override
+  void initState() { super.initState(); _load(); }
+  Future<void> _load() async { try { final r = await Api.get('/scripts'); if (mounted) setState(() => items = r); } catch (e) { if (mounted && !Api.isNetworkError(e)) toast(context, errText(e)); } }
+
+  Future<void> _pickFile() async {
+    try {
+      final f = await openFile(acceptedTypeGroups: [const XTypeGroup(label: 'Python', extensions: ['py', 'txt'])]);
+      if (f == null) return;
+      code.text = await f.readAsString();
+      if (name.text.trim().isEmpty) name.text = f.name.replaceAll(RegExp(r'\.(py|txt)$'), '');
+      if (mounted) setState(() {});
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  void _clear() { name.clear(); desc.clear(); req.clear(); code.clear(); editId = null; }
+
+  Future<void> _save() async {
+    if (name.text.trim().isEmpty || code.text.trim().isEmpty) return toast(context, 'اكتب الاسم والكود (أو اختار ملف)');
+    setState(() => busy = true);
+    final body = {'name': name.text.trim(), 'desc': desc.text.trim(), 'req': req.text.trim(), 'code': code.text};
+    try {
+      if (editId == null) { await Api.post('/admin/scripts', body); } else { await Api.put('/admin/scripts/$editId', body); }
+      _clear(); await _load();
+      if (mounted) toast(context, 'اتحفظ');
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
+        Text(editId == null ? 'ملف بايثون جديد' : 'تعديل الملف', style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: name, placeholder: tr('الاسم'), padding: const EdgeInsets.all(12)),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: desc, placeholder: tr('وصف قصير (اختياري)'), padding: const EdgeInsets.all(12)),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: req, placeholder: tr('مكتبات pip (اختياري) مثال: requests colorama'), padding: const EdgeInsets.all(12)),
+        const SizedBox(height: 8),
+        CupertinoTextField(controller: code, placeholder: tr('الكود (الصقه هنا أو اختار ملف .py)'), padding: const EdgeInsets.all(12), minLines: 6, maxLines: 14, style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(child: CupertinoButton(padding: const EdgeInsets.symmetric(vertical: 12), color: kCard, onPressed: _pickFile, child: const Text('اختيار ملف .py'))),
+          const SizedBox(width: 8),
+          Expanded(child: CupertinoButton.filled(padding: const EdgeInsets.symmetric(vertical: 12), onPressed: busy ? null : _save, child: Text(editId == null ? 'حفظ' : 'تحديث'))),
+        ]),
+        if (editId != null) CupertinoButton(onPressed: () => setState(_clear), child: const Text('إلغاء التعديل')),
+        const SizedBox(height: 14),
+        for (final sc in items)
+          Container(
+            margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12)),
+            child: Row(children: [
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('${sc['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                if (('${sc['desc'] ?? ''}').isNotEmpty) Text('${sc['desc']}', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+              ])),
+              CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.pencil, color: kAccent), onPressed: () => setState(() {
+                editId = '${sc['id']}'; name.text = '${sc['name']}'; desc.text = '${sc['desc'] ?? ''}'; req.text = '${sc['req'] ?? ''}'; code.text = '${sc['code']}';
+              })),
+              CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.delete, color: kRed), onPressed: () async {
+                try { await Api.del('/admin/scripts/${sc['id']}'); if (editId == '${sc['id']}') _clear(); await _load(); } catch (e) { if (mounted) toast(context, errText(e)); }
+              }),
+            ]),
+          ),
+      ]);
+}
+
 // ---------- حقوق المطوّر ----------
 class CreditsPage extends StatelessWidget {
   const CreditsPage({super.key});
@@ -1825,6 +1701,18 @@ class _PrefsExtrasState extends State<PrefsExtras> {
             title: const Text('اتصال تلقائي عند فتح التطبيق'),
             subtitle: const Text('بيوصّل بآخر ملف استخدمته أول ما تفتح'),
             trailing: CupertinoSwitch(value: auto, onChanged: (v) { setState(() => auto = v); Api.prefSet('auto', v ? '1' : '0'); }),
+          ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.battery_full, color: kAccent),
+            title: const Text('السماح بالعمل في الخلفية'),
+            subtitle: const Text('تجاهل توفير البطارية عشان النفق ما يتقفلش لوحده'),
+            trailing: const CupertinoListTileChevron(),
+            onTap: () async {
+              try {
+                final ok = await const MethodChannel('shadow/vpn').invokeMethod('batteryOpt');
+                if (ok == true && mounted) toast(context, 'مفعّل بالفعل ✅');
+              } catch (_) {}
+            },
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.shield_lefthalf_fill, color: kAccent),

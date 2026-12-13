@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -36,11 +38,18 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
+        // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
+        @Volatile var autoReconnect = true
     }
 
     private var tun: ParcelFileDescriptor? = null
     private var core: CoreController? = null
     private var ssh: SshEngine? = null
+    @Volatile private var sshLink = ""
+    @Volatile private var fatalMsg: String? = null     // خطأ مفيش فايدة من إعادة المحاولة بعده (باسورد غلط...)
+    @Volatile private var lastAttempt = ""
+    @Volatile private var forceReconnect = false
+    private var netCb: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -58,11 +67,13 @@ class ShadowVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun hasNetwork(): Boolean = try {
+    // فيه شبكة فعلية (واي فاي / داتا) غير نفق الـ VPN نفسه؟
+    private fun hasUnderlyingNetwork(): Boolean = try {
         val cm = getSystemService(ConnectivityManager::class.java)
-        val n = cm.activeNetwork
-        val c = if (n == null) null else cm.getNetworkCapabilities(n)
-        c != null && c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        cm.allNetworks.any { n ->
+            val c = cm.getNetworkCapabilities(n)
+            c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
     } catch (_: Throwable) { true } // لو الفحص نفسه فشل ما نمنعش الاتصال
 
     // رسالة خطأ مفهومة بدل نص الاستثناء الخام
@@ -78,6 +89,8 @@ class ShadowVpnService : VpnService() {
             e is java.net.ConnectException || m.contains("refused", true) -> "السيرفر رفض الاتصال. اتأكد من البورت والعنوان."
             m.contains("Auth fail", true) || m.contains("Auth cancel", true) -> "اسم المستخدم أو الباسورد غلط (فشل مصادقة SSH)."
             m.contains("Algorithm negotiation", true) -> "السيرفر بيستخدم خوارزميات تشفير مش مدعومة."
+            m.contains("closed by foreign host", true) ->
+                "السيرفر قفل الاتصال أثناء التفاوض. الـ Payload أو الـ SNI مش مقبول، أو الحساب منتهي/محظور مؤقتاً (جرّب بعد شوية)."
             m.contains("Connection reset", true) || m.contains("EOF", true) || m.contains("eof") ->
                 "السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول عند الشبكة."
             e is javax.net.ssl.SSLException -> "فشل TLS (الـ SNI أو البورت مش مناسب): $m"
@@ -90,31 +103,27 @@ class ShadowVpnService : VpnService() {
 
     private fun start(link: String) {
         try {
-            if (!hasNetwork()) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي الأول، النفق لازم يلاقي شبكة يعدّي منها.")
             val isSsh = link.startsWith("ssh://")
+            sshLink = link
             if (isSsh) {
-                // لو السيرفر اتصل بس مش بيمرّر الترافيك (بيحصل مع سيرفرات Payload أحياناً) بنعيد المحاولة تلقائياً
-                val maxTry = 3
-                var attempt = 0
-                while (true) {
-                    attempt++
-                    stage = if (attempt == 1) "جاري الاتصال بالسيرفر..." else "إعادة المحاولة $attempt/$maxTry..."
-                    val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) })
-                    try { eng.start() } catch (e: Throwable) {
-                        try { eng.stop() } catch (_: Throwable) {}
-                        val m = e.message ?: ""
-                        // باسورد غلط أو حساب مرفوض: الإعادة مش هتفيد
-                        if (attempt >= maxTry || m.contains("Auth", true)) throw e
-                        Thread.sleep(800); continue
+                var ok = false
+                if (!hasUnderlyingNetwork()) {
+                    if (!autoReconnect) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي، أو فعّل إعادة الاتصال التلقائي عشان يوصّل أول ما الشبكة ترجع.")
+                    stage = "مفيش شبكة دلوقتي، هيتوصّل أول ما ترجع"
+                } else {
+                    val maxTry = 3
+                    var attempt = 0
+                    while (!ok && attempt < maxTry) {
+                        attempt++
+                        stage = if (attempt == 1) "جاري الاتصال بالسيرفر..." else "إعادة المحاولة $attempt/$maxTry..."
+                        ok = trySsh(link)
+                        if (ok || fatalMsg != null) break
+                        if (attempt < maxTry) Thread.sleep(attempt * 2000L)   // استنى شوية عشان السيرفر ما يحظرناش لو الاتصالات سريعة ورا بعض
                     }
-                    ssh = eng
-                    stage = "فحص النفق..."
-                    if (eng.selfTestBlocking()) break
-                    val why = eng.selfTestText
-                    try { eng.stop() } catch (_: Throwable) {}
-                    ssh = null
-                    if (attempt >= maxTry) throw IllegalStateException("السيرفر اتصل بس مش بيمرّر الترافيك بعد $maxTry محاولات ($why). غالباً الباقة خلصت أو الحساب مانع التمرير.")
-                    Thread.sleep(800)
+                    // مع إعادة الاتصال التلقائي: لو المحاولة الأولى فشلت (مش لسبب نهائي) نكمّل ونعيد المحاولة في الخلفية
+                    if (!ok && (!autoReconnect || fatalMsg != null)) {
+                        throw IllegalStateException(fatalMsg ?: "$lastAttempt بعد $maxTry محاولات. غالباً الباقة خلصت أو الحساب مانع التمرير، أو الـ Payload/SNI مش مقبول.")
+                    }
                 }
             } else {
                 stage = "تشغيل نواة Xray..."
@@ -157,7 +166,7 @@ class ShadowVpnService : VpnService() {
             stage = "متصل"
             running = true
             starting = false
-            watchdog()
+            if (isSsh) supervisor()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
             lastError = friendly(e)
@@ -165,18 +174,69 @@ class ShadowVpnService : VpnService() {
         }
     }
 
-    // لو نفق SSH وقع (الشبكة اتقطعت / السيرفر قفل) بنوقف الخدمة ونبلّغ التطبيق بدل ما يفضل شكله متصل وهو مش شغال
-    private fun watchdog() {
+    // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
+    private fun trySsh(link: String): Boolean {
+        fatalMsg = null
+        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) })
+        try { eng.start() } catch (e: Throwable) {
+            try { eng.stop() } catch (_: Throwable) {}
+            val m = e.message ?: ""
+            lastAttempt = friendly(e)
+            if (m.contains("Auth", true) || e is IllegalArgumentException) fatalMsg = lastAttempt   // باسورد غلط: الإعادة مش هتفيد
+            return false
+        }
+        ssh = eng
+        stage = "فحص النفق..."
+        if (eng.selfTestBlocking()) return true
+        lastAttempt = "السيرفر اتصل بس مش بيمرّر الترافيك (${eng.selfTestText})"
+        try { eng.stop() } catch (_: Throwable) {}
+        ssh = null
+        return false
+    }
+
+    private fun registerNetCb() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                // شبكة اتفصلت (مثلاً قفلت الداتا): نجبر إعادة اتصال بدل ما نستنى مهلة SSH
+                override fun onLost(network: android.net.Network) { if (running) forceReconnect = true }
+            }
+            cm.registerNetworkCallback(NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), cb)
+            netCb = cb
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterNetCb() {
+        try { netCb?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } } catch (_: Throwable) {}
+        netCb = null
+    }
+
+    // بيراقب نفق SSH: لو وقع أو الشبكة اتقطعت بيعيد الاتصال لوحده (من غير ما يقفل الـ VPN) لحد ما يرجع
+    private fun supervisor() {
+        registerNetCb()
         Thread {
+            var backoff = 2000L
             while (running) {
-                try { Thread.sleep(3000) } catch (_: InterruptedException) { return@Thread }
+                try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val s = ssh
-                if (s != null) diag = s.diag()
-                if (running && s != null && !s.isAlive()) {
+                if (s != null && s.isAlive() && !forceReconnect) { diag = s.diag(); backoff = 2000L; continue }
+                if (!autoReconnect) {
                     lastError = "انقطع نفق SSH (الشبكة أو السيرفر). اضغط Connect تاني."
-                    stopAll()
-                    return@Thread
+                    stopAll(); return@Thread
                 }
+                forceReconnect = false
+                try { s?.stop() } catch (_: Throwable) {}
+                ssh = null
+                if (!hasUnderlyingNetwork()) { stage = "مفيش شبكة، مستنّي رجوعها..."; diag = stage; continue }
+                stage = "انقطع النفق، بيعيد الاتصال..."; diag = stage
+                if (trySsh(sshLink)) { stage = "متصل"; backoff = 2000L; continue }
+                val fm = fatalMsg
+                if (fm != null) { lastError = fm; stopAll(); return@Thread }
+                diag = "فشلت إعادة الاتصال: $lastAttempt\nمحاولة تانية بعد ${backoff / 1000} ثانية..."
+                try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
+                backoff = minOf(backoff * 2, 20000L)
             }
         }.start()
     }
@@ -189,6 +249,7 @@ class ShadowVpnService : VpnService() {
         try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null
+        unregisterNetCb()
         try { ssh?.stop() } catch (_: Throwable) {}
         ssh = null
         try { tun?.close() } catch (_: Throwable) {}
