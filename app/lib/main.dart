@@ -18,6 +18,9 @@ const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
 const kRed = Color(0xFFFF453A);
 
+/// رقم البناء (بيتحدد من الـ CI بـ --dart-define=BUILD=N). بيستخدم لفحص وجود نسخة أحدث.
+const int kBuild = int.fromEnvironment('BUILD', defaultValue: 0);
+
 final GlobalKey<NavigatorState> rootNav = GlobalKey<NavigatorState>();
 
 void main() async {
@@ -75,7 +78,11 @@ String errText(Object e) {
     'chat_closed': 'الدردشة مقفولة حالياً من الإدارة', 'unauthorized': 'انتهت الجلسة، سجّل دخول تاني',
     'banned': 'الحساب ده محظور', 'forbidden': 'مش مسموح لك بالعملية دي', 'empty': 'الحقل فاضي',
   };
-  return map[m] ?? m;
+  if (map.containsKey(m)) return map[m]!;
+  if (m == '404') return 'الميزة دي مش موجودة على السيرفر. ارفع آخر نسخة من الباك إند على Spaceify وأعمل Restart.';
+  if (m == '413') return 'الحجم كبير على السيرفر.';
+  if (RegExp(r'^5\d\d$').hasMatch(m)) return 'السيرفر فيه مشكلة دلوقتي ($m). جرّب بعد شوية.';
+  return m;
 }
 
 Future<void> toast(BuildContext c, String m) => showCupertinoDialog(
@@ -285,6 +292,7 @@ class _ConnectPageState extends State<ConnectPage> {
   List notices = [];
   int unread = 0;
   bool connected = false, busy = false, fromCache = false, reconnect = true;
+  int newBuild = 0;
   String stage = '', diag = '';
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
@@ -334,6 +342,61 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted) setState(() { unread = n; syncText = 'آخر تحديث: ${_fmtTime(ls)}'; });
   }
 
+  // زمن الوصول للسيرفر (TCP connect). null = مش متاح
+  Future<int?> _ping(Map c) async {
+    final viaProxy = '${c['mode'] ?? ''}'.contains('payload') && '${c['proxyHost'] ?? ''}'.isNotEmpty;
+    final h = '${viaProxy ? c['proxyHost'] : (c['address'] ?? '')}';
+    final p = int.tryParse('${viaProxy ? (c['proxyPort'] ?? 80) : (c['port'] ?? '')}') ?? 443;
+    if (h.isEmpty) return null;
+    final sw = Stopwatch()..start();
+    try {
+      final s = await Socket.connect(h, p, timeout: const Duration(seconds: 3));
+      sw.stop(); s.destroy();
+      return sw.elapsedMilliseconds;
+    } catch (_) { return null; }
+  }
+
+  // اختبار سرعة التنزيل (من خلال النفق لو متصل)
+  Future<void> _speedTest() async {
+    if (busy) return;
+    setState(() { busy = true; stage = 'بقيس السرعة...'; });
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final sw = Stopwatch()..start();
+      final req = await client.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=4000000'));
+      final res = await req.close().timeout(const Duration(seconds: 12));
+      var got = 0;
+      int? first;
+      await for (final chunk in res.timeout(const Duration(seconds: 15))) {
+        first ??= sw.elapsedMilliseconds;
+        got += chunk.length;
+        if (sw.elapsed.inSeconds >= 12) break;
+      }
+      sw.stop();
+      final secs = (sw.elapsedMilliseconds - (first ?? 0)) / 1000.0;
+      final mbps = secs > 0 ? got * 8 / secs / 1e6 : 0.0;
+      if (mounted) {
+        showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
+          title: const Text('نتيجة السرعة'),
+          content: Text('التنزيل: ${mbps.toStringAsFixed(1)} Mbps\nأول بايت: ${first ?? 0} ms\nالحجم: ${(got / 1e6).toStringAsFixed(1)} MB'),
+          actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('حسناً'))]));
+      }
+    } catch (e) {
+      if (mounted) toast(context, Api.isNetworkError(e) ? 'مفيش نت يشتغل دلوقتي لاختبار السرعة.' : errText(e));
+    } finally { client.close(force: true); }
+    if (mounted) setState(() { busy = false; stage = ''; });
+  }
+
+  // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
+  Future<void> _checkUpdate() async {
+    if (kBuild <= 0) return;
+    try {
+      final r = await Api.get('/app-version', timeout: const Duration(seconds: 8));
+      final b = r is Map && r['build'] is int ? r['build'] as int : 0;
+      if (mounted) setState(() => newBuild = b > kBuild ? b : 0);
+    } catch (_) {}
+  }
+
   // 1) بيعرض الملفات المحفوظة فوراً من الجهاز (من غير أي انتظار نت)
   // 2) بيحدّث من السيرفر بس لو [force] (زرار / سحب) أو عدّى 6 ساعات من آخر تحديث أو مفيش حاجة محفوظة
   Future<void> load({bool silent = false, bool force = false}) async {
@@ -373,6 +436,7 @@ class _ConnectPageState extends State<ConnectPage> {
         cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
       });
       _calcUnread();
+      _checkUpdate();
       if (force && !silent) toast(context, 'تم تحديث الملفات');
     } catch (e) {
       if (!mounted || silent) return;
@@ -418,7 +482,7 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else {
-        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect}); _set(true);
+        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0'}); _set(true);
         Api.cacheSet('last_cfg', cfg!['id']);
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
@@ -523,6 +587,18 @@ class _ConnectPageState extends State<ConnectPage> {
         CupertinoSliverRefreshControl(onRefresh: () => load(force: true)),
         SliverList(delegate: SliverChildListDelegate([
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
+          if (newBuild > 0)
+            GestureDetector(
+              onTap: () => launchUrl(Uri.parse('${Api.base}/download'), mode: LaunchMode.externalApplication),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(16, 4, 16, 6), padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: kAccent.withOpacity(0.18), borderRadius: BorderRadius.circular(12)),
+                child: Row(children: [
+                  const Icon(CupertinoIcons.arrow_down_circle_fill, color: kAccent), const SizedBox(width: 10),
+                  Expanded(child: Text('فيه نسخة جديدة من التطبيق (رقم $newBuild). اضغط للتحميل.')),
+                ]),
+              ),
+            ),
           CupertinoListSection.insetGrouped(children: [
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.bell_fill, color: kAccent),
@@ -539,6 +615,13 @@ class _ConnectPageState extends State<ConnectPage> {
               title: Text(tr('تحديث الملفات')),
               subtitle: syncText.isEmpty ? null : Text(syncText),
               onTap: () => load(force: true),
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
+              title: Text(tr('اختبار السرعة')),
+              subtitle: const Text('بيقيس سرعة التنزيل (من خلال النفق لو متصل)'),
+              trailing: const CupertinoListTileChevron(),
+              onTap: _speedTest,
             ),
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_2_circlepath, color: kAccent),
@@ -570,7 +653,18 @@ class _ConnectPageState extends State<ConnectPage> {
               onTap: connected ? null : () async {
                 if (configs.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
                 if (configs.isEmpty) { if (mounted) toast(context, 'لا يوجد عناصر. افتح النت مرة واحدة لتحميل الملفات.'); return; }
-                final r = await sheet<Map>(context, 'اختر الملف', [for (final x in configs) MapEntry('${x['name']}  •  ${x['category'] ?? ''}', x as Map)]);
+                // بنقيس سرعة الوصول لكل سيرفر (ping) ونرتّبهم، عشان تختار الأسرع
+                setState(() { busy = true; stage = 'بقيس سرعة السيرفرات...'; });
+                final list = configs.whereType<Map>().take(25).toList();
+                final ms = await Future.wait(list.map(_ping));
+                if (mounted) setState(() { busy = false; stage = ''; });
+                final idx = List<int>.generate(list.length, (i) => i)..sort((a, b) => (ms[a] ?? 99999).compareTo(ms[b] ?? 99999));
+                final entries = <MapEntry<String, Map>>[
+                  if (idx.isNotEmpty && ms[idx.first] != null) MapEntry('⚡ الأسرع تلقائياً  •  ${ms[idx.first]} ms', list[idx.first]),
+                  for (final i in idx) MapEntry('${list[i]['name']}  •  ${ms[i] == null ? 'غير متاح' : '${ms[i]} ms'}', list[i]),
+                ];
+                if (!mounted) return;
+                final r = await sheet<Map>(context, 'اختر الملف (الأسرع فوق)', entries);
                 if (r != null) setState(() => cfg = r);
               },
             ),
@@ -1685,13 +1779,13 @@ const kDnsOptions = <String, String>{
 
 class PrefsExtras extends StatefulWidget { const PrefsExtras({super.key}); @override State<PrefsExtras> createState() => _PrefsExtrasState(); }
 class _PrefsExtrasState extends State<PrefsExtras> {
-  bool auto = false;
+  bool auto = false, compress = true;
   String dns = '1.1.1.1';
   @override
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
-    final a = await Api.prefGet('auto'), d = await Api.prefGet('dns');
-    if (mounted) setState(() { auto = a == '1'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
+    final a = await Api.prefGet('auto'), d = await Api.prefGet('dns'), cp = await Api.prefGet('compress');
+    if (mounted) setState(() { auto = a == '1'; compress = cp != '0'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
   }
   @override
   Widget build(BuildContext c) => Column(children: [
@@ -1701,6 +1795,12 @@ class _PrefsExtrasState extends State<PrefsExtras> {
             title: const Text('اتصال تلقائي عند فتح التطبيق'),
             subtitle: const Text('بيوصّل بآخر ملف استخدمته أول ما تفتح'),
             trailing: CupertinoSwitch(value: auto, onChanged: (v) { setState(() => auto = v); Api.prefSet('auto', v ? '1' : '0'); }),
+          ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
+            title: const Text('ضغط بيانات النفق'),
+            subtitle: const Text('بيسرّع التصفح على النت البطيء (SSH). فعّله أو اقفله حسب السيرفر.'),
+            trailing: CupertinoSwitch(value: compress, onChanged: (v) { setState(() => compress = v); Api.prefSet('compress', v ? '1' : '0'); }),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.battery_full, color: kAccent),
@@ -1727,6 +1827,11 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           ),
         ]),
         CupertinoListSection.insetGrouped(header: const Text('عن التطبيق'), children: [
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.info, color: kAccent),
+            title: const Text('الإصدار'),
+            additionalInfo: Text(kBuild > 0 ? '1.0.$kBuild' : 'تجريبي'),
+          ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),
             title: const Text('شارك التطبيق'),

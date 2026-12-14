@@ -79,8 +79,34 @@ jobs:
           echo "detected JNI classes:"; cat native/tproxy_class.txt
       - name: Setup android project
         run: chmod +x setup_android.sh && ./setup_android.sh
+      - name: Signing key (stable across builds)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
+        run: |
+          set -e
+          mkdir -p signing
+          # مفتاح التوقيع بيتولّد مرة واحدة وبيتحفظ في Release اسمه signing، وكل Build بعد كده بيستخدمه. كده التحديث بيتثبّت فوق القديم.
+          if gh release download signing -R "$GITHUB_REPOSITORY" -p shadow-release.jks -D signing 2>/dev/null && [ -s signing/shadow-release.jks ]; then
+            echo "using the existing signing key"
+          else
+            keytool -genkeypair -v -keystore signing/shadow-release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shadow Tunnel, O=ShadowExploit, C=EG"
+            gh release delete signing --cleanup-tag --yes 2>/dev/null || true
+            gh release create signing signing/shadow-release.jks --title "signing key (DO NOT DELETE)" \
+              --notes "Android release signing key. Keep this repository private." --prerelease
+            echo "created a new signing key"
+          fi
       - name: Build
-        run: cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm
+        env:
+          KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
+        run: cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
+      - name: Show APK signature
+        continue-on-error: true
+        run: |
+          AS=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -n1)
+          "$AS" verify --print-certs app/build/app/outputs/flutter-apk/app-release.apk | head -4
       - name: Verify TProxyService inside the APK
         continue-on-error: true
         run: |

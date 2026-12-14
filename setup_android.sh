@@ -144,6 +144,12 @@ for g in glob.glob('android/app/build.gradle*'):
              else '\n// shadow-r8\nandroid {\n    buildTypes {\n        release {\n            minifyEnabled false\n            shrinkResources false\n            proguardFiles "proguard-rules.pro"\n        }\n    }\n}\n')
         s=s+blk
         open(g,'w').write(s)
+    if 'shadow-sign' not in s:
+        isk3=g.endswith('.kts')
+        sign=('\n// shadow-sign\nval ksPath: String? = System.getenv("KS_PATH")\nif (ksPath != null && file(ksPath).exists()) {\n    android {\n        signingConfigs {\n            create("shadowRelease") {\n                storeFile = file(ksPath)\n                storePassword = System.getenv("KS_PASS")\n                keyAlias = "shadow"\n                keyPassword = System.getenv("KS_PASS")\n            }\n        }\n        buildTypes {\n            getByName("release") { signingConfig = signingConfigs.getByName("shadowRelease") }\n        }\n    }\n}\n' if isk3
+              else '\n// shadow-sign\ndef ksPath = System.getenv("KS_PATH")\nif (ksPath != null && new File(ksPath).exists()) {\n    android {\n        signingConfigs {\n            shadowRelease {\n                storeFile file(ksPath)\n                storePassword System.getenv("KS_PASS")\n                keyAlias "shadow"\n                keyPassword System.getenv("KS_PASS")\n            }\n        }\n        buildTypes {\n            release { signingConfig signingConfigs.shadowRelease }\n        }\n    }\n}\n')
+        s=s+sign
+        open(g,'w').write(s)
 PY
 flutter pub get
 echo "✅ جاهز. شغّل: cd app && flutter run   (أو flutter build apk --release)"

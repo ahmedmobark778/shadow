@@ -32,7 +32,10 @@ class SshEngine(
     private val link: String,
     private val onStage: (String) -> Unit = {},
     // بيستثني سوكيت SSH بس من النفق (VpnService.protect)، وباقي ترافيك التطبيق (الدردشة وغيره) بيعدّي من النفق
-    private val protect: (Socket) -> Boolean = { true }
+    private val protect: (Socket) -> Boolean = { true },
+    // تسريع: شفرات GCM وضغط البيانات (لو السيرفر مدعومهم). لو فشل الاتصال بيرجع للافتراضي تلقائياً
+    private val fast: Boolean = true,
+    private val compress: Boolean = true
 ) {
     companion object { const val SOCKS_PORT = 10808 }
 
@@ -65,6 +68,7 @@ class SshEngine(
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
             sock.keepAlive = true
+            try { sock.receiveBufferSize = 512 * 1024; sock.sendBufferSize = 512 * 1024 } catch (_: Throwable) {}
             sock.connect(InetSocketAddress(tHost, tPort), 15000)
 
             // 2) TLS بالـ SNI المطلوب
@@ -92,12 +96,25 @@ class SshEngine(
             // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
             s.setConfig("server_host_key", JSch.getConfig("server_host_key") + ",ssh-rsa,ssh-dss")
             s.setConfig("kex", JSch.getConfig("kex") + ",diffie-hellman-group14-sha1,diffie-hellman-group1-sha1")
+            if (fast) {
+                val ciphers = "aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr"
+                s.setConfig("cipher.s2c", ciphers); s.setConfig("cipher.c2s", ciphers)
+            }
+            if (compress) {
+                s.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
+                s.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
+                s.setConfig("compression_level", "6")
+            }
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
             s.setServerAliveCountMax(4)
             s.connect(25000)
             session = s
         } catch (e: Throwable) {
             try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
+            // السيرفر قفل بعد الـ Payload: نرفق اللي رد بيه عشان نعرف السبب (صفحة ويب؟ رسالة حظر؟)
+            if ((e.message ?: "").contains("closed by foreign host", true) && (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())) {
+                throw java.io.IOException("connection is closed by foreign host | HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }}")
+            }
             throw e
         }
 
@@ -117,6 +134,7 @@ class SshEngine(
     @Volatile private var lastFail = ""
     @Volatile private var selfTest = ""
     @Volatile private var payloadReply = ""
+    @Volatile private var payloadPeek = ""
     private val pending = AtomicInteger(0)
     @Volatile private var openMsTotal = 0L
     @Volatile private var openCount = 0
@@ -134,6 +152,7 @@ class SshEngine(
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
+            (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
 
     // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
@@ -235,7 +254,7 @@ class SshEngine(
         }
 
         // لو الرد بيبدأ بـ HTTP/ (200 أو 101) نستهلك الهيدر، ولو بيبدأ بـ SSH- نرجّعه للـ SSH
-        val pin = PushbackInputStream(ins0, 16)
+        val pin = PushbackInputStream(ins0, 1024)
         sock.soTimeout = 8000
         try {
             var rounds = 0
@@ -246,18 +265,35 @@ class SshEngine(
                 if (n > 0) pin.unread(head, 0, n)
                 if (n < 5 || String(head, Charsets.ISO_8859_1) != "HTTP/") {
                     if (rounds == 0) payloadReply = "بدون رد HTTP (الرد بدأ بـ ${String(head, 0, n, Charsets.ISO_8859_1).take(5)})"
+                    if (n >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) != "SSH-") capturePeek(sock, pin)
                     break
                 }
                 val line = readHeaders(pin)
                 payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
                 rounds++
-                sock.soTimeout = 3000
+                sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
             }
         } catch (_: java.net.SocketTimeoutException) {
             // مفيش رد إضافي: نكمل على SSH
         }
         sock.soTimeout = 0
         return pin
+    }
+
+    // بيلتقط أول 300 بايت من الرد (لو مش SSH) عشان نعرضها لو السيرفر قفل الاتصال
+    private fun capturePeek(sock: Socket, pin: PushbackInputStream) {
+        try {
+            sock.soTimeout = 600
+            val buf = ByteArray(300); var total = 0
+            try {
+                while (total < buf.size) { val r = pin.read(buf, total, buf.size - total); if (r <= 0) break; total += r }
+            } catch (_: java.net.SocketTimeoutException) {}
+            if (total > 0) {
+                pin.unread(buf, 0, total)
+                payloadPeek = String(buf, 0, total, Charsets.ISO_8859_1)
+                    .replace(Regex("[^\\x20-\\x7E\\r\\n]"), ".").replace("\r\n", " / ").replace("\n", " / ").trim().take(200)
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun readHeaders(i: InputStream): String {
@@ -316,6 +352,7 @@ class SshEngine(
 
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(host); ch.setPort(port)
+            ch.setLocalPacketSize(32768); ch.setLocalWindowSizeMax(2 * 1024 * 1024); ch.setLocalWindowSize(2 * 1024 * 1024)
             val rin = ch.inputStream; val rout = ch.outputStream
             val t0 = System.currentTimeMillis()
             pending.incrementAndGet()

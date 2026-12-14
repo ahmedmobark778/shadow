@@ -40,6 +40,8 @@ class ShadowVpnService : VpnService() {
         @Volatile var diag: String = ""
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
         @Volatile var autoReconnect = true
+        // ضغط البيانات داخل نفق SSH (بيسرّع التصفح)
+        @Volatile var compress = true
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -49,6 +51,7 @@ class ShadowVpnService : VpnService() {
     @Volatile private var fatalMsg: String? = null     // خطأ مفيش فايدة من إعادة المحاولة بعده (باسورد غلط...)
     @Volatile private var lastAttempt = ""
     @Volatile private var forceReconnect = false
+    @Volatile private var fastOk = true     // بعد أول فشل بنرجع للشفرات الافتراضية
     private var netCb: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,6 +82,8 @@ class ShadowVpnService : VpnService() {
     // رسالة خطأ مفهومة بدل نص الاستثناء الخام
     private fun friendly(e: Throwable): String {
         val m = e.message ?: ""
+        // رسايلنا إحنا (IllegalStateException) بتتعرض زي ما هي من غير اسم الكلاس
+        if (e is IllegalStateException && m.isNotBlank()) return m
         return when {
             (e is UnsatisfiedLinkError || e is NoClassDefFoundError || e is ExceptionInInitializerError) ->
                 "مكتبة النفق (hev) مش متوافقة مع التطبيق.\n[${e.javaClass.simpleName}] $m" +
@@ -90,7 +95,8 @@ class ShadowVpnService : VpnService() {
             m.contains("Auth fail", true) || m.contains("Auth cancel", true) -> "اسم المستخدم أو الباسورد غلط (فشل مصادقة SSH)."
             m.contains("Algorithm negotiation", true) -> "السيرفر بيستخدم خوارزميات تشفير مش مدعومة."
             m.contains("closed by foreign host", true) ->
-                "السيرفر قفل الاتصال أثناء التفاوض. الـ Payload أو الـ SNI مش مقبول، أو الحساب منتهي/محظور مؤقتاً (جرّب بعد شوية)."
+                "السيرفر قفل الاتصال أثناء التفاوض. الـ Payload أو الـ SNI مش مقبول، أو الحساب منتهي/محظور مؤقتاً (جرّب بعد شوية)." +
+                    (if (m.contains(" | ")) "\nتفاصيل: " + m.substringAfter(" | ") else "")
             m.contains("Connection reset", true) || m.contains("EOF", true) || m.contains("eof") ->
                 "السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول عند الشبكة."
             e is javax.net.ssl.SSLException -> "فشل TLS (الـ SNI أو البورت مش مناسب): $m"
@@ -105,6 +111,7 @@ class ShadowVpnService : VpnService() {
         try {
             val isSsh = link.startsWith("ssh://")
             sshLink = link
+            fastOk = true
             if (isSsh) {
                 var ok = false
                 if (!hasUnderlyingNetwork()) {
@@ -177,8 +184,9 @@ class ShadowVpnService : VpnService() {
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
     private fun trySsh(link: String): Boolean {
         fatalMsg = null
-        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) })
+        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk)
         try { eng.start() } catch (e: Throwable) {
+            fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""
             lastAttempt = friendly(e)
@@ -188,6 +196,7 @@ class ShadowVpnService : VpnService() {
         ssh = eng
         stage = "فحص النفق..."
         if (eng.selfTestBlocking()) return true
+        fastOk = false
         lastAttempt = "السيرفر اتصل بس مش بيمرّر الترافيك (${eng.selfTestText})"
         try { eng.stop() } catch (_: Throwable) {}
         ssh = null
