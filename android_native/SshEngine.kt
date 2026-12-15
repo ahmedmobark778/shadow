@@ -352,7 +352,6 @@ class SshEngine(
 
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(host); ch.setPort(port)
-            ch.setLocalPacketSize(32768); ch.setLocalWindowSizeMax(2 * 1024 * 1024)
             val rin = ch.inputStream; val rout = ch.outputStream
             val t0 = System.currentTimeMillis()
             pending.incrementAndGet()
