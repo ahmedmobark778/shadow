@@ -111,7 +111,7 @@ jobs:
           chmod +x setup_android.sh
           built=0
           : > /tmp/py_summary.md
-          for PYV in 17.0.0 16.1.0 16.0.0 17.0.0@8.7.3 16.1.0@8.7.3 16.0.0@8.7.3 none; do
+          for PYV in 18.0.0 17.0.0 16.1.0 16.0.0 17.0.0@8.7.3 16.1.0@8.7.3 16.0.0@8.7.3 none; do
             echo "::group::Build attempt: embedded Python = $PYV"
             rm -rf app/android
             LOG="/tmp/attempt_${PYV//[@.]/_}.log"
@@ -129,8 +129,9 @@ jobs:
             tail -n 60 "$LOG"; echo "::endgroup::"
             {
               echo "#### ❌ Chaquopy $PYV فشل"
+              echo "AGP/Gradle: $(grep -ho 'com.android.application[^a]*version "[0-9.]*"' app/android/settings.gradle* 2>/dev/null | head -1) | $(grep -o 'gradle-[0-9.]*-' app/android/gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1)"
               echo '```'
-              grep -m1 -A8 "What went wrong" "$LOG" || grep -m6 -iE "error|exception|patch_python|FAILURE" "$LOG" || tail -n 8 "$LOG"
+              ( grep -m1 -A12 "What went wrong" "$LOG" || grep -m10 -iE "e: |error:|patch_python|FAILURE|Exception" "$LOG" || tail -n 12 "$LOG" ) | cut -c1-220 | head -n 14
               echo '```'
             } >> /tmp/py_summary.md
           done
@@ -155,8 +156,9 @@ jobs:
         run: |
           cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
           gh release delete latest --cleanup-tag --yes || true
+          { echo "Build ${{ github.run_number }} - commit ${{ github.sha }}"; echo; cat /tmp/py_summary.md 2>/dev/null; } > /tmp/notes.md
           gh release create latest shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
-            --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
+            --notes-file /tmp/notes.md --target "${{ github.sha }}"
       # نسخة احتياطية كـ artifact (لو الحصة فاضية). لو فشلت ما توقفش البناء، ومدة الحفظ يوم واحد عشان ما تملاش الحصة.
       - uses: actions/upload-artifact@v4
         continue-on-error: true
