@@ -49,7 +49,70 @@ class SshEngine(
     private var server: ServerSocket? = null
     @Volatile private var running = false
 
+    // تقرير الإصلاح التلقائي (بيتعرض للمستخدم): إيه اللي فشل وإيه اللي اتغيّر عشان يشتغل
+    @Volatile var fixNotes: String = ""
+    @Volatile private var lastHttp = 0
+
+    private fun rep(cur: String, ch: Map<String, String>, note: String): Pair<String, String> {
+        val u = Uri.parse(cur)
+        val b = u.buildUpon().clearQuery()
+        for (n in u.queryParameterNames) if (n !in ch) b.appendQueryParameter(n, u.getQueryParameter(n) ?: "")
+        for ((k, v) in ch) b.appendQueryParameter(k, v)
+        return Pair(b.build().toString(), note)
+    }
+
+    // بيقرر إصلاح تلقائي مناسب للخطأ (أو null لو مفيش). كل إصلاح بيتجرّب مرة واحدة بس.
+    private fun nextFix(cur: String, e: Throwable): Pair<String, String>? {
+        val u = Uri.parse(cur)
+        val mode = u.getQueryParameter("mode") ?: "ssl"
+        val payload = u.getQueryParameter("payload") ?: ""
+        val sni = u.getQueryParameter("sni") ?: ""
+        val host = u.host ?: return null
+        val port = if (u.port > 0) u.port else 22
+        val m = e.message ?: ""
+        if (m.contains("Auth", true) || e is IllegalArgumentException) return null   // يوزر/باسورد غلط: مفيش إصلاح تلقائي
+        val isTls = generateSequence(e) { it.cause }.any { it is javax.net.ssl.SSLException }
+        val closed = m.contains("closed by foreign host", true) || m.contains("reset", true) || m.contains("EOF", true) || m.contains("timed out", true)
+        val tlsPorts = setOf(443, 8443, 2053, 2083, 2087, 2096)
+        val plainPorts = setOf(80, 8080, 8880, 2052, 2082, 2086, 2095)
+        if (lastHttp == 400 && !payload.contains("websocket", true) && !payload.contains("[ws]"))
+            return rep(cur, mapOf("payload" to "[ws]"), "السيرفر رد 400 على الـ Payload (شكله مش مقبول): غيّرته تلقائياً لطلب WebSocket.")
+        if ((mode == "ssl" || mode == "ssl_payload") && isTls && port in plainPorts)
+            return rep(cur, mapOf("mode" to (if (payload.isNotBlank()) "payload" else "direct")), "البورت $port بورت عادي (مش TLS) والمصافحة فشلت: شغّلت الاتصال من غير TLS.")
+        if (isTls && sni.isNotBlank() && sni != host)
+            return rep(cur, mapOf("sni" to host), "مصافحة TLS فشلت بالـ SNI «$sni»: جرّبت SNI = عنوان السيرفر.")
+        if (mode == "payload" && port in tlsPorts && closed)
+            return rep(cur, mapOf("mode" to "ssl_payload"), "البورت $port بورت TLS والـ Payload اتبعت من غير تشفير: فعّلت TLS تلقائياً.")
+        return null
+    }
+
     fun start() {
+        var cur = link
+        val seen = mutableSetOf(cur)
+        val notes = ArrayList<String>()
+        fixNotes = ""
+        var last: Throwable? = null
+        for (i in 0..3) {
+            try {
+                startWith(cur)
+                if (notes.isNotEmpty()) fixNotes = notes.joinToString("\n") { "• $it" }
+                return
+            } catch (e: Throwable) {
+                last = e
+                val nx = nextFix(cur, e) ?: break
+                if (!seen.add(nx.first)) break
+                cur = nx.first
+                notes.add(nx.second)
+                onStage("تصليح تلقائي: ${nx.second}")
+            }
+        }
+        if (notes.isNotEmpty()) fixNotes = notes.joinToString("\n") { "• $it" }
+        throw last!!
+    }
+
+    private fun startWith(link: String) {
+        lastHttp = 0
+        payloadReply = ""; payloadPeek = ""
         val u = Uri.parse(link)
         val host = u.host ?: throw IllegalArgumentException("عنوان السيرفر ناقص")
         val port = if (u.port > 0) u.port else 22
@@ -83,7 +146,7 @@ class SshEngine(
             // 3) payload
             var ins: InputStream = sock.getInputStream()
             val outs: OutputStream = sock.getOutputStream()
-            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, sni) }
+            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port) }
 
             // 4) SSH فوق السوكيت الجاهز
             onStage("مصادقة SSH ...")
@@ -141,7 +204,6 @@ class SshEngine(
     @Volatile private var selfTest = ""
     @Volatile private var payloadReply = ""
     @Volatile private var payloadPeek = ""
-    @Volatile private var payloadSent = ""
     @Volatile private var dnsOk = 0
     @Volatile private var dnsFail = 0
     @Volatile private var dnsHit = 0
@@ -167,7 +229,6 @@ class SshEngine(
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
-            (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
@@ -246,23 +307,17 @@ class SshEngine(
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, trustAll, SecureRandom())
         val s = ctx.socketFactory.createSocket(raw, sni, port, true) as SSLSocket
-        // SNIHostName بيرفض عناوين الـ IP ويرمي IllegalArgumentException، فبنستخدمه مع الأسماء بس
-        if (Build.VERSION.SDK_INT >= 24 && !isIpLiteral(sni)) {
-            try {
-                val p = s.sslParameters
-                p.serverNames = listOf(SNIHostName(sni))
-                s.sslParameters = p
-            } catch (_: Throwable) {}
+        if (Build.VERSION.SDK_INT >= 24) {
+            val p = s.sslParameters
+            p.serverNames = listOf(SNIHostName(sni))
+            s.sslParameters = p
         }
         s.startHandshake()
         return s
     }
 
-    private fun isIpLiteral(h: String): Boolean =
-        Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(h) || h.contains(':')
-
     // ---------- Payload ----------
-    private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int, sni: String): InputStream {
+    private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int): InputStream {
         // [ws] = طلب WebSocket Upgrade جاهز (زي NPV / HTTP Custom): بيشتغل مع Cloudflare و CDN اللي بترفض CONNECT
         val wsKey = android.util.Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP)
         val p = payload
@@ -270,13 +325,9 @@ class SshEngine(
             .replace("[crlf]", "\r\n").replace("[cr]", "\r").replace("[lf]", "\n")
             .replace("[host_port]", "$host:$port").replace("[netData]", "$host:$port").replace("[ssh]", "$host:$port")
             .replace("[host]", host).replace("[port]", port.toString())
-            // [sni] = الدومين اللي بنعمل عليه TLS. لما السيرفر ورا CDN (Cloudflare) الهيدر Host
-            // لازم يكون نفس الدومين ده، وإلا الـ CDN بيرد 400.
-            .replace("[sni]", sni)
             .replace("[protocol]", "HTTP/1.1").replace("[method]", "CONNECT").replace("[ua]", "Mozilla/5.0")
             // [split] = نبعت اللي قبله ونستنى نص ثانية، [delay_split] = ثانية ونص، [instant_split] = من غير انتظار (زي HTTP Custom / NetMod)
             .replace("[instant_split]", "\u0001I").replace("[delay_split]", "\u0001D").replace("[split]", "\u0001S")
-        payloadSent = p.substringBefore("\r\n").take(200)
         val parts = Regex("\u0001([ISD])").split(p)
         val marks = Regex("\u0001([ISD])").findAll(p).map { it.groupValues[1] }.toList()
         for ((idx, part) in parts.withIndex()) {
@@ -303,7 +354,7 @@ class SshEngine(
                 payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
                 // رد HTTP فيه خطأ (400/403/407/5xx): نوقف برسالة واضحة بدل ما نكمل SSH ونطلع بخطأ "closed by foreign host" غامض
                 val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                if (code >= 300) throw IllegalStateException(httpFailMsg(code, line))
+                if (code >= 300) { lastHttp = code; throw IllegalStateException(httpFailMsg(code, line)) }
                 rounds++
                 sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
             }
@@ -315,9 +366,7 @@ class SshEngine(
     }
 
     private fun httpFailMsg(code: Int, line: String): String = "رد السيرفر على الـ Payload: $line\n" + when (code) {
-        400 -> "السيرفر أو الـ CDN رفض شكل الطلب (400 Bad Request).\n" +
-            "لو الدومين على Cloudflare: خلي الـ Payload = [ws]، والوضع SSL+Payload، والـ Host جوه الطلب = نفس دومين الـ SNI (اكتب [sni] مكان الدومين لو العنوان IP).\n" +
-            "ولو الـ Payload فيه [method] يبقى بيتبعت CONNECT — وده بيشتغل بس مع بروكسي HTTP عادي، ومش مع Cloudflare."
+        400 -> "الطلب مرفوض لأن شكله غلط (400 Bad Request) — غالباً بروكسي/Cloudflare ومش بيقبل CONNECT. استخدم WebSocket: اكتب الـ Payload [ws] أو GET / HTTP/1.1[crlf]Host: دومينك[crlf]Upgrade: websocket[crlf][crlf] وخلي الـ Host والـ SNI هما نفس دومين السيرفر."
         403 -> "الوصول ممنوع (403): الـ Host/SNI مش مسموح أو الـ IP محظور."
         407 -> "البروكسي طالب مصادقة (407)."
         404 -> "المسار مش موجود (404): غيّر مسار الـ GET في الـ Payload."
@@ -455,7 +504,6 @@ class SshEngine(
                     val len = ((lb[0].toInt() and 0xff) shl 8) or (lb[1].toInt() and 0xff)
                     val ip = parseDnsA(readN(rin, len))
                     if (ip != null) {
-                        if (dnsCache.size > 500) dnsCache.clear()   // الكاش كان بيكبر بلا سقف
                         dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
                         dnsOk++
                         return ip
@@ -477,24 +525,17 @@ class SshEngine(
             c.tcpNoDelay = true
             val ci = c.getInputStream(); val co = c.getOutputStream()
             if (ci.read() != 5) { c.close(); return }
-            // ci.read() بيرجّع -1 لو التطبيق قفل السوكيت، و ByteArray(-1) كان بيرمي استثناء
-            val nMethods = ci.read()
-            if (nMethods <= 0) { c.close(); return }
-            readN(ci, nMethods)
+            readN(ci, ci.read())
             co.write(byteArrayOf(5, 0)); co.flush()
             val hdr = readN(ci, 4)
             val cmd = hdr[1].toInt()
             val atyp = hdr[3].toInt()
             val host = when (atyp) {
                 1 -> InetAddress.getByAddress(readN(ci, 4)).hostAddress
-                3 -> {
-                    val len = ci.read()
-                    if (len <= 0) { reply(co, 1); c.close(); return }
-                    String(readN(ci, len), Charsets.ISO_8859_1)
-                }
+                3 -> String(readN(ci, ci.read()), Charsets.ISO_8859_1)
                 4 -> InetAddress.getByAddress(readN(ci, 16)).hostAddress
                 else -> { reply(co, 8); c.close(); return }
-            }
+            } ?: run { reply(co, 1); c.close(); return }
             val pb = readN(ci, 2)
             val port = ((pb[0].toInt() and 0xff) shl 8) or (pb[1].toInt() and 0xff)
             if (cmd != 1) { reply(co, 7); c.close(); return } // UDP غير مدعوم عبر SSH

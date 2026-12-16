@@ -5,7 +5,7 @@ for (const f of [_p.join(__dirname, '..', '.env'), _p.join(__dirname, '..', '..'
 }
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
-const { startBot, botUsername } = require('./bot');
+const { startBot } = require('./bot');
 const { PORT = 3000, ADMIN_TELEGRAM_IDS = '' } = process.env;
 // سر التوقيع: لو مش مضبوط أو ضعيف (dev / change_me) نولّد واحد عشوائي قوي ونحفظه، بدل ما أي حد يقدر يزوّر توكن أدمن
 const JWT_SECRET = (() => {
@@ -31,43 +31,24 @@ if (!UURL && fs.existsSync(FILE)) {
 
 // تخزين دائم مجاني على Upstash Redis (لو متوفر)، وإلا ملف data.json
 const redis = cmd => fetch(UURL, { method: 'POST', headers: { Authorization: 'Bearer ' + UTOK, 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) }).then(r => r.json());
-// مفيش كتابة قبل ما نقرا البيانات: لو السيرفر بدأ بذاكرة فاضية كان بيمسح كل حاجة على Upstash
-let dbLoaded = false;
-const flush = () => {
-  if (!dbLoaded) return console.log('[save] مفيش بيانات محمّلة، مش هكتب فوق اللي على السيرفر');
-  return UURL
-    ? redis(['SET', 'shadow_db', JSON.stringify(db)]).catch(e => console.log('[save] خطأ:', e.message))
-    : fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
-};
+const flush = () => UURL
+  ? redis(['SET', 'shadow_db', JSON.stringify(db)]).catch(e => console.log('[save] خطأ:', e.message))
+  : fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
 let saveTimer = null;
 const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 800); };
 async function loadRemote() {
-  if (!UURL) { dbLoaded = true; return console.log('[db] ملف محلي data.json'); }
-  let lastErr;
-  for (let i = 0; i < 3; i++) {
-    try {
-      const r = await redis(['GET', 'shadow_db']);
-      if (r.result) db = { ...db, ...JSON.parse(r.result) };
-      dbLoaded = true;
-      console.log('[db] Upstash Redis ✔ (مستخدمين: ' + db.users.length + ')');
-      return;
-    } catch (e) {
-      lastErr = e;
-      console.log('[db] محاولة ' + (i + 1) + '/3 فشلت:', e.message);
-      await new Promise(x => setTimeout(x, 1500 * (i + 1)));
-    }
-  }
-  throw new Error(lastErr ? lastErr.message : 'unknown');
+  if (!UURL) return console.log('[db] ملف محلي data.json');
+  const r = await redis(['GET', 'shadow_db']);
+  if (r.result) db = { ...db, ...JSON.parse(r.result) };
+  console.log('[db] Upstash Redis ✔ (مستخدمين: ' + db.users.length + ')');
 }
 process.on('SIGTERM', () => { clearTimeout(saveTimer); Promise.resolve(flush()).finally(() => process.exit(0)); });
 const uid = () => crypto.randomUUID();
 const pending = {};
-// تنظيف أكواد الدخول المنتهية أول بأول، مش بس لما حد يبدأ تسجيل دخول جديد
-setInterval(() => { const n = Date.now(); for (const k of Object.keys(pending)) if (!pending[k] || !pending[k].exp || pending[k].exp < n) delete pending[k]; }, 60e3).unref();
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
-const BACKEND_VERSION = '2026-12-16.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
+const BACKEND_VERSION = '2026-12-15.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
 const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 // رؤوس أمان + تحديد معدل الطلبات (حماية من التخمين والإغراق)
 app.use((req, res, next) => {
@@ -77,17 +58,8 @@ app.use((req, res, next) => {
   next();
 });
 const _hits = new Map();
-// X-Forwarded-For بيبعته العميل نفسه، فأي حد كان بيغيّره ويعدّي الـ rate limit.
-// بنستخدمه بس لو إحنا ورا بروكسي بنثق فيه (TRUST_PROXY=1 على Spaceify/Nginx/Cloudflare).
-const clientIp = req => {
-  if (process.env.TRUST_PROXY === '1') {
-    const xf = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    if (xf) return xf;
-  }
-  return req.socket.remoteAddress || req.ip || 'unknown';
-};
 const limiter = (max, windowMs) => (req, res, next) => {
-  const k = req.path + '|' + clientIp(req), n = Date.now(), e = _hits.get(k);
+  const k = req.path + '|' + (req.headers['x-forwarded-for'] || req.ip), n = Date.now(), e = _hits.get(k);
   if (!e || n > e.t) { _hits.set(k, { t: n + windowMs, c: 1 }); return next(); }
   if (++e.c > max) return res.status(429).json({ error: 'too_many_requests' });
   next();
@@ -96,7 +68,7 @@ setInterval(() => { const n = Date.now(); for (const [k, v] of _hits) if (n > v.
 app.use('/api/auth', limiter(20, 60e3));
 app.use('/api', limiter(600, 60e3));
 app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
-app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'scriptRun', 'apk', 'appVersion'] }));
+app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'apk', 'appVersion'] }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
 // الرابط اللي تبعته لأي حد:  <عنوان السيرفر>/get
 // الـ APK بيتقدّم من public/shadow-tunnel.apk (ارفعه من لوحة الاستضافة)، أو يتسحب تلقائياً من GitHub Releases
@@ -193,13 +165,11 @@ const sign = u => jwt.sign({ id: u.id, tg: u.telegramId, n: u.name }, JWT_SECRET
 
 // ---------- Auth ----------
 app.post('/api/auth/start', (req, res) => {
-  // لو اسم البوت لسه مش معروف اللينك بيطلع https://t.me/?start=... ومش بيفتح حاجة، فبنقولها صريحة
-  const botName = botUsername();
-  if (!botName) return res.status(503).json({ error: 'bot_not_ready' });
   const code = crypto.randomBytes(8).toString('hex');
+  for (const k of Object.keys(pending)) if (pending[k].exp < Date.now()) delete pending[k];
   pending[code] = { exp: Date.now() + 10 * 60e3, verified: false };
   save();
-  res.json({ code, botLink: `https://t.me/${botName}?start=${code}` });
+  res.json({ code, botLink: `https://t.me/${process.env.TELEGRAM_BOT_USERNAME}?start=${code}` });
 });
 app.get('/api/auth/status/:code', (req, res) => {
   const p = pending[req.params.code];
@@ -271,221 +241,6 @@ app.get('/api/chat', auth, (req, res) => res.json(db.messages.slice(-100)));
 app.get('/api/notices', auth, (req, res) => res.json((db.notices || []).slice(-50).reverse()));
 // ملفات بايثون (للمستخدمين والأدمن) — كان ناقص وده سبب رسالة "الميزة مش موجودة على السيرفر"
 app.get('/api/scripts', auth, (req, res) => res.json((db.scripts || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0))));
-
-// ---------- تشغيل سكريبت بايثون على السيرفر ----------
-// بديل لبايثون المدمج في التطبيق (Chaquopy) لما البناء يطلع من غيره.
-// اللي بيتنفّذ هو كود السكريبت المحفوظ عند الأدمن بس — مفيش كود جاي من العميل.
-// التشغيل في عملية منفصلة بمهلة، وباينف نضيفة (من غير توكنات السيرفر).
-// PY_EXEC=0 بيقفل الميزة، و PYTHON_BIN و PY_TIMEOUT_MS و PY_PIP_TIMEOUT_MS و PY_VENV بيتحكموا في المفسّر والمهل.
-const { spawn } = require('child_process');
-const os = require('os');
-const PY_BIN = process.env.PYTHON_BIN || 'python3';
-const PY_EXEC = process.env.PY_EXEC !== '0';
-const PY_TIMEOUT = Math.max(1000, Number(process.env.PY_TIMEOUT_MS || 30000));
-const PY_PIP_TIMEOUT = Math.max(10000, Number(process.env.PY_PIP_TIMEOUT_MS || 180000));
-const PY_MAX_OUT = 200000;
-const PY_VENV = process.env.PY_VENV || path.join(__dirname, '..', '.pyenv');
-const VENV_PY = path.join(PY_VENV, 'bin', 'python3');
-// اسم الموديول -> اسم الحزمة على PyPI (لما يختلفوا)
-const PIP_ALIAS = {
-  PIL: 'pillow', cv2: 'opencv-python', yaml: 'pyyaml', bs4: 'beautifulsoup4', Crypto: 'pycryptodome',
-  sklearn: 'scikit-learn', dotenv: 'python-dotenv', telegram: 'python-telegram-bot', jwt: 'pyjwt',
-  dateutil: 'python-dateutil', OpenSSL: 'pyopenssl', serial: 'pyserial', socks: 'pysocks',
-  attr: 'attrs', websocket: 'websocket-client', skimage: 'scikit-image', telebot: 'pyTelegramBotAPI',
-};
-const runs = new Map();          // runId -> { text, done, exit, report, at, proc, userId }
-const busyUser = new Set();      // تشغيل واحد لكل مستخدم في نفس الوقت
-
-// Ubuntu/Debian بيعتبر بايثون النظام "externally managed" (PEP 668) وبيرفض pip install،
-// وده اللي كان بيوقّع أي سكريبت محتاج مكتبة برسالة traceback من غير حل.
-// بنعمل بيئة افتراضية خاصة بالسيرفر مرة واحدة، والسكريبتات بتشتغل جواها.
-let venvInfo = { py: PY_BIN, degraded: false, err: '' };
-let venvP = null;
-const runCmd = (bin, args, timeout) => new Promise(resolve => {
-  let out = '', ch;
-  try { ch = spawn(bin, args, { env: { ...process.env, PIP_ROOT_USER_ACTION: 'ignore' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
-  catch (e) { return resolve({ code: -1, out: e.message }); }
-  const t = setTimeout(() => { try { ch.kill('SIGKILL'); } catch (_) {} }, timeout);
-  const add = b => { if (out.length < 4000) out += b.toString('utf8'); };
-  ch.stdout.on('data', add); ch.stderr.on('data', add);
-  ch.on('error', e => { clearTimeout(t); resolve({ code: -1, out: e.message }); });
-  ch.on('close', code => { clearTimeout(t); resolve({ code: code === null ? -1 : code, out: out.trim() }); });
-});
-
-function ensureVenv() { if (!venvP) venvP = buildVenv(); return venvP; }
-async function buildVenv() {
-  try {
-    if (fs.existsSync(VENV_PY)) { venvInfo = { py: VENV_PY, degraded: false, err: '' }; return venvInfo; }
-    const r = await runCmd(PY_BIN, ['-m', 'venv', PY_VENV], 180000);
-    if (r.code === 0 && fs.existsSync(VENV_PY)) {
-      const p = await runCmd(VENV_PY, ['-m', 'pip', '--version'], 60000);
-      if (p.code !== 0) await runCmd(VENV_PY, ['-m', 'ensurepip', '--upgrade'], 180000);
-      // الـ pip اللي بيجي مع ensurepip قديم (22) ومش بيعرف --break-system-packages،
-      // وسكريبتات كتير بتستدعيه بالخيار ده فبتموت. بنحدّثه جوه البيئة.
-      const up = await runCmd(VENV_PY, ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--upgrade', 'pip'], 180000);
-      if (up.code !== 0) console.log('[py] مش قادر أحدّث pip جوه البيئة:', String(up.out || '').split('\n').slice(-2).join(' | '));
-      venvInfo = { py: VENV_PY, degraded: false, err: '' };
-      console.log('[py] بيئة بايثون افتراضية جاهزة: ' + VENV_PY);
-    } else {
-      venvInfo = { py: PY_BIN, degraded: true, err: String(r.out || '').split('\n').slice(-2).join(' | ') };
-      console.log('[py] مفيش venv (غالباً python3-venv مش متسطّب): ' + venvInfo.err);
-    }
-  } catch (e) {
-    venvInfo = { py: PY_BIN, degraded: true, err: e.message };
-    console.log('[py] خطأ في تجهيز البيئة:', e.message);
-  }
-  return venvInfo;
-}
-
-// بيinstall جوه الـ venv، ولو الـ venv مش متاح بيحاول في مساحة المستخدم مع --break-system-packages
-async function pipInstall(pkgs) {
-  const v = await ensureVenv();
-  const base = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-input'];
-  const args = v.degraded ? [...base, '--user', '--break-system-packages', ...pkgs] : [...base, ...pkgs];
-  const r = await runCmd(v.py, args, PY_PIP_TIMEOUT);
-  return { ok: r.code === 0, out: String(r.out || '').split('\n').slice(-3).join(' | '), py: v.py };
-}
-
-function pipHint(pkgs) {
-  if (venvInfo.degraded) {
-    return 'السيرفر مش قادر يعمل بيئة بايثون افتراضية. شغّل عليه:\n' +
-      '  apt install -y python3-venv python3-pip\nوبعدها اعمل Restart، أو ثبّت المكتبة يدوي:\n' +
-      '  python3 -m pip install --user --break-system-packages ' + pkgs.join(' ');
-  }
-  return 'ثبّتها على السيرفر بالأمر ده وبعدها جرّب تاني:\n  ' + VENV_PY + ' -m pip install ' + pkgs.join(' ');
-}
-
-function gcRuns() {
-  const now = Date.now();
-  for (const [id, r] of runs) if (r.done && now - r.at > 5 * 60e3) runs.delete(id);
-}
-
-app.post('/api/scripts/:id/run', auth, (req, res) => {
-  if (!PY_EXEC) return res.status(503).json({ error: 'script_run_disabled' });
-  const sc = (db.scripts || []).find(s => s.id === req.params.id);
-  if (!sc) return res.status(404).json({ error: 'not_found' });
-  if (busyUser.has(req.user.id)) return res.status(429).json({ error: 'busy' });
-  gcRuns();
-  let dir;
-  try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shadow-')); }
-  catch (e) { return res.status(500).json({ error: 'tmp: ' + e.message }); }
-  const file = path.join(dir, 'script.py');
-  const r = { text: '', done: false, exit: null, report: [], at: Date.now(), proc: null, userId: req.user.id };
-  const id = uid();
-  try { fs.writeFileSync(file, String(sc.code || '')); }
-  catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} return res.status(500).json({ error: 'write: ' + e.message }); }
-  // باينف نضيف: من غير JWT_SECRET ولا توكن البوت ولا أي سر تاني
-  const env = {
-    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: dir, TMPDIR: dir,
-    LANG: 'C.UTF-8', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1',
-    // لو رجعنا لبايثون النظام، الخيار ده بيخلي pip يعدّي حاجز PEP 668
-    PIP_BREAK_SYSTEM_PACKAGES: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1',
-  };
-  runs.set(id, r);
-  busyUser.add(req.user.id);
-  const push = (b) => {
-    const s = b.toString('utf8');
-    if (r.text.length >= PY_MAX_OUT) return;
-    r.text += s.slice(0, PY_MAX_OUT - r.text.length);
-    if (r.text.length >= PY_MAX_OUT) r.text += '\n...[الخرج اتقص عند 200 كيلو]';
-  };
-  const finish = (code, signal) => {
-    if (r.done) return;
-    r.done = true; r.exit = (code === null || code === undefined) ? -1 : code;
-    const why = r.exit === 0 ? 'اتنفّذ على السيرفر بنجاح.'
-      : r.timedOut ? 'اتوقف بعد المهلة (' + Math.round(PY_TIMEOUT / 1000) + ' ثانية).'
-      : r.cancelled ? 'اتلغى من التطبيق.'
-      : 'السكريبت خرج بكود ' + r.exit + (signal ? ' (' + signal + ')' : '') + ' على السيرفر.';
-    r.report = [{ t: r.exit === 0 ? 'ok' : 'error', msg: why }, ...r.report];
-    busyUser.delete(r.userId);
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
-  };
-  const declared = String(sc.req || '').split(/[\s,]+/).map(x => x.trim()).filter(x => /^[A-Za-z0-9_.\-=<>!\[\]]+$/.test(x));
-  let attempt = 0;
-  const launch = (py) => {
-    attempt++;
-    const mark = r.text.length;   // عشان ندوّر على خطأ المكتبة في محاولة الحالية بس
-    let ch;
-    try { ch = spawn(py, ['-u', file], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] }); }
-    catch (e) { r.text += '\n[فشل تشغيل بايثون: ' + e.message + ']\n'; finish(-1); return; }
-    r.proc = ch;
-    ch.stdout.on('data', push);
-    ch.stderr.on('data', push);
-    ch.on('error', e => {
-      r.text += '\n[فشل تشغيل بايثون: ' + e.message + ']\n';
-      r.report.push({ t: 'error', msg: 'مفيش بايثون على السيرفر (' + py + ').' });
-      finish(-1);
-    });
-    const killer = setTimeout(() => {
-      r.timedOut = true;
-      r.text += '\n[اتوقف: عدّت المهلة (' + Math.round(PY_TIMEOUT / 1000) + ' ثانية)]\n';
-      try { ch.kill('SIGKILL'); } catch (_) {}
-    }, PY_TIMEOUT);
-    killer.unref && killer.unref();
-    ch.on('close', async (code, signal) => {
-      clearTimeout(killer);
-      if (r.done) return;
-      // مكتبة ناقصة؟ نثبّتها ونجرّب تاني بدل ما السكريبت يموت بـ traceback
-      const chunk = r.text.slice(mark);
-      // السكريبت بيحاول يثبّت بنفسه بـ --break-system-packages و pip قديم؟ نقول السبب والحل بالظبط
-      if (code !== 0 && !r.timedOut && !r.cancelled && /no such option: --break-system-packages/.test(chunk)) {
-        r.report.push({ t: 'error', msg: 'السكريبت بيثبّت مكتبات بنفسه بـ --break-system-packages، والـ pip جوه بيئة السيرفر قديم ومش بيعرف الخيار ده.\nشغّل على السيرفر: ' + VENV_PY + ' -m pip install -U pip' });
-      }
-      const miss = /ModuleNotFoundError: No module named '([^']+)'/.exec(chunk);
-      if (code !== 0 && !r.timedOut && !r.cancelled && miss && attempt <= 2) {
-        const mod = miss[1].split('.')[0];
-        const pkg = PIP_ALIAS[mod] || mod;
-        r.text += '\n[مكتبة ناقصة: ' + mod + ' — بحاول أثبّت ' + pkg + ' وأعيد التشغيل]\n';
-        let ins;
-        try { ins = await pipInstall([pkg]); } catch (e) { ins = { ok: false, out: e.message }; }
-        if (r.done) return;
-        if (ins.ok) {
-          r.report.push({ t: 'fix', msg: "المكتبة '" + mod + "' كانت ناقصة: ثبّتها وأعدت التشغيل." });
-          launch(venvInfo.py);
-          return;
-        }
-        r.report.push({ t: 'error', msg: "السكريبت محتاج مكتبة '" + mod + "' ومقدرتش أثبّتها: " + ins.out + '\n' + pipHint([pkg]) });
-      }
-      finish(code, signal);
-    });
-  };
-  res.json({ id });
-  (async () => {
-    await ensureVenv();
-    // المكتبات المعلنة في خانة req بتتثبّت قبل التشغيل، عشان السكريبت ما يحتاجش ينادي pip بنفسه
-    if (declared.length) {
-      const ins = await pipInstall(declared);
-      if (ins.ok) r.report.push({ t: 'fix', msg: 'اتثبتت المكتبات: ' + declared.join(', ') });
-      else r.report.push({ t: 'warn', msg: 'مقدرتش أثبّت (' + declared.join(', ') + '): ' + ins.out + '\n' + pipHint(declared) });
-    }
-    launch(venvInfo.py);
-  })().catch(e => {
-    r.text += '\n[خطأ داخلي في تجهيز بايثون: ' + e.message + ']\n';
-    r.report.push({ t: 'error', msg: 'خطأ داخلي في تجهيز بيئة بايثون: ' + e.message });
-    finish(-1);
-  });
-});
-
-// صاحب التشغيل بس (أو الأدمن) يشوف خرجه أو يوقفه — قبل كده أي مستخدم عنده الـ runId كان يقدر
-function ownRun(req, res) {
-  const r = runs.get(req.params.runId);
-  if (!r) { res.status(404).json({ error: 'no_run' }); return null; }
-  if (r.userId !== req.user.id && req.user.role !== 'admin') { res.status(403).json({ error: 'forbidden' }); return null; }
-  return r;
-}
-app.get('/api/scripts/run/:runId', auth, (req, res) => {
-  const r = ownRun(req, res);
-  if (!r) return;
-  const since = Math.max(0, Math.min(Number(req.query.since) || 0, r.text.length));
-  res.json({ seq: r.text.length, text: r.text.slice(since), done: r.done, exit: r.exit, report: r.done ? r.report : [] });
-});
-
-app.delete('/api/scripts/run/:runId', auth, (req, res) => {
-  const r = ownRun(req, res);
-  if (!r) return;
-  if (!r.done && r.proc) { r.cancelled = true; try { r.proc.kill('SIGKILL'); } catch (_) {} }
-  res.json({ ok: true });
-});
 // الدردشة مقفولة؟ الأدمن بس يقدر يكتب وقتها
 const chatBlocked = req => db.settings.chatOpen === false && req.user.role !== 'admin';
 app.post('/api/chat', auth, (req, res) => {
@@ -536,14 +291,14 @@ app.get('/api/files/:id', auth, async (req, res) => {
   res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(a.name)}`);
   try {
     if (a.store === 'tg') {
-      const gf = await fetch(`https://api.telegram.org/bot${BOT}/getFile?file_id=${encodeURIComponent(a.tgFileId || '')}`).then(x => x.json());
+      const gf = await fetch(`https://api.telegram.org/bot${BOT}/getFile?file_id=${a.tgFileId}`).then(x => x.json());
       if (!gf.ok) return res.status(502).end();
       const r = await fetch(`https://api.telegram.org/file/bot${BOT}/${gf.result.file_path}`);
       return res.send(Buffer.from(await r.arrayBuffer()));
     }
     const f = path.join(UP_DIR, a.id);
     if (!fs.existsSync(f)) return res.status(404).end();
-    fs.createReadStream(f).on('error', () => { try { res.destroy(); } catch (_) {} }).pipe(res);
+    fs.createReadStream(f).pipe(res);
   } catch { res.status(500).end(); }
 });
 app.delete('/api/chat/:id', auth, (req, res) => {
@@ -575,11 +330,7 @@ A.delete('/admins/:id', ownerOnly, (req, res) => {
 A.post('/users/:id/ban', (req, res) => {
   const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end();
   if (isOwnerId(u.telegramId) || (roleOf(u.telegramId) === 'admin' && !req.user.isOwner)) return res.status(403).json({ error: 'مينفعش تحظر أدمن' });
-  const hours = Number(req.body && req.body.hours);
-  // hours غلط كان بيعمل Date.now()+NaN = NaN، والحظر كان بيتجاهل من غير أي رسالة
-  if (req.body && req.body.hours !== undefined && req.body.hours !== null && req.body.hours !== '' && !(Number.isFinite(hours) && hours > 0))
-    return res.status(400).json({ error: 'hours لازم يكون رقم أكبر من صفر' });
-  u.banUntil = Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600e3 : 'perm'; save(); res.json(u); });
+  u.banUntil = req.body.hours ? Date.now() + Number(req.body.hours) * 3600e3 : 'perm'; save(); res.json(u); });
 A.post('/users/:id/unban', (req, res) => { const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end(); u.banUntil = null; save(); res.json(u); });
 for (const key of ['configs', 'servers', 'hosts']) {
   A.get('/' + key, (req, res) => res.json(db[key]));
@@ -622,15 +373,7 @@ A.put('/settings', (req, res) => {
   for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
   save(); res.json(db.settings); });
 
-(async () => {
-  try {
-    await loadRemote();
-  } catch (e) {
-    // الأهم: منقفش بذاكرة فاضية، لأن أول save() كان بيمسح بيانات المستخدمين والكونفجات من Upstash
-    console.log('[db] فشل التحميل:', e.message);
-    console.log('[db] مش هبدأ. اتأكد من UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN وبعدها اعمل Restart.');
-    process.exit(1);
-  }
+loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => {
   Object.assign(pending, db.pending || {}); db.pending = pending;
   // HTTPS اختياري: ضع مسار الشهادة والمفتاح في SSL_CERT و SSL_KEY (أو شغّل خلف Cloudflare/Nginx)
   let srv = app;
@@ -639,4 +382,4 @@ A.put('/settings', (req, res) => {
     catch (e) { console.log('[ssl] فشل تحميل الشهادة، هيشتغل HTTP:', e.message); srv = app; }
   }
   srv.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT + ' • backend ' + BACKEND_VERSION + ' (scripts, notices, chatLock, apk)'); startBot(pending, save); });
-})();
+});

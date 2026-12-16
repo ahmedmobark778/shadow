@@ -4,7 +4,7 @@
 ```bash
 cd backend && npm install && npm start     # Node 18+
 ```
-عدّل `.env` (انسخه من `.env.example`). ملف `.env` مش بيتضمن في الـ zip ولا في git — لازم تعمله بنفسك من `.env.example`.
+عدّل `.env` (انسخه من `.env.example`). للتجربة بدون بوت خلي `DEV_BYPASS=true`.
 للبوت: أنشئ بوت من @BotFather وحط التوكن واليوزر و`ADMIN_TELEGRAM_IDS` (ID حسابك).
 
 ## 2) التطبيق (Flutter)
@@ -18,7 +18,7 @@ flutter pub get && flutter run
   `<queries><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent></queries>`
 
 ## 3) نواة الاتصال (V2Ray/Xray): شغّل ./setup_android.sh بعد ما تحط الملفات في native/ (شوف native/README.md)
-التطبيق بينادي `MethodChannel('shadow/vpn')` بـ `connect{link, apps, dns, reconnect, compress, tdns}` و`disconnect`.
+التطبيق بينادي `MethodChannel('shadow/vpn')` بـ `connect{link,server}` و`disconnect`.
 لحد ما تربطها بيشتغل وضع محاكاة. للربط الحقيقي: Kotlin `VpnService` + مكتبة libv2ray/Xray-core (AAR) في `MainActivity`.
 
 ## ترتيب التجربة
@@ -69,7 +69,7 @@ flutter pub get && flutter run
 - مهلة الاتصال 70 ثانية (كانت 10 وده كان بيفشّل SSH قبل ما يخلص).
 - رسائل الخطأ بالعربي: DNS / مهلة / رفض / باسورد غلط / SNI أو Payload مرفوض.
 - مراقبة النفق: لو SSH وقع بيتقفل الاتصال وبتظهر رسالة بدل ما يفضل شكله متصل.
-- Payload بيدعم: `[crlf] [cr] [lf] [host] [port] [sni] [host_port] [netData] [ssh] [protocol] [method] [ua]` و`[ws]` (طلب WebSocket Upgrade جاهز مع Host و Key، مناسب لـ Cloudflare) و`[sni]` (دومين الـ TLS — استخدمه في هيدر Host لما السيرفر ورا Cloudflare/CDN) و`[split]` (نص ثانية) و`[delay_split]` (ثانية ونص) و`[instant_split]` (من غير انتظار).
+- Payload بيدعم: `[crlf] [cr] [lf] [host] [port] [host_port] [netData] [ssh] [protocol] [method] [ua]` و`[ws]` (طلب WebSocket Upgrade جاهز مع Host و Key، مناسب لـ Cloudflare) و`[split]` (نص ثانية) و`[delay_split]` (ثانية ونص) و`[instant_split]` (من غير انتظار).
 
 ## رفع الباك إند على Spaceify
 شوف `SPACEIFY.md`.

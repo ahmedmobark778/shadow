@@ -239,8 +239,7 @@ class Api {
     final r = await http
         .post(u, headers: {...authHeaders, 'Content-Type': 'application/octet-stream', 'x-mime': mime}, body: bytes)
         .timeout(const Duration(minutes: 3));
-    dynamic body;
-    try { body = r.body.isEmpty ? null : jsonDecode(r.body); } catch (_) { body = null; }
+    final body = r.body.isEmpty ? null : jsonDecode(r.body);
     if (r.statusCode >= 400) throw ApiException(r.statusCode, body is Map ? '${body['error'] ?? r.statusCode}' : '${r.statusCode}');
     return body;
   }

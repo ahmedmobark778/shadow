@@ -1,21 +1,13 @@
 // بوت تليجرام (long polling بدون مكتبات). Node 18+
 const T = process.env.TELEGRAM_BOT_TOKEN;
-// اسم البوت بيتعرف من getMe بعد الإقلاع. قبل كده لينك t.me بيفضل ناقص، فبنرجّعه فاضي والسيرفر يستنى.
-let USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').trim();
-const botUsername = () => USERNAME;
 const PUB = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
 const api = (m, b) => fetch(`https://api.telegram.org/bot${T}/${m}`, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b),
-  signal: AbortSignal.timeout(45000) })   // من غير مهلة الطلب ممكن يعلّق الـ loop للأبد
-  .then(r => r.json());
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
 
 function startBot(pending, persist = () => {}) {
-  if (!T || T.startsWith('put_') || T === 'change_me') return console.log('[bot] TELEGRAM_BOT_TOKEN مش متحط، البوت متوقف');
+  if (!T || T.startsWith('put_')) return console.log('[bot] TELEGRAM_BOT_TOKEN مش متحط، البوت متوقف');
   let offset = 0, lastErr = '';
-  api('getMe', {}).then(r => {
-    if (r.ok) { USERNAME = r.result.username; process.env.TELEGRAM_BOT_USERNAME = USERNAME; console.log('[bot] @' + USERNAME); }
-    else console.log('[bot] التوكن غلط:', r.description);
-  }).catch(e => console.log('[bot] مقدرتش أجيب بيانات البوت:', e.message));
+  api('getMe', {}).then(r => { if (r.ok) { process.env.TELEGRAM_BOT_USERNAME = r.result.username; console.log('[bot] @' + r.result.username); } else console.log('[bot] التوكن غلط:', r.description); });
   const loop = async () => {
     try {
       const r = await api('getUpdates', { offset, timeout: 30, allowed_updates: ['message', 'callback_query'] });
@@ -59,4 +51,4 @@ function startBot(pending, persist = () => {}) {
   };
   console.log('[bot] شغال'); loop();
 }
-module.exports = { startBot, botUsername };
+module.exports = { startBot };
