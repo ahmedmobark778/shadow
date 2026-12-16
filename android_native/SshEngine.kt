@@ -289,6 +289,23 @@ class SshEngine(
 
     // NetMod / HTTP Custom بيكتبوا البايلود بـ + بدل المسافة. لو شكله كده بنحوّل الـ + لمسافات،
     // و %2B بتفضل علامة + حقيقية. لو البايلود مكتوب بمسافات عادية بنسيبه زي ما هو.
+    // نافذة قناة SSH: 1MB نافذة + 32KB باكيت بيدّوا سرعة أعلى بكتير على نفس الخط.
+    // setLocalWindowSizeMax / setLocalWindowSize / setLocalPacketSize في JSch 0.2.18 package-private،
+    // فمينفعش نناديها مباشرة من Kotlin — بنناديها reflection ولو فشلت بنسيب الافتراضي (64KB) وبنكمل.
+    private fun tuneChannelWindow(ch: Any) {
+        try {
+            val cls = Class.forName("com.jcraft.jsch.Channel")
+            val pairs = listOf("setLocalWindowSizeMax" to 1024 * 1024, "setLocalWindowSize" to 1024 * 1024, "setLocalPacketSize" to 32 * 1024)
+            for ((name, value) in pairs) {
+                try {
+                    val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
+                    m.isAccessible = true
+                    m.invoke(ch, value)
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+    }
+
     private fun normalizePayload(src: String): String {
         var t = src
         if (t.contains('+')) {
@@ -648,8 +665,9 @@ class SshEngine(
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(target); ch.setPort(port)
             // نافذة قناة SSH الافتراضية 64KB، ودي بتسقّف السرعة على أي خط فيه latency (الموبايل).
-            // 1MB نافذة + 32KB باكيت بيدّوا سرعة أعلى بكتير على نفس الخط.
-            try { ch.setLocalWindowSizeMax(1024 * 1024); ch.setLocalWindowSize(1024 * 1024); ch.setLocalPacketSize(32 * 1024) } catch (_: Throwable) {}
+            // الدوال بتاعة النافذة package-private في JSch (مش public)، فبنناديها بالـ reflection،
+            // ولو فشلت بأي سبب بنكمل بالإعداد الافتراضي من غير ما نكسر الاتصال.
+            tuneChannelWindow(ch)
             val rin = ch.inputStream; val rout = ch.outputStream
             val t0 = System.currentTimeMillis()
             pending.incrementAndGet()
