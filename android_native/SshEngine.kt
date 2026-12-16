@@ -255,7 +255,10 @@ class SshEngine(
 
     // ---------- Payload ----------
     private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int): InputStream {
+        // [ws] = طلب WebSocket Upgrade جاهز (زي NPV / HTTP Custom): بيشتغل مع Cloudflare و CDN اللي بترفض CONNECT
+        val wsKey = android.util.Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP)
         val p = payload
+            .replace("[ws]", "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]Sec-WebSocket-Key: $wsKey[crlf]Sec-WebSocket-Version: 13[crlf][crlf]")
             .replace("[crlf]", "\r\n").replace("[cr]", "\r").replace("[lf]", "\n")
             .replace("[host_port]", "$host:$port").replace("[netData]", "$host:$port").replace("[ssh]", "$host:$port")
             .replace("[host]", host).replace("[port]", port.toString())
@@ -286,6 +289,9 @@ class SshEngine(
                 }
                 val line = readHeaders(pin)
                 payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
+                // رد HTTP فيه خطأ (400/403/407/5xx): نوقف برسالة واضحة بدل ما نكمل SSH ونطلع بخطأ "closed by foreign host" غامض
+                val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                if (code >= 300) throw IllegalStateException(httpFailMsg(code, line))
                 rounds++
                 sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
             }
@@ -294,6 +300,15 @@ class SshEngine(
         }
         sock.soTimeout = 0
         return pin
+    }
+
+    private fun httpFailMsg(code: Int, line: String): String = "رد السيرفر على الـ Payload: $line\n" + when (code) {
+        400 -> "الطلب مرفوض لأن شكله غلط (400 Bad Request) — غالباً بروكسي/Cloudflare ومش بيقبل CONNECT. استخدم WebSocket: اكتب الـ Payload [ws] أو GET / HTTP/1.1[crlf]Host: دومينك[crlf]Upgrade: websocket[crlf][crlf] وخلي الـ Host والـ SNI هما نفس دومين السيرفر."
+        403 -> "الوصول ممنوع (403): الـ Host/SNI مش مسموح أو الـ IP محظور."
+        407 -> "البروكسي طالب مصادقة (407)."
+        404 -> "المسار مش موجود (404): غيّر مسار الـ GET في الـ Payload."
+        in 500..599 -> "السيرفر أو البروكسي واقع دلوقتي ($code). جرّب بعد شوية."
+        else -> "الـ Payload مش مقبول (HTTP $code)."
     }
 
     // بيلتقط أول 300 بايت من الرد (لو مش SSH) عشان نعرضها لو السيرفر قفل الاتصال
@@ -492,7 +507,7 @@ class SshEngine(
             // وبدونه الطلبات الصغيرة (TLS ClientHello / HTTP GET) بتفضل واقفة ومفيش رد بيرجع.
             val t = Thread {
                 try {
-                    val buf = ByteArray(32 * 1024)
+                    val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = ci.read(buf)
                         if (n < 0) break
@@ -507,7 +522,7 @@ class SshEngine(
             t.start()
             // اتجاه السيرفر ← التطبيق
             try {
-                val buf = ByteArray(32 * 1024)
+                val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = rin.read(buf)
                     if (n < 0) break

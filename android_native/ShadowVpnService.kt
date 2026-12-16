@@ -170,6 +170,8 @@ class ShadowVpnService : VpnService() {
             val yml = StringBuilder("tunnel:\n  mtu: 1500\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
             if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 10000\n")
             else yml.append("  udp: 'udp'\n")
+            // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
+            yml.append("misc:\n  tcp-buffer-size: 65536\n  connect-timeout: 8000\n  tcp-read-write-timeout: 120000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             stage = "متصل"

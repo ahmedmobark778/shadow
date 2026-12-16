@@ -69,7 +69,7 @@ flutter pub get && flutter run
 - مهلة الاتصال 70 ثانية (كانت 10 وده كان بيفشّل SSH قبل ما يخلص).
 - رسائل الخطأ بالعربي: DNS / مهلة / رفض / باسورد غلط / SNI أو Payload مرفوض.
 - مراقبة النفق: لو SSH وقع بيتقفل الاتصال وبتظهر رسالة بدل ما يفضل شكله متصل.
-- Payload بيدعم: `[crlf] [cr] [lf] [host] [port] [host_port] [netData] [ssh] [protocol] [method] [ua]` و`[split]` (نص ثانية) و`[delay_split]` (ثانية ونص) و`[instant_split]` (من غير انتظار).
+- Payload بيدعم: `[crlf] [cr] [lf] [host] [port] [host_port] [netData] [ssh] [protocol] [method] [ua]` و`[ws]` (طلب WebSocket Upgrade جاهز مع Host و Key، مناسب لـ Cloudflare) و`[split]` (نص ثانية) و`[delay_split]` (ثانية ونص) و`[instant_split]` (من غير انتظار).
 
 ## رفع الباك إند على Spaceify
 شوف `SPACEIFY.md`.

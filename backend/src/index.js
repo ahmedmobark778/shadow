@@ -6,7 +6,18 @@ for (const f of [_p.join(__dirname, '..', '.env'), _p.join(__dirname, '..', '..'
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { startBot } = require('./bot');
-const { PORT = 3000, JWT_SECRET = 'dev', ADMIN_TELEGRAM_IDS = '' } = process.env;
+const { PORT = 3000, ADMIN_TELEGRAM_IDS = '' } = process.env;
+// سر التوقيع: لو مش مضبوط أو ضعيف (dev / change_me) نولّد واحد عشوائي قوي ونحفظه، بدل ما أي حد يقدر يزوّر توكن أدمن
+const JWT_SECRET = (() => {
+  const v = process.env.JWT_SECRET || '';
+  if (v.length >= 24 && !['change_me', 'dev'].includes(v)) return v;
+  const f = require('path').join(__dirname, '..', '.jwt_secret');
+  try { const x = require('fs').readFileSync(f, 'utf8').trim(); if (x.length >= 32) return x; } catch (_) {}
+  const x = require('crypto').randomBytes(48).toString('hex');
+  try { require('fs').writeFileSync(f, x, { mode: 0o600 }); } catch (_) {}
+  console.log('[security] JWT_SECRET ضعيف/ناقص: اتولّد سر قوي تلقائياً. الأفضل تحط JWT_SECRET طويل في .env');
+  return x;
+})();
 const ADMINS = ADMIN_TELEGRAM_IDS.split(',').map(s => s.trim()).filter(Boolean);
 
 const FILE = path.join(__dirname, '..', 'data.json');
@@ -38,7 +49,24 @@ const pending = {};
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
 const BACKEND_VERSION = '2026-12-15.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
-const app = express(); app.use(cors()); app.use(express.json({ limit: '1mb' }));
+const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(express.json({ limit: '1mb' }));
+// رؤوس أمان + تحديد معدل الطلبات (حماية من التخمين والإغراق)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Cache-Control', 'no-store');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  next();
+});
+const _hits = new Map();
+const limiter = (max, windowMs) => (req, res, next) => {
+  const k = req.path + '|' + (req.headers['x-forwarded-for'] || req.ip), n = Date.now(), e = _hits.get(k);
+  if (!e || n > e.t) { _hits.set(k, { t: n + windowMs, c: 1 }); return next(); }
+  if (++e.c > max) return res.status(429).json({ error: 'too_many_requests' });
+  next();
+};
+setInterval(() => { const n = Date.now(); for (const [k, v] of _hits) if (n > v.t) _hits.delete(k); }, 60e3).unref();
+app.use('/api/auth', limiter(20, 60e3));
+app.use('/api', limiter(600, 60e3));
 app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'apk', 'appVersion'] }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
@@ -211,6 +239,8 @@ app.get('/api/announcement', auth, (req, res) => res.json(db.settings));
 app.get('/api/chat', auth, (req, res) => res.json(db.messages.slice(-100)));
 // إشعارات للجميع (الأحدث أولاً)
 app.get('/api/notices', auth, (req, res) => res.json((db.notices || []).slice(-50).reverse()));
+// ملفات بايثون (للمستخدمين والأدمن) — كان ناقص وده سبب رسالة "الميزة مش موجودة على السيرفر"
+app.get('/api/scripts', auth, (req, res) => res.json((db.scripts || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0))));
 // الدردشة مقفولة؟ الأدمن بس يقدر يكتب وقتها
 const chatBlocked = req => db.settings.chatOpen === false && req.user.role !== 'admin';
 app.post('/api/chat', auth, (req, res) => {
@@ -345,5 +375,11 @@ A.put('/settings', (req, res) => {
 
 loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => {
   Object.assign(pending, db.pending || {}); db.pending = pending;
-  app.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT + ' • backend ' + BACKEND_VERSION + ' (scripts, notices, chatLock, apk)'); startBot(pending, save); });
+  // HTTPS اختياري: ضع مسار الشهادة والمفتاح في SSL_CERT و SSL_KEY (أو شغّل خلف Cloudflare/Nginx)
+  let srv = app;
+  if (process.env.SSL_CERT && process.env.SSL_KEY) {
+    try { srv = require('https').createServer({ cert: fs.readFileSync(process.env.SSL_CERT), key: fs.readFileSync(process.env.SSL_KEY) }, app); console.log('[ssl] HTTPS مفعّل'); }
+    catch (e) { console.log('[ssl] فشل تحميل الشهادة، هيشتغل HTTP:', e.message); srv = app; }
+  }
+  srv.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT + ' • backend ' + BACKEND_VERSION + ' (scripts, notices, chatLock, apk)'); startBot(pending, save); });
 });

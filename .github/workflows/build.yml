@@ -82,20 +82,27 @@ jobs:
       - name: Signing key (stable across builds)
         env:
           GH_TOKEN: ${{ github.token }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -e
           mkdir -p signing
-          # مفتاح التوقيع بيتولّد مرة واحدة وبيتحفظ في Release اسمه signing، وكل Build بعد كده بيستخدمه. كده التحديث بيتثبّت فوق القديم.
-          if gh release download signing -R "$GITHUB_REPOSITORY" -p shadow-release.jks -D signing 2>/dev/null && [ -s signing/shadow-release.jks ]; then
-            echo "using the existing signing key"
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            # الطريقة الآمنة: المفتاح وكلمة السر في GitHub Secrets (شوف tools/make_keystore.sh)
+            echo "$KS_B64" | base64 -d > signing/shadow-release.jks
+            echo "using keystore from repository secrets"
           else
-            keytool -genkeypair -v -keystore signing/shadow-release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" \
-              -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shadow Tunnel, O=ShadowExploit, C=EG"
-            gh release delete signing --cleanup-tag --yes 2>/dev/null || true
-            gh release create signing signing/shadow-release.jks --title "signing key (DO NOT DELETE)" \
-              --notes "Android release signing key. Keep this repository private." --prerelease
-            echo "created a new signing key"
+            echo "::warning::KEYSTORE_BASE64 / KEYSTORE_PASSWORD مش مضبوطين. هستخدم المفتاح القديم المخزّن في Release (مش آمن لو الريبو Public). نفّذ tools/make_keystore.sh وحط الـ Secrets."
+            KS_PASS="${KS_PASS:-shadow-tunnel-release}"; echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            if gh release download signing -R "$GITHUB_REPOSITORY" -p shadow-release.jks -D signing 2>/dev/null && [ -s signing/shadow-release.jks ]; then
+              echo "using the existing signing key"
+            else
+              keytool -genkeypair -v -keystore signing/shadow-release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" \
+                -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shadow Tunnel, O=ShadowExploit, C=EG"
+              gh release delete signing --cleanup-tag --yes 2>/dev/null || true
+              gh release create signing signing/shadow-release.jks --title "signing key (DO NOT DELETE)" \
+                --notes "Android release signing key. Keep this repository private." --prerelease
+            fi
           fi
       - name: Build
         env:
