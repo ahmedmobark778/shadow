@@ -110,16 +110,31 @@ jobs:
         run: |
           chmod +x setup_android.sh
           built=0
+          : > /tmp/py_summary.md
           for PYV in 17.0.0 16.1.0 16.0.0 none; do
             echo "::group::Build attempt: embedded Python = $PYV"
             rm -rf app/android
-            if CHAQUOPY_VERSION=$PYV ./setup_android.sh && (cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}); then
-              built=1; echo "::endgroup::"
-              if [ "$PYV" = "none" ]; then echo "::warning::اتبنى من غير بايثون المدمج (Chaquopy مش متوافق مع نسخة Gradle الحالية)"; else echo "Embedded Python OK (Chaquopy $PYV)"; fi
+            LOG="/tmp/attempt_$PYV.log"
+            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh; cd app; flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
+              tail -n 25 "$LOG"; echo "::endgroup::"
+              built=1
+              if [ "$PYV" = "none" ]; then
+                echo "::warning::اتبنى من غير بايثون المدمج"
+                echo "### ⚠️ اتبنى من غير بايثون المدمج (كل نسخ Chaquopy فشلت)" >> /tmp/py_summary.md
+              else
+                echo "### ✅ بايثون المدمج شغال (Chaquopy $PYV)" >> /tmp/py_summary.md
+              fi
               break
             fi
-            echo "::endgroup::"
+            tail -n 60 "$LOG"; echo "::endgroup::"
+            {
+              echo "#### ❌ Chaquopy $PYV فشل"
+              echo '```'
+              grep -m1 -A8 "What went wrong" "$LOG" || grep -m6 -iE "error|exception|patch_python|FAILURE" "$LOG" || tail -n 8 "$LOG"
+              echo '```'
+            } >> /tmp/py_summary.md
           done
+          cat /tmp/py_summary.md >> "$GITHUB_STEP_SUMMARY"
           [ "$built" = 1 ]
       - name: Show APK signature
         continue-on-error: true
