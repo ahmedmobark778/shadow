@@ -37,9 +37,10 @@ const pending = {};
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
+const BACKEND_VERSION = '2026-12-15.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
 const app = express(); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
-app.get('/api/health', (req, res) => res.json({ ok: true, features: ['notices', 'chatLock', 'scripts', 'apk', 'appVersion'] }));
+app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'apk', 'appVersion'] }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
 // الرابط اللي تبعته لأي حد:  <عنوان السيرفر>/get
 // الـ APK بيتقدّم من public/shadow-tunnel.apk (ارفعه من لوحة الاستضافة)، أو يتسحب تلقائياً من GitHub Releases
@@ -344,5 +345,5 @@ A.put('/settings', (req, res) => {
 
 loadRemote().catch(e => console.log('[db] فشل التحميل:', e.message)).then(() => {
   Object.assign(pending, db.pending || {}); db.pending = pending;
-  app.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT); startBot(pending, save); });
+  app.listen(LISTEN_PORT, '0.0.0.0', () => { console.log('API on :' + LISTEN_PORT + ' • backend ' + BACKEND_VERSION + ' (scripts, notices, chatLock, apk)'); startBot(pending, save); });
 });

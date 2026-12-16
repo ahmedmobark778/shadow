@@ -42,6 +42,8 @@ class ShadowVpnService : VpnService() {
         @Volatile var autoReconnect = true
         // ضغط البيانات داخل نفق SSH (بيسرّع التصفح)
         @Volatile var compress = true
+        // حل الأسماء عند العميل من خلال النفق (زي NetMod)
+        @Volatile var tunnelDns = true
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -184,7 +186,7 @@ class ShadowVpnService : VpnService() {
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
     private fun trySsh(link: String): Boolean {
         fatalMsg = null
-        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk)
+        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns)
         try { eng.start() } catch (e: Throwable) {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}

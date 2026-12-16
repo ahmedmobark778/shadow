@@ -79,7 +79,7 @@ String errText(Object e) {
     'banned': 'الحساب ده محظور', 'forbidden': 'مش مسموح لك بالعملية دي', 'empty': 'الحقل فاضي',
   };
   if (map.containsKey(m)) return map[m]!;
-  if (m == '404') return 'الميزة دي مش موجودة على السيرفر. ارفع آخر نسخة من الباك إند على Spaceify وأعمل Restart.';
+  if (m == '404') return 'الميزة دي مش موجودة على السيرفر، يعني الباك إند على Spaceify لسه قديم. افتح (عنوان السيرفر)/api/health وتأكد إن فيه scripts، ولو مش موجود ارفع آخر نسخة وأعمل Restart.';
   if (m == '413') return 'الحجم كبير على السيرفر.';
   if (RegExp(r'^5\d\d$').hasMatch(m)) return 'السيرفر فيه مشكلة دلوقتي ($m). جرّب بعد شوية.';
   return m;
@@ -482,7 +482,7 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else {
-        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0'}); _set(true);
+        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
         Api.cacheSet('last_cfg', cfg!['id']);
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
@@ -1779,13 +1779,13 @@ const kDnsOptions = <String, String>{
 
 class PrefsExtras extends StatefulWidget { const PrefsExtras({super.key}); @override State<PrefsExtras> createState() => _PrefsExtrasState(); }
 class _PrefsExtrasState extends State<PrefsExtras> {
-  bool auto = false, compress = true;
+  bool auto = false, compress = true, tdns = true;
   String dns = '1.1.1.1';
   @override
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
-    final a = await Api.prefGet('auto'), d = await Api.prefGet('dns'), cp = await Api.prefGet('compress');
-    if (mounted) setState(() { auto = a == '1'; compress = cp != '0'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
+    final a = await Api.prefGet('auto'), d = await Api.prefGet('dns'), cp = await Api.prefGet('compress'), td = await Api.prefGet('tdns');
+    if (mounted) setState(() { auto = a == '1'; compress = cp != '0'; tdns = td != '0'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
   }
   @override
   Widget build(BuildContext c) => Column(children: [
@@ -1795,6 +1795,12 @@ class _PrefsExtrasState extends State<PrefsExtras> {
             title: const Text('اتصال تلقائي عند فتح التطبيق'),
             subtitle: const Text('بيوصّل بآخر ملف استخدمته أول ما تفتح'),
             trailing: CupertinoSwitch(value: auto, onChanged: (v) { setState(() => auto = v); Api.prefSet('auto', v ? '1' : '0'); }),
+          ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.globe, color: kAccent),
+            title: const Text('DNS عبر النفق (زي NetMod)'),
+            subtitle: const Text('بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. بيحسّن الاتصال لو الطلبات بتتأخر.'),
+            trailing: CupertinoSwitch(value: tdns, onChanged: (v) { setState(() => tdns = v); Api.prefSet('tdns', v ? '1' : '0'); }),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
@@ -1817,7 +1823,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.shield_lefthalf_fill, color: kAccent),
             title: const Text('حماية DNS'),
-            subtitle: const Text('لملفات V2Ray. ملفات SSH بتحل الأسماء على السيرفر.'),
+            subtitle: const Text('السيرفر اللي النفق بيحل بيه أسماء المواقع (SSH وV2Ray)'),
             additionalInfo: Text(kDnsOptions[dns] ?? dns),
             trailing: const CupertinoListTileChevron(),
             onTap: () async {

@@ -68,6 +68,7 @@ class MainActivity : FlutterActivity() {
         val dns = call.argument<String>("dns")
         ShadowVpnService.autoReconnect = call.argument<Boolean>("reconnect") ?: true
         ShadowVpnService.compress = call.argument<Boolean>("compress") ?: true
+        ShadowVpnService.tunnelDns = call.argument<Boolean>("tdns") ?: true
         val prep = VpnService.prepare(this)
         if (prep != null) {
             pendingLink = link; pendingApps = apps; pendingDns = dns; pendingResult = result

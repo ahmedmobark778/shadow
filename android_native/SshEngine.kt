@@ -8,6 +8,9 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.SocketFactory
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
@@ -35,7 +38,10 @@ class SshEngine(
     private val protect: (Socket) -> Boolean = { true },
     // تسريع: شفرات GCM وضغط البيانات (لو السيرفر مدعومهم). لو فشل الاتصال بيرجع للافتراضي تلقائياً
     private val fast: Boolean = true,
-    private val compress: Boolean = true
+    private val compress: Boolean = true,
+    // حل الأسماء عند العميل من خلال النفق (زي NetMod) بدل ما السيرفر يحلها بـ DNS بتاعه البطيء
+    private val dnsServer: String = "1.1.1.1",
+    private val tunnelDns: Boolean = true
 ) {
     companion object { const val SOCKS_PORT = 10808 }
 
@@ -135,6 +141,14 @@ class SshEngine(
     @Volatile private var selfTest = ""
     @Volatile private var payloadReply = ""
     @Volatile private var payloadPeek = ""
+    @Volatile private var dnsOk = 0
+    @Volatile private var dnsFail = 0
+    @Volatile private var dnsHit = 0
+    private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val dnsLocks = ConcurrentHashMap<String, Any>()
+    // بيمنع إغراق السيرفر بعشرات طلبات فتح القنوات في نفس اللحظة
+    private val openGate = Semaphore(16)
+    private val killer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r).apply { isDaemon = true } }
     private val pending = AtomicInteger(0)
     @Volatile private var openMsTotal = 0L
     @Volatile private var openCount = 0
@@ -151,6 +165,7 @@ class SshEngine(
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
+            (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
@@ -212,6 +227,7 @@ class SshEngine(
 
     fun stop() {
         running = false
+        try { killer.shutdownNow() } catch (_: Throwable) {}
         try { server?.close() } catch (_: Throwable) {}
         try { session?.disconnect() } catch (_: Throwable) {}
         server = null; session = null
@@ -330,6 +346,102 @@ class SshEngine(
         o.write(byteArrayOf(5, code.toByte(), 0, 1, 0, 0, 0, 0, 0, 0)); o.flush()
     }
 
+    // ---------------- DNS عبر النفق (DNS-over-TCP جوه قناة SSH) ----------------
+    private fun buildDnsQuery(name: String): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val id = (Math.random() * 65535).toInt()
+        out.write(id shr 8); out.write(id and 0xff)
+        out.write(0x01); out.write(0x00)                       // flags: recursion desired
+        out.write(0); out.write(1)                             // QDCOUNT = 1
+        for (i in 0 until 6) out.write(0)                      // AN/NS/AR = 0
+        for (label in name.trimEnd('.').split('.')) {
+            val b = label.toByteArray(Charsets.ISO_8859_1)
+            if (b.isEmpty() || b.size > 63) return null
+            out.write(b.size); out.write(b)
+        }
+        out.write(0)
+        out.write(0); out.write(1)                             // QTYPE = A
+        out.write(0); out.write(1)                             // QCLASS = IN
+        return out.toByteArray()
+    }
+
+    private fun parseDnsA(r: ByteArray): String? {
+        if (r.size < 12) return null
+        if ((r[3].toInt() and 0x0f) != 0) return null          // RCODE لازم 0
+        val qd = ((r[4].toInt() and 0xff) shl 8) or (r[5].toInt() and 0xff)
+        val an = ((r[6].toInt() and 0xff) shl 8) or (r[7].toInt() and 0xff)
+        var p = 12
+        fun skipName(): Boolean {
+            while (p < r.size) {
+                val l = r[p].toInt() and 0xff
+                if (l == 0) { p++; return true }
+                if ((l and 0xc0) == 0xc0) { p += 2; return true }
+                p += l + 1
+            }
+            return false
+        }
+        for (i in 0 until qd) { if (!skipName()) return null; p += 4 }
+        for (i in 0 until an) {
+            if (!skipName()) return null
+            if (p + 10 > r.size) return null
+            val type = ((r[p].toInt() and 0xff) shl 8) or (r[p + 1].toInt() and 0xff)
+            val rdlen = ((r[p + 8].toInt() and 0xff) shl 8) or (r[p + 9].toInt() and 0xff)
+            p += 10
+            if (type == 1 && rdlen == 4 && p + 4 <= r.size) {
+                return "${r[p].toInt() and 0xff}.${r[p + 1].toInt() and 0xff}.${r[p + 2].toInt() and 0xff}.${r[p + 3].toInt() and 0xff}"
+            }
+            p += rdlen
+        }
+        return null
+    }
+
+    // بيحل الاسم لـ IPv4 من خلال النفق. null = فشل (وساعتها بنسيب السيرفر يحله زي الأول)
+    private fun resolveViaTunnel(s: Session, name: String): String? {
+        dnsCache[name]?.let { if (it.second > System.currentTimeMillis()) { dnsHit++; return it.first } }
+        val lock = dnsLocks.computeIfAbsent(name) { Any() }
+        synchronized(lock) {
+            dnsCache[name]?.let { if (it.second > System.currentTimeMillis()) { dnsHit++; return it.first } }
+            val q = buildDnsQuery(name) ?: return null
+            val servers = listOf(dnsServer, if (dnsServer == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
+            for (srv in servers) {
+                var ch: ChannelDirectTCPIP? = null
+                var kill: java.util.concurrent.ScheduledFuture<*>? = null
+                var gated = false
+                try {
+                    if (!openGate.tryAcquire(6, TimeUnit.SECONDS)) continue
+                    gated = true
+                    ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                    ch.setHost(srv); ch.setPort(53)
+                    val rin = ch.inputStream; val rout = ch.outputStream
+                    val chk = ch
+                    // لو السيرفر ما ردّش خالص نقفل القناة بعد 6 ثواني عشان القراءة ما تتعلقش
+                    kill = try { killer.schedule(Runnable { try { chk.disconnect() } catch (_: Throwable) {} }, 6, TimeUnit.SECONDS) } catch (_: Throwable) { null }
+                    ch.connect(4000)
+                    openGate.release(); gated = false
+                    val framed = ByteArray(q.size + 2)
+                    framed[0] = (q.size shr 8).toByte(); framed[1] = (q.size and 0xff).toByte()
+                    System.arraycopy(q, 0, framed, 2, q.size)
+                    rout.write(framed); rout.flush()
+                    val lb = readN(rin, 2)
+                    val len = ((lb[0].toInt() and 0xff) shl 8) or (lb[1].toInt() and 0xff)
+                    val ip = parseDnsA(readN(rin, len))
+                    if (ip != null) {
+                        dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
+                        dnsOk++
+                        return ip
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    if (gated) openGate.release()
+                    try { kill?.cancel(false) } catch (_: Throwable) {}
+                    try { ch?.disconnect() } catch (_: Throwable) {}
+                }
+            }
+            dnsFail++
+            return null
+        }
+    }
+
     private fun handle(c: Socket, s: Session) {
         try {
             c.tcpNoDelay = true
@@ -339,7 +451,8 @@ class SshEngine(
             co.write(byteArrayOf(5, 0)); co.flush()
             val hdr = readN(ci, 4)
             val cmd = hdr[1].toInt()
-            val host = when (hdr[3].toInt()) {
+            val atyp = hdr[3].toInt()
+            val host = when (atyp) {
                 1 -> InetAddress.getByAddress(readN(ci, 4)).hostAddress
                 3 -> String(readN(ci, ci.read()), Charsets.ISO_8859_1)
                 4 -> InetAddress.getByAddress(readN(ci, 16)).hostAddress
@@ -350,17 +463,26 @@ class SshEngine(
             if (cmd != 1) { reply(co, 7); c.close(); return } // UDP غير مدعوم عبر SSH
             reqCount++
 
+            // اسم موقع؟ نحله من خلال النفق بـ DNS اللي اخترته، ونطلب الـ IP (لو فشل بنبعت الاسم والسيرفر يحله)
+            var target = host
+            if (tunnelDns && atyp == 3) resolveViaTunnel(s, host)?.let { target = it }
+
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            ch.setHost(host); ch.setPort(port)
+            ch.setHost(target); ch.setPort(port)
             val rin = ch.inputStream; val rout = ch.outputStream
             val t0 = System.currentTimeMillis()
             pending.incrementAndGet()
-            try { ch.connect(15000) } catch (e: Throwable) {
+            if (!openGate.tryAcquire(20, TimeUnit.SECONDS)) {
+                pending.decrementAndGet()
+                failCount++; lastFail = "$host:$port ← زحمة: طلبات كتير مستنية السيرفر"
+                reply(co, 5); c.close(); return
+            }
+            try { ch.connect(12000) } catch (e: Throwable) {
                 pending.decrementAndGet()
                 val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
                 failCount++; lastFail = "$host:$port ← ${why(code)}"
                 reply(co, 5); c.close(); return
-            }
+            } finally { openGate.release() }
             pending.decrementAndGet()
             openMsTotal += System.currentTimeMillis() - t0; openCount++
             okCount++
