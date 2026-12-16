@@ -29,11 +29,12 @@ object LinkParser {
         }.toString()
     }
 
-    private fun stream(net: String, tls: Boolean, sni: String, host: String, path: String, headerType: String = "none"): JSONObject =
+    private fun stream(net: String, tls: Boolean, sni: String, host: String, path: String, headerType: String = "none", reality: JSONObject? = null): JSONObject =
         JSONObject().apply {
             put("network", net)
-            put("security", if (tls) "tls" else "none")
-            if (tls) put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", false))
+            put("security", when { reality != null -> "reality"; tls -> "tls"; else -> "none" })
+            if (reality != null) put("realitySettings", reality)
+            else if (tls) put("tlsSettings", JSONObject().put("serverName", sni).put("allowInsecure", false))
             when (net) {
                 "ws" -> put("wsSettings", JSONObject().put("path", path).put("headers", JSONObject().put("Host", host)))
                 "grpc" -> put("grpcSettings", JSONObject().put("serviceName", path.trim('/')))
@@ -49,22 +50,44 @@ object LinkParser {
         val addr = u.host ?: throw IllegalArgumentException("العنوان ناقص")
         val port = if (u.port > 0) u.port else 443
         val net = u.getQueryParameter("type") ?: "tcp"
-        val tls = (u.getQueryParameter("security") ?: if (proto == "trojan") "tls" else "none") == "tls"
+        // security: tls / reality / xtls / none. قبل كده أي حاجة غير tls كانت بتتعامل كأنها بدون تشفير،
+        // فسيرفرات Reality كانت بتفشل في المصافحة.
+        val sec = (u.getQueryParameter("security") ?: if (proto == "trojan") "tls" else "none").lowercase()
+        val tls = sec == "tls" || sec == "xtls" || sec == "reality"
         val sni = u.getQueryParameter("sni") ?: u.getQueryParameter("host") ?: addr
         val host = u.getQueryParameter("host") ?: sni
         val path = u.getQueryParameter("path") ?: "/"
-        val settings = if (proto == "vless")
+        val reality = if (sec == "reality") JSONObject().apply {
+            put("serverName", sni)
+            put("fingerprint", u.getQueryParameter("fp") ?: "chrome")
+            u.getQueryParameter("pbk")?.let { if (it.isNotEmpty()) put("publicKey", it) }
+            u.getQueryParameter("sid")?.let { if (it.isNotEmpty()) put("shortId", it) }
+            u.getQueryParameter("spx")?.let { if (it.isNotEmpty()) put("spiderX", it) }
+        } else null
+        val flow = (u.getQueryParameter("flow") ?: "").trim()
+        val settings = if (proto == "vless") {
+            val user = JSONObject().put("id", id).put("encryption", "none")
+            if (flow.isNotEmpty()) user.put("flow", flow)
             JSONObject().put("vnext", JSONArray().put(JSONObject().put("address", addr).put("port", port)
-                .put("users", JSONArray().put(JSONObject().put("id", id).put("encryption", "none")))))
-        else
+                .put("users", JSONArray().put(user))))
+        } else
             JSONObject().put("servers", JSONArray().put(JSONObject().put("address", addr).put("port", port).put("password", id)))
         return JSONObject().put("protocol", proto).put("settings", settings)
-            .put("streamSettings", stream(net, tls, sni, host, path, u.getQueryParameter("headerType") ?: "none"))
+            .put("streamSettings", stream(net, tls, sni, host, path, u.getQueryParameter("headerType") ?: "none", reality))
+    }
+
+    // لينكات vmess كتير بتبقى base64 من غير padding أو بحروف URL-safe (- و _)،
+    // والـ decode العادي كان بيرمي IllegalArgumentException على اللينكات دي.
+    private fun b64decode(s: String): String {
+        var t = s.trim().replace('-', '+').replace('_', '/')
+        if (t.length % 4 != 0) t += "=".repeat(4 - t.length % 4)
+        return String(Base64.decode(t, Base64.DEFAULT), Charsets.UTF_8)
     }
 
     private fun vmess(link: String): JSONObject {
-        val j = JSONObject(String(Base64.decode(link.removePrefix("vmess://"), Base64.DEFAULT)))
-        val addr = j.getString("add"); val port = j.optString("port", "443").toInt()
+        val j = JSONObject(b64decode(link.removePrefix("vmess://").substringBefore('#')))
+        val addr = j.getString("add")
+        val port = j.optString("port", "443").filter { it.isDigit() }.toIntOrNull() ?: 443
         val sni = j.optString("sni").ifEmpty { j.optString("host").ifEmpty { addr } }
         val settings = JSONObject().put("vnext", JSONArray().put(JSONObject().put("address", addr).put("port", port)
             .put("users", JSONArray().put(JSONObject().put("id", j.getString("id")).put("alterId", j.optInt("aid", 0)).put("security", "auto")))))

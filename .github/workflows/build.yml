@@ -2,18 +2,27 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    # main + أي فرع تحت fix/ — كده الـ push على فرع الإصلاح بيبني لوحده
+    # من غير ما تحتاج تدوس Run workflow من الموبايل
+    branches: [main, 'fix/**']
 permissions:
   contents: write   # لنشر الـ APK في Releases
+# تشغيلين على نفس الفرع ما يزحمش بعض على release اسمه latest
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: subosito/flutter-action@v2
-        with: { channel: stable }
+        with:
+          channel: stable
+          cache: true          # بيوفر دقايق في كل بناء
       - name: Download native libs (Xray AAR + hev tunnel)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,7 +124,7 @@ jobs:
             echo "::group::Build attempt: embedded Python = $PYV"
             rm -rf app/android
             LOG="/tmp/attempt_$PYV.log"
-            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh; cd app; flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
+            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh; cd app; flutter build apk --release --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
               tail -n 25 "$LOG"; echo "::endgroup::"
               built=1
               if [ "$PYV" = "none" ]; then
@@ -135,7 +144,27 @@ jobs:
             } >> /tmp/py_summary.md
           done
           cat /tmp/py_summary.md >> "$GITHUB_STEP_SUMMARY"
-          [ "$built" = 1 ]
+          if [ "$built" != 1 ]; then
+            echo "::error::البناء فشل في كل المحاولات — اللوجات هتتنزّل في artifact اسمه build-logs"
+            exit 1
+          fi
+      # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
+      - name: Check APK exists
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "::error::مفيش APK على المسار $APK"
+            ls -la app/build/app/outputs/flutter-apk/ 2>/dev/null || true
+            exit 1
+          fi
+          SZ=$(stat -c%s "$APK")
+          echo "APK: $SZ bytes"
+          if [ "$SZ" -lt 1000000 ]; then echo "::error::حجم الـ APK مش منطقي ($SZ بايت)"; exit 1; fi
+          if [ ! -f signing/shadow-release.jks ]; then
+            echo "::warning::مفيش keystore — الـ APK اتوقّع بمفتاح debug، والتحديث الجاي مش هيتسطّب فوقه. ضيف KEYSTORE_BASE64 و KEYSTORE_PASSWORD في Secrets."
+          fi
+          echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "$GITHUB_STEP_SUMMARY"
       - name: Show APK signature
         continue-on-error: true
         run: |
@@ -157,10 +186,23 @@ jobs:
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
             --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
-      # نسخة احتياطية كـ artifact (لو الحصة فاضية). لو فشلت ما توقفش البناء، ومدة الحفظ يوم واحد عشان ما تملاش الحصة.
+      # الـ APK كـ artifact. لازم الخطوة تفشل لو الملف مش موجود،
+      # وإلا الـ run بيطلع أخضر ومفيش أي حاجة تتنزّل. و7 أيام بدل يوم واحد
+      # عشان الـ artifact ما يختفيش بسرعة والرن القديم يبان فاضي.
       - uses: actions/upload-artifact@v4
-        continue-on-error: true
         with:
           name: shadow-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 1
+          if-no-files-found: error
+          retention-days: 7
+
+      # لو البناء فشل: ارفع اللوجات عشان تعرف السبب من الموبايل
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs
+          path: |
+            /tmp/attempt_*.log
+            /tmp/py_summary.md
+          if-no-files-found: ignore
+          retention-days: 3

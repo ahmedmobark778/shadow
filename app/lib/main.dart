@@ -784,7 +784,11 @@ class _ChatPageState extends State<ChatPage> {
     if (box.isEmpty) return;
     final left = [];
     for (final m in box) {
-      try { await Api.post('/chat', {'text': m}); } catch (e) { if (Api.isNetworkError(e)) left.add(m); }
+      try { await Api.post('/chat', {'text': m}); }
+      catch (e) {
+        // الرسالة تفضل في الطابور لو المشكلة مؤقتة (نت أو السيرفر واقع)، وبنشيلها بس لو الدردشة مقفولة
+        if ('$e' != 'chat_closed') left.add(m);
+      }
     }
     await Api.cacheSet('chat_outbox', left);
   }
