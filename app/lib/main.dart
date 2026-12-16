@@ -14,6 +14,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:share_plus/share_plus.dart';
 
 const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
@@ -1702,18 +1703,49 @@ class _NoticesTabState extends State<NoticesTab> {
 }
 
 // ---------- ملفات بايثون ----------
-const _termuxHelp = 'عشان التشغيل يبقى تلقائي لازم مرة واحدة:\n'
-    '1) افتح Termux واكتب:\nmkdir -p ~/.termux && echo "allow-external-apps=true" >> ~/.termux/termux.properties\nوبعدين اقفل Termux وافتحه تاني.\n'
-    '2) إعدادات الموبايل ← التطبيقات ← Shadow Tunnel ← الأذونات ← "Run commands in Termux environment" ← اسمح.\n'
-    'الأمر اتنسخ، تقدر تلزقه في Termux دلوقتي.';
 
 class ScriptsPage extends StatefulWidget { const ScriptsPage({super.key}); @override State<ScriptsPage> createState() => _ScriptsPageState(); }
 class _ScriptsPageState extends State<ScriptsPage> {
   static const ch = MethodChannel('shadow/vpn');
   List items = [];
-  bool cached = false, loading = true;
+  List local = [];
+  bool cached = false, loading = true, pyOk = true;
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); _load(); _loadLocal(); _checkPy(); }
+
+  Future<void> _checkPy() async {
+    bool v = false;
+    try { v = await ch.invokeMethod('pyAvailable') == true; } catch (_) {}
+    if (mounted) setState(() => pyOk = v);
+  }
+
+  Future<void> _loadLocal() async {
+    final l = await Api.cacheGet('py_local');
+    if (mounted) setState(() => local = l is List ? l : []);
+  }
+
+  // استيراد ملف .py من ذاكرة الجهاز وفتحه في المحرر
+  Future<void> _import() async {
+    try {
+      final f = await openFile(acceptedTypeGroups: [const XTypeGroup(label: 'Python', extensions: ['py', 'txt'])]);
+      if (f == null) return;
+      final text = await File(f.path).readAsString();
+      final name = f.name.trim().isEmpty ? 'script.py' : f.name;
+      final old = await Api.cacheGet('py_local');
+      final list = old is List ? List.from(old) : [];
+      list.insert(0, {'name': name, 'code': text, 'at': DateTime.now().millisecondsSinceEpoch});
+      await Api.cacheSet('py_local', list.take(50).toList());
+      await _loadLocal();
+      if (!mounted) return;
+      await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PyIdePage(name: name, code: text)));
+      _loadLocal();
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  Future<void> _openLocal(Map f) async {
+    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PyIdePage(name: '${f['name']}', code: '${f['code'] ?? ''}')));
+    _loadLocal();
+  }
 
   Future<void> _load() async {
     final c = await Api.cacheGet('/scripts');
@@ -1725,6 +1757,8 @@ class _ScriptsPageState extends State<ScriptsPage> {
     } catch (_) { if (mounted) setState(() => loading = false); }
   }
 
+  // بايثون بيشتغل جوه التطبيق بس. مفيش أي طريق تاني (تيرمكس اتشال خالص)،
+  // فلو النسخة مفيهاش بايثون مدمج بنقولها صريحة ونوجّه للبناء الجديد.
   Future<void> _run(Map sc) async {
     bool py = false;
     try { py = await ch.invokeMethod('pyAvailable') == true; } catch (_) {}
@@ -1732,42 +1766,20 @@ class _ScriptsPageState extends State<ScriptsPage> {
       if (mounted) Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ScriptConsolePage(script: sc)));
       return;
     }
-    if (mounted) toast(context, 'بايثون المدمج مش متاح في النسخة دي، هجرّب Termux.');
-    await _runTermux(sc);
-  }
-
-  Future<void> _runTermux(Map sc) async {
-    try {
-      final r = await ch.invokeMethod('runScript', {'name': '${sc['name']}', 'code': '${sc['code']}', 'req': '${sc['req'] ?? ''}'});
-      final st = r is Map ? '${r['status']}' : 'error';
-      final cmd = r is Map ? '${r['cmd']}' : '';
-      if (st == 'started') return;
-      if (cmd.isNotEmpty) await Clipboard.setData(ClipboardData(text: cmd));
-      if (!mounted) return;
-      if (st == 'no_termux') {
-        toast(context, 'Termux مش مثبّت على الجهاز. ثبّته الأول (من F-Droid أو GitHub) وجرّب تاني.');
-      } else if (st == 'need_permission') {
-        toast(context, 'اسمح بصلاحية تشغيل الأوامر في Termux (هتظهر نافذة)، وبعدها اضغط تشغيل تاني.');
-      } else {
-        await showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
-          title: const Text('تشغيل تلقائي مش متاح لسه'), content: const Text(_termuxHelp),
-          actions: [
-            CupertinoDialogAction(onPressed: () { ch.invokeMethod('openApp', {'pkg': 'com.termux'}).catchError((_) {}); Navigator.pop(d); }, child: const Text('فتح Termux')),
-            CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('حسناً')),
-          ]));
-      }
-    } on MissingPluginException {
-      if (mounted) toast(context, 'التشغيل متاح على أندرويد بس');
-    } catch (e) { if (mounted) toast(context, errText(e)); }
+    if (!mounted) return;
+    await showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('مفيش بايثون جوه التطبيق'),
+      content: const Text('النسخة اللي متثبتة عندك اتبنت من غير بايثون مدمج، فمفيش طريقة تشغّل السكريبت على الجهاز.\n\n'
+          'نزّل نسخة التطبيق الجديدة (من السيرفر أو من صفحة Releases) وسجّل دخولك، وبعدها السكريبت هيشتغل هنا على طول.'),
+      actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('تمام'))]));
   }
 
   Future<void> _open(Map sc) async {
     final r = await sheet<String>(context, '${sc['name']}', [
-      const MapEntry('تشغيل', 'run'), const MapEntry('تشغيل في Termux', 'termux'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
+      const MapEntry('تشغيل', 'run'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
     ]);
     if (r == 'run') { await _run(sc); }
-    else if (r == 'termux') { await _runTermux(sc); }
-    else if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
+    if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
     else if (r == 'view' && mounted) {
       showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
         title: Text('${sc['name']}'),
@@ -1778,30 +1790,204 @@ class _ScriptsPageState extends State<ScriptsPage> {
 
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(middle: Text('ملفات بايثون')),
-        child: SafeArea(child: loading && items.isEmpty
-            ? const Center(child: CupertinoActivityIndicator())
-            : items.isEmpty
-                ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('مفيش ملفات لسه. الأدمن بيضيفها من لوحة الأدمن ← بايثون.', textAlign: TextAlign.center, style: TextStyle(color: CupertinoColors.systemGrey))))
-                : CustomScrollView(slivers: [
-                    CupertinoSliverRefreshControl(onRefresh: _load),
-                    SliverToBoxAdapter(child: Column(children: [
-                      if (cached) const Padding(padding: EdgeInsets.only(top: 8), child: Text('وضع أوفلاين • الملفات المحفوظة', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
-                      CupertinoListSection.insetGrouped(children: [
-                        for (final sc in items)
-                          CupertinoListTile(
-                            leading: const Icon(CupertinoIcons.chevron_left_slash_chevron_right, color: kAccent),
-                            title: Text('${sc['name']}'),
-                            subtitle: ('${sc['desc'] ?? ''}').isEmpty ? null : Text('${sc['desc']}'),
-                            trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: () => _run(sc as Map), child: const Icon(CupertinoIcons.play_circle_fill, size: 30, color: kGreen)),
-                            onTap: () => _open(sc as Map),
-                          ),
-                      ]),
-                    ])),
-                  ])),
+        navigationBar: const CupertinoNavigationBar(middle: Text('بايثون')),
+        child: SafeArea(child: CustomScrollView(slivers: [
+          CupertinoSliverRefreshControl(onRefresh: _load),
+          SliverToBoxAdapter(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (!pyOk) Container(
+              margin: const EdgeInsets.fromLTRB(12, 10, 12, 0), padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: const Color(0xFF3A1D1D), borderRadius: BorderRadius.circular(12)),
+              child: const Text('النسخة اللي متثبتة اتبنت من غير بايثون مدمج، فالسكريبتات مش هتشتغل جوه التطبيق.\nنزّل نسخة جديدة من التطبيق.',
+                  style: TextStyle(fontSize: 13, color: Color(0xFFFFB4B4)))),
+            CupertinoListSection.insetGrouped(
+              header: const Text('ملفاتي على الجهاز'),
+              children: [
+                CupertinoListTile(
+                  leading: const Icon(CupertinoIcons.folder_badge_plus, color: kAccent),
+                  title: const Text('افتح ملف .py من الجهاز'),
+                  subtitle: const Text('يتعرض هنا وتقدر تعدّله وتشغّله وتشوف الخرج'),
+                  onTap: _import,
+                ),
+                for (final f in local)
+                  CupertinoListTile(
+                    leading: const Icon(CupertinoIcons.doc_text_fill, color: kAccent),
+                    title: Text('${f['name']}'),
+                    trailing: CupertinoButton(padding: EdgeInsets.zero,
+                        onPressed: () => _openLocal(f as Map),
+                        child: const Icon(CupertinoIcons.play_circle_fill, size: 28, color: kGreen)),
+                    onTap: () => _openLocal(f as Map),
+                  ),
+              ],
+            ),
+            if (items.isNotEmpty)
+              CupertinoListSection.insetGrouped(
+                header: const Text('سكريبتات السيرفر'),
+                children: [
+                  for (final sc in items)
+                    CupertinoListTile(
+                      leading: const Icon(CupertinoIcons.chevron_left_slash_chevron_right, color: kAccent),
+                      title: Text('${sc['name']}'),
+                      subtitle: ('${sc['desc'] ?? ''}').isEmpty ? null : Text('${sc['desc']}'),
+                      trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: () => _run(sc as Map), child: const Icon(CupertinoIcons.play_circle_fill, size: 30, color: kGreen)),
+                      onTap: () => _open(sc as Map),
+                    ),
+                ],
+              ),
+            if (items.isEmpty && local.isEmpty)
+              const Padding(padding: EdgeInsets.all(24), child: Text('مفيش ملفات لسه. افتح ملف .py من الجهاز، أو ضيف سكريبت من لوحة الأدمن ← بايثون.',
+                  textAlign: TextAlign.center, style: TextStyle(color: CupertinoColors.systemGrey))),
+          ])),
+        ])),
       );
 }
 
+// ---------- بايثون على الجهاز: محرر + مشغّل جوه التطبيق (من غير أي تطبيق تاني) ----------
+class PyIdePage extends StatefulWidget {
+  final String name;
+  final String code;
+  const PyIdePage({super.key, required this.name, required this.code});
+  @override
+  State<PyIdePage> createState() => _PyIdePageState();
+}
+
+class _PyIdePageState extends State<PyIdePage> {
+  static const ch = MethodChannel('shadow/vpn');
+  late final TextEditingController code = TextEditingController(text: widget.code);
+  final outScroll = ScrollController();
+  String? id;
+  String out = '';
+  int seq = 0;
+  bool running = false, starting = false, done = true;
+  dynamic exitCode;
+  String? fatal;
+  Timer? timer;
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    if (id != null && running) ch.invokeMethod('pyStop', {'id': id}).catchError((_) {});
+    code.dispose(); outScroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run() async {
+    if (code.text.trim().isEmpty) { toast(context, 'اكتب كود بايثون الأول'); return; }
+    timer?.cancel();
+    setState(() { out = ''; seq = 0; done = false; starting = true; running = true; exitCode = null; fatal = null; });
+    await _save(silent: true);
+    try {
+      final r = await ch.invokeMethod('pyStart', {'name': widget.name, 'code': code.text, 'req': ''});
+      id = '$r';
+      if (mounted) setState(() => starting = false);
+      timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        starting = false; running = false; done = true;
+        fatal = e.code == 'PY_UNAVAILABLE'
+            ? 'التطبيق ده اتبنى من غير بايثون مدمج. نزّل نسخة جديدة عشان السكريبت يشتغل على الجهاز.'
+            : 'فشل بدء بايثون: ${e.message}';
+      });
+    } catch (e) {
+      if (mounted) setState(() { starting = false; running = false; done = true; fatal = errText(e); });
+    }
+  }
+
+  bool _polling = false;
+  Future<void> _poll() async {
+    if (_polling || id == null) return;
+    _polling = true;
+    try {
+      final raw = await ch.invokeMethod('pyPoll', {'id': id, 'since': seq});
+      final d = jsonDecode('$raw') as Map;
+      if (!mounted) return;
+      final t = '${d['text'] ?? ''}';
+      final fin = d['done'] == true;
+      if (t.isNotEmpty || fin) {
+        setState(() {
+          out += t;
+          seq = (d['seq'] as num).toInt();
+          if (fin) { done = true; running = false; exitCode = d['exit']; }
+        });
+        if (fin) timer?.cancel();
+        WidgetsBinding.instance.addPostFrameCallback((_) { if (outScroll.hasClients) outScroll.jumpTo(outScroll.position.maxScrollExtent); });
+      }
+    } catch (_) {} finally { _polling = false; }
+  }
+
+  Future<void> _stop() async {
+    if (id != null) { try { await ch.invokeMethod('pyStop', {'id': id}); } catch (_) {} }
+    timer?.cancel();
+    if (mounted) setState(() { running = false; done = true; out += '\n[اتوقف]\n'; });
+  }
+
+  Future<void> _save({bool silent = false}) async {
+    try {
+      final old = await Api.cacheGet('py_local');
+      final list = old is List ? List.from(old) : [];
+      final item = {'name': widget.name, 'code': code.text, 'at': DateTime.now().millisecondsSinceEpoch};
+      final i = list.indexWhere((e) => '${e['name']}' == widget.name);
+      if (i >= 0) list[i] = item; else list.insert(0, item);
+      await Api.cacheSet('py_local', list.take(50).toList());
+      if (!silent && mounted) toast(context, 'اتحفظ');
+    } catch (e) { if (!silent && mounted) toast(context, errText(e)); }
+  }
+
+  Future<void> _export() async {
+    try {
+      final d = await getApplicationDocumentsDirectory();
+      final safe = widget.name.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+      final f = File('${d.path}/shadow_$safe.txt');
+      await f.writeAsString('${widget.name}\n\n$out');
+      await OpenFilex.open(f.path);
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: CupertinoNavigationBar(
+          middle: Text(widget.name, overflow: TextOverflow.ellipsis),
+          trailing: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: running ? _stop : _run,
+            child: Icon(running ? CupertinoIcons.stop_circle_fill : CupertinoIcons.play_circle_fill, size: 30, color: running ? kRed : kGreen)),
+        ),
+        child: SafeArea(child: Column(children: [
+          Expanded(flex: 3, child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+            child: CupertinoTextField(
+              controller: code, maxLines: null, expands: true, textAlignVertical: TextAlignVertical.top,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+              placeholder: 'اكتب كود بايثون هنا...',
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFF141821), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF232B3B))),
+            ))),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Row(children: [
+            CupertinoButton(padding: const EdgeInsets.all(8), onPressed: () { Clipboard.setData(ClipboardData(text: out)); toast(context, 'اتنسخ الخرج'); },
+                child: const Icon(CupertinoIcons.doc_on_doc, size: 20)),
+            CupertinoButton(padding: const EdgeInsets.all(8), onPressed: out.isEmpty ? null : () => Share.share(out, subject: widget.name),
+                child: const Icon(CupertinoIcons.share, size: 20)),
+            CupertinoButton(padding: const EdgeInsets.all(8), onPressed: out.isEmpty ? null : _export,
+                child: const Icon(CupertinoIcons.square_arrow_down, size: 20)),
+            CupertinoButton(padding: const EdgeInsets.all(8), onPressed: () => _save(), child: const Icon(CupertinoIcons.square_arrow_up, size: 20)),
+            const Spacer(),
+            if (starting) const CupertinoActivityIndicator(radius: 8),
+            Padding(padding: const EdgeInsets.only(right: 6), child: Text(
+              done ? (exitCode == null ? '' : 'خرج بكود $exitCode') : 'بيشتغل...',
+              style: TextStyle(fontSize: 12, color: (exitCode == null || exitCode == 0) ? CupertinoColors.systemGrey : kRed))),
+          ])),
+          Expanded(flex: 2, child: Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(10, 0, 10, 10), padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: const Color(0xFF0B0E14), borderRadius: BorderRadius.circular(12)),
+            child: SingleChildScrollView(controller: outScroll, child: Text(
+              fatal ?? (out.isEmpty ? (running ? 'بيشتغل...' : 'الخرج هيظهر هنا') : out),
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12, color: Color(0xFFCFE3FF)),
+            )),
+          )),
+        ])),
+      );
+}
 
 // ---------- كونسول تشغيل بايثون جوه التطبيق ----------
 class ScriptConsolePage extends StatefulWidget {
@@ -1838,7 +2024,7 @@ class _ScriptConsolePageState extends State<ScriptConsolePage> {
       setState(() => starting = false);
       timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
     } on PlatformException catch (e) {
-      setState(() { starting = false; done = true; fatal = e.code == 'PY_UNAVAILABLE' ? 'التطبيق ده اتبنى من غير بايثون المدمج. استخدم "تشغيل في Termux" من قايمة الملف.' : 'فشل بدء بايثون: ${e.message}'; });
+      setState(() { starting = false; done = true; fatal = e.code == 'PY_UNAVAILABLE' ? 'التطبيق ده اتبنى من غير بايثون مدمج. نزّل نسخة جديدة من التطبيق عشان السكريبت يشتغل على الجهاز.' : 'فشل بدء بايثون: ${e.message}'; });
     } catch (e) {
       setState(() { starting = false; done = true; fatal = errText(e); });
     }
@@ -2187,3 +2373,4 @@ class PrefsPage extends StatelessWidget {
     );
   }
 }
+

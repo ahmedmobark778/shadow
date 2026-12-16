@@ -220,7 +220,7 @@ class ShadowVpnService : VpnService() {
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
-            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1500)
+            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1400)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
@@ -236,14 +236,17 @@ class ShadowVpnService : VpnService() {
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
 
             val cfg = File(filesDir, "tun.yml")
-            val yml = StringBuilder("tunnel:\n  mtu: 1500\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
+            val yml = StringBuilder("tunnel:\n  mtu: 1400\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
             // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
             // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
             // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
             if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.18.0.0\n  netmask: 255.255.0.0\n  cache-size: 10000\n")
             else yml.append("  udp: 'udp'\n")
             // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
-            yml.append("misc:\n  tcp-buffer-size: 65536\n  connect-timeout: 8000\n  tcp-read-write-timeout: 120000\n  log-level: warn\n")
+            // tcp-read-write-timeout كان 120 ثانية: أي اتصال ساكت دقيقتين (تاب مفتوح، websocket، لعبة) كان بيتقفل.
+            // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
+            // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
+            yml.append("misc:\n  tcp-buffer-size: 262144\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             stage = "متصل"
@@ -368,3 +371,4 @@ class ShadowVpnService : VpnService() {
         else startForeground(1, n)
     }
 }
+

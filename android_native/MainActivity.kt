@@ -31,8 +31,6 @@ class MainActivity : FlutterActivity() {
                 "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
                 "stats" -> result.success(readStats())
                 "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
-                // تشغيل سكريبت بايثون في Termux (بيفتح جلسة ترمينال ويشغّله)
-                "runScript" -> runScript(call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "", result)
                 // بايثون مدمج: تشغيل السكريبت جوه التطبيق نفسه
                 "pyAvailable" -> result.success(PyBridge.available)
                 "pyStart" -> pyCall(result) { PyBridge.start(this, call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "") }
@@ -86,38 +84,6 @@ class MainActivity : FlutterActivity() {
             pendingLink = link; pendingApps = apps; pendingDns = dns; pendingResult = result
             startActivityForResult(prep, 100)
         } else begin(link, apps, dns, result)
-    }
-
-    private fun runScript(name: String, code: String, req: String, result: MethodChannel.Result) {
-        val safe = name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifEmpty { "script" }
-        val b64 = android.util.Base64.encodeToString(code.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-        val pip = req.trim().split(Regex("\\s+")).filter { it.matches(Regex("[A-Za-z0-9_.\\-=<>!\\[\\]]+")) }.joinToString(" ")
-        val cmd = "mkdir -p ~/shadow_scripts && echo '$b64' | base64 -d > ~/shadow_scripts/$safe.py && " +
-            "echo '$AUTODEPS_B64' | base64 -d > ~/shadow_scripts/.autodeps.py && " +
-            "(command -v python >/dev/null 2>&1 || pkg install -y python) && " +
-            (if (pip.isNotEmpty()) "pip install -q --disable-pip-version-check $pip; " else "") +
-            // بيكتشف المكتبات من الـ import وبيثبّت الناقص تلقائياً قبل التشغيل
-            "python ~/shadow_scripts/.autodeps.py ~/shadow_scripts/$safe.py; " +
-            "python ~/shadow_scripts/$safe.py; echo; echo '[انتهى التنفيذ]'; exec bash"
-        val reply = { status: String -> result.success(mapOf("status" to status, "cmd" to cmd)) }
-        try {
-            packageManager.getPackageInfo("com.termux", 0)
-        } catch (_: Throwable) { reply("no_termux"); return }
-        if (checkSelfPermission("com.termux.permission.RUN_COMMAND") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf("com.termux.permission.RUN_COMMAND"), 77)
-            reply("need_permission"); return
-        }
-        try {
-            val i = Intent().setClassName("com.termux", "com.termux.app.RunCommandService").setAction("com.termux.RUN_COMMAND")
-                .putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", cmd))
-                .putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
-                .putExtra("com.termux.RUN_COMMAND_BACKGROUND", false)
-                .putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-            reply("started")
-        } catch (e: SecurityException) { reply("no_permission") }
-        catch (e: Throwable) { reply("error: ${e.message}") }
     }
 
     private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {
@@ -204,5 +170,5 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) { -1 }
     }
 
-    private val AUTODEPS_B64 = "aW1wb3J0IGFzdCwgc3lzLCBpbXBvcnRsaWIudXRpbCwgc3VicHJvY2Vzcwp0cnk6CiAgICBzcmMgPSBvcGVuKHN5cy5hcmd2WzFdLCBlbmNvZGluZz0idXRmLTgiLCBlcnJvcnM9InJlcGxhY2UiKS5yZWFkKCkKICAgIHRyZWUgPSBhc3QucGFyc2Uoc3JjKQpleGNlcHQgU3ludGF4RXJyb3IgYXMgZToKICAgIHByaW50KCJb2KrZhtio2YrZh10g2YHZiiDYrti32KMg2YHZiiDZg9mI2K8g2KfZhNmF2YTZgToiLCBlKQogICAgc3lzLmV4aXQoMCkKbW9kcyA9IHNldCgpCmZvciBuIGluIGFzdC53YWxrKHRyZWUpOgogICAgaWYgaXNpbnN0YW5jZShuLCBhc3QuSW1wb3J0KToKICAgICAgICBmb3IgYSBpbiBuLm5hbWVzOgogICAgICAgICAgICBtb2RzLmFkZChhLm5hbWUuc3BsaXQoIi4iKVswXSkKICAgIGVsaWYgaXNpbnN0YW5jZShuLCBhc3QuSW1wb3J0RnJvbSkgYW5kIG4ubGV2ZWwgPT0gMCBhbmQgbi5tb2R1bGU6CiAgICAgICAgbW9kcy5hZGQobi5tb2R1bGUuc3BsaXQoIi4iKVswXSkKc3RkID0gc2V0KGdldGF0dHIoc3lzLCAic3RkbGliX21vZHVsZV9uYW1lcyIsICgpKSkgfCBzZXQoc3lzLmJ1aWx0aW5fbW9kdWxlX25hbWVzKQpQSVAgPSB7ImJzNCI6ICJiZWF1dGlmdWxzb3VwNCIsICJQSUwiOiAicGlsbG93IiwgInlhbWwiOiAicHl5YW1sIiwgImN2MiI6ICJvcGVuY3YtcHl0aG9uIiwgIkNyeXB0byI6ICJweWNyeXB0b2RvbWUiLAogICAgICAgInRlbGVib3QiOiAicHlUZWxlZ3JhbUJvdEFQSSIsICJ0ZWxlZ3JhbSI6ICJweXRob24tdGVsZWdyYW0tYm90IiwgImRvdGVudiI6ICJweXRob24tZG90ZW52IiwgInNrbGVhcm4iOiAic2Npa2l0LWxlYXJuIiwKICAgICAgICJzb2NrcyI6ICJQeVNvY2tzIiwgInNlcmlhbCI6ICJweXNlcmlhbCIsICJkbnMiOiAiZG5zcHl0aG9uIiwgIk9wZW5TU0wiOiAicHlPcGVuU1NMIiwgImp3dCI6ICJQeUpXVCIsICJtYWdpYyI6ICJweXRob24tbWFnaWMiLAogICAgICAgImF0dHIiOiAiYXR0cnMiLCAicGV4cGVjdCI6ICJwZXhwZWN0IiwgInBhcmFtaWtvIjogInBhcmFtaWtvIiwgInNjYXB5IjogInNjYXB5IiwgInRxZG0iOiAidHFkbSIsICJjb2xvcmFtYSI6ICJjb2xvcmFtYSJ9ClRFUk1VWCA9IHsibnVtcHkiOiAicHl0aG9uLW51bXB5IiwgInNjaXB5IjogInB5dGhvbi1zY2lweSIsICJjcnlwdG9ncmFwaHkiOiAicHl0aG9uLWNyeXB0b2dyYXBoeSIsICJseG1sIjogInB5dGhvbi1seG1sIn0KbmVlZCA9IFtdCmZvciBtIGluIHNvcnRlZChtb2RzKToKICAgIGlmIG0gaW4gc3RkOgogICAgICAgIGNvbnRpbnVlCiAgICB0cnk6CiAgICAgICAgaWYgaW1wb3J0bGliLnV0aWwuZmluZF9zcGVjKG0pIGlzIG5vdCBOb25lOgogICAgICAgICAgICBjb250aW51ZQogICAgZXhjZXB0IEV4Y2VwdGlvbjoKICAgICAgICBwYXNzCiAgICBuZWVkLmFwcGVuZChtKQppZiBuZWVkOgogICAgcHJpbnQoIlvYqtir2KjZitiqINin2YTZhdmD2KrYqNin2Kog2KrZhNmC2KfYptmK2KfZi10iLCAiLCAiLmpvaW4obmVlZCkpCiAgICBmb3IgbSBpbiBuZWVkOgogICAgICAgIGlmIG0gaW4gVEVSTVVYOgogICAgICAgICAgICBzdWJwcm9jZXNzLmNhbGwoWyJwa2ciLCAiaW5zdGFsbCIsICIteSIsIFRFUk1VWFttXV0pCiAgICAgICAgZWxzZToKICAgICAgICAgICAgc3VicHJvY2Vzcy5jYWxsKFtzeXMuZXhlY3V0YWJsZSwgIi1tIiwgInBpcCIsICJpbnN0YWxsIiwgIi1xIiwgIi0tZGlzYWJsZS1waXAtdmVyc2lvbi1jaGVjayIsIFBJUC5nZXQobSwgbSldKQo="
 }
+

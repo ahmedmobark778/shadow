@@ -16,8 +16,10 @@ dependencies:
   open_filex: ^4.5.0
   shared_preferences: ^2.2.2
   url_launcher: ^6.2.5
+  share_plus: ^10.1.4
 flutter:
   uses-material-design: true
   assets:
     - assets/images/
     - assets/server.json
+

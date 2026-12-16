@@ -58,7 +58,11 @@ class SshEngine(
         val pass = Uri.decode(enc.substringAfter(':', ""))
         val mode = u.getQueryParameter("mode") ?: "ssl"
         val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
-        val payload = u.getQueryParameter("payload") ?: ""
+        // بايلودات NetMod / HTTP Custom بتتكتب بـ + بدل المسافات (زي GET+/cdn-cgi/trace+HTTP/1.1).
+        // لو بعتناها زي ما هي، أول سطر بيطلع مش طلب HTTP صحيح والسيرفر بيرد 400 غامض.
+        val payload = normalizePayload(u.getQueryParameter("payload") ?: "")
+        // بايلود اتقصّ وهو بيتلصق: نقول السبب بالعربي بدل ما نبعت طلب مكسور
+        payloadProblem(payload)?.let { throw IllegalStateException(it) }
         val useSsl = mode == "ssl" || mode == "ssl_payload"
         val usePayload = (mode == "payload" || mode == "ssl_payload") && payload.isNotBlank()
         // نفق البروكسي بتاع Payload بس: وضع SSL لا بيستخدمه ولا بيتأثر بيه
@@ -143,13 +147,14 @@ class SshEngine(
     @Volatile private var payloadPeek = ""
     @Volatile private var payloadSent = ""
     @Volatile private var payloadUnknown = ""
+    @Volatile private var payloadFix = ""
     @Volatile private var dnsOk = 0
     @Volatile private var dnsFail = 0
     @Volatile private var dnsHit = 0
     private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val dnsLocks = ConcurrentHashMap<String, Any>()
     // بيمنع إغراق السيرفر بعشرات طلبات فتح القنوات في نفس اللحظة
-    private val openGate = Semaphore(16)
+    private val openGate = Semaphore(32)
     private val killer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r).apply { isDaemon = true } }
     private val pending = AtomicInteger(0)
     @Volatile private var openMsTotal = 0L
@@ -169,6 +174,7 @@ class SshEngine(
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
+            (if (payloadFix.isNotEmpty()) "\n$payloadFix" else "") +
             (if (payloadUnknown.isNotEmpty()) "\nتوكنات مش مدعومة: $payloadUnknown" else "") +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
@@ -280,6 +286,40 @@ class SshEngine(
 
     private fun unknownNote(unknown: List<String>): String =
         if (unknown.isEmpty()) "" else "\nتوكنات في الـ Payload مش مدعومة عندنا: " + unknown.joinToString(" ")
+
+    // NetMod / HTTP Custom بيكتبوا البايلود بـ + بدل المسافة. لو شكله كده بنحوّل الـ + لمسافات،
+    // و %2B بتفضل علامة + حقيقية. لو البايلود مكتوب بمسافات عادية بنسيبه زي ما هو.
+    private fun normalizePayload(src: String): String {
+        var t = src
+        if (t.contains('+')) {
+            val plusSpaced = Regex("(?i)^\\s*(CONNECT|GET|POST|PUT|PATCH|HEAD|OPTIONS|DELETE)\\+").containsMatchIn(t) ||
+                Regex("(?i)\\+HTTP/1\\.[01]").containsMatchIn(t)
+            if (plusSpaced) {
+                payloadFix = "الـ + في البايلود اتحوّلت لمسافات (زي ما نت مود بيكتبها)"
+                t = t.replace("%2B", "\uE000", true).replace("+", " ").replace("\uE000", "+")
+            }
+        }
+        // مسافة زيادة قبل نهاية السطر بتخلّي قيمة الهيدر مش نضيفة (زي "Host: [host] [crlf]")
+        return t.replace(Regex(" +(?=\\[crlf\\]|\\[cr\\]|\\[lf\\]|\\[split\\]|\\[instant_split\\]|\\[delay_split\\]|$)", RegexOption.IGNORE_CASE), "")
+    }
+
+    // بايلود HTTP ناقص (اتقصّ في النص) -> رسالة واضحة بدل ما نبعته ونجيب 400 من غير سبب مفهوم
+    private fun payloadProblem(src: String): String? {
+        val t = src.trim()
+        if (t.isEmpty()) return null
+        val isHttp = Regex("(?i)^\\s*(CONNECT|GET|POST|PUT|PATCH|HEAD|OPTIONS|DELETE)\\s").containsMatchIn(t)
+        if (!isHttp) return null
+        if (t.count { it == '[' } != t.count { it == ']' })
+            return "البايلود ناقص: فيه [ من غير ] ما اتقفلش. آخر جزء فيه: \"${t.takeLast(30)}\""
+        val lines = Regex("(?i)\\[crlf\\]|\\r\\n|\\n").split(t).map { it.trim() }
+        val first = lines.firstOrNull { it.isNotEmpty() } ?: ""
+        if (!Regex("(?i)^[A-Z]+\\s+\\S+\\s+HTTP/1\\.[01]$").matches(first))
+            return "البايلود مش طلب HTTP سليم.\nأول سطر لازم يكون زي: GET / HTTP/1.1\nواللي عندك بيبدأ بـ: \"${first.take(60)}\""
+        val last = lines.lastOrNull { it.isNotEmpty() } ?: ""
+        if (Regex("^[A-Za-z-]+:\\s*\\S*-$").matches(last))
+            return "البايلود ناقص: آخر سطر \"$last\" مش مكتمل، غالباً اتقصّ وهو بيتلصق.\nالزق البايلود كامل لحد آخر [crlf][crlf]، ومتسيبش آخر طلب ناقص."
+        return null
+    }
 
     // بيقسّم الـ Payload لطلبات HTTP منفصلة (سطر فاضي بين كل طلب والتاني زي NetMod / HTTP Custom).
     // لو مش HTTP بيرجّعه زي ما هو.
@@ -574,6 +614,8 @@ class SshEngine(
     private fun handle(c: Socket, s: Session) {
         try {
             c.tcpNoDelay = true
+            c.keepAlive = true
+            c.soTimeout = 60000   // مصافحة SOCKS: لو التطبيق بعت نص كلام ووقف، منسيبش ثريد معلّق للأبد
             val ci = c.getInputStream(); val co = c.getOutputStream()
             if (ci.read() != 5) { c.close(); return }
             // ci.read() بيرجّع -1 لو التطبيق قفل السوكيت، و ByteArray(-1) كان بيرمي استثناء
@@ -605,6 +647,9 @@ class SshEngine(
 
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(target); ch.setPort(port)
+            // نافذة قناة SSH الافتراضية 64KB، ودي بتسقّف السرعة على أي خط فيه latency (الموبايل).
+            // 1MB نافذة + 32KB باكيت بيدّوا سرعة أعلى بكتير على نفس الخط.
+            try { ch.setLocalWindowSizeMax(1024 * 1024); ch.setLocalWindowSize(1024 * 1024); ch.setLocalPacketSize(32 * 1024) } catch (_: Throwable) {}
             val rin = ch.inputStream; val rout = ch.outputStream
             val t0 = System.currentTimeMillis()
             pending.incrementAndGet()
@@ -623,6 +668,7 @@ class SshEngine(
             openMsTotal += System.currentTimeMillis() - t0; openCount++
             okCount++
             reply(co, 0)
+            c.soTimeout = 0   // بعد ما الاتصال اتفتح مفيش مهلة، عشان الاتصالات الساكتة ما تتقفلش
 
             // اتجاه التطبيق ← السيرفر: لازم flush بعد كل قطعة. OutputStream بتاع JSch بيجمّع البيانات في حزمة ومبيبعتهاش إلا بالـ flush،
             // وبدونه الطلبات الصغيرة (TLS ClientHello / HTTP GET) بتفضل واقفة ومفيش رد بيرجع.
@@ -657,3 +703,4 @@ class SshEngine(
         }
     }
 }
+
