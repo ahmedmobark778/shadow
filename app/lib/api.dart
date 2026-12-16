@@ -245,6 +245,37 @@ class Api {
     return body;
   }
 
+  /// رفع APK من لوحة الأدمن. بيبعت الملف خام من الديسك (stream) مش بيحمّله كله في الرام،
+  /// والسيرفر هو اللي بيقرا رقم الإصدار من جوه الملف. بيرجّع {build, version, size, sha256, url}.
+  static Future<dynamic> uploadApk(String filePath, {bool force = false, void Function(double)? onProgress}) async {
+    final f = File(filePath);
+    final len = await f.length();
+    final u = Uri.parse('$base/api/admin/apk${force ? '?force=1' : ''}');
+    final client = http.Client();
+    try {
+      final req = http.StreamedRequest('POST', u);
+      req.headers.addAll({...authHeaders, 'Content-Type': 'application/octet-stream'});
+      req.contentLength = len;
+      var sent = 0;
+      f.openRead().listen(
+        (c) { sent += c.length; onProgress?.call(len == 0 ? 1 : sent / len); req.sink.add(c); },
+        onDone: () => req.sink.close(),
+        onError: (Object e) => req.sink.addError(e),
+        cancelOnError: true,
+      );
+      final resp = await client.send(req).timeout(const Duration(minutes: 15));
+      final body = await resp.stream.bytesToString();
+      dynamic j;
+      try { j = body.isEmpty ? null : jsonDecode(body); } catch (_) { j = null; }
+      if (resp.statusCode >= 400) {
+        throw ApiException(resp.statusCode, j is Map ? '${j['error'] ?? resp.statusCode}' : '${resp.statusCode}');
+      }
+      return j;
+    } finally {
+      try { client.close(); } catch (_) {}
+    }
+  }
+
   static Future<Uint8List> fileBytes(String id) async {
     final r = await http.get(Uri.parse('$base/api/files/$id'), headers: authHeaders).timeout(const Duration(minutes: 2));
     if (r.statusCode >= 400) throw Exception('${r.statusCode}');

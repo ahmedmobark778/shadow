@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -106,6 +107,80 @@ class ShadowVpnService : VpnService() {
         }
     }
 
+    // ---------- إصلاح ذاتي للاتصال ----------
+    // لما الاتصال يفشل، بدل ما نقول "فشل" وخلاص: بنحدد السبب من نوع الاستثناء، وبنجرّب بدائل
+    // منطقية بالترتيب (من غير الطلب التمهيدي -> بايلود WebSocket -> SSL/بدون SSL على البورت التاني).
+    private data class Attempt(val label: String, val link: String)
+
+    private fun payloadReqs(p: String): List<String> =
+        p.split(Regex("(?i)\\[crlf\\]\\s*\\[crlf\\]")).map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun mkLink(u: Uri, mode: String, payload: String, port: Int): String {
+        val sb = StringBuilder("ssh://")
+        if (!u.encodedUserInfo.isNullOrEmpty()) sb.append(u.encodedUserInfo).append('@')
+        sb.append(u.host).append(':').append(port)
+        sb.append("?mode=").append(Uri.encode(mode))
+        val sni = u.getQueryParameter("sni") ?: ""
+        if (sni.isNotBlank()) sb.append("&sni=").append(Uri.encode(sni))
+        if (payload.isNotBlank()) sb.append("&payload=").append(Uri.encode(payload))
+        val proxy = u.getQueryParameter("proxy") ?: ""
+        if (proxy.contains(":")) sb.append("&proxy=").append(Uri.encode(proxy))
+        return sb.toString()
+    }
+
+    private fun buildAttempts(link: String): List<Attempt> {
+        val u = Uri.parse(link)
+        val host = u.host ?: return listOf(Attempt("الاتصال الأصلي", link))
+        val mode = u.getQueryParameter("mode") ?: "ssl"
+        val payload = u.getQueryParameter("payload") ?: ""
+        val port = if (u.port > 0) u.port else 22
+        val reqs = payloadReqs(payload)
+        val out = ArrayList<Attempt>()
+        out.add(Attempt("الاتصال الأصلي", link))
+        // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) هو اللي بيتبعت
+        if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
+        // 2) بايلود على طريقة WebSocket
+        val ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf][crlf]"
+        if (!payload.contains("websocket", true)) {
+            out.add(Attempt("بايلود WebSocket", mkLink(u, if (mode.contains("ssl")) "ssl_payload" else "payload", ws, port)))
+        }
+        // 3) بديل SSL على البورت التاني
+        val keep = payload.ifBlank { reqs.lastOrNull() ?: "" }
+        if (mode.contains("ssl")) {
+            out.add(Attempt("بدون SSL على 80", mkLink(u, if (keep.isBlank()) "direct" else "payload", keep, 80)))
+        } else {
+            out.add(Attempt("SSL على 443", mkLink(u, if (keep.isBlank()) "ssl" else "ssl_payload", keep, 443)))
+        }
+        // لو فيه تركيبة نجحت قبل كده، نبدأ بيها من المرة الجاية
+        val good = try { getSharedPreferences("shadow", MODE_PRIVATE).getString("good_plan", "") ?: "" } catch (_: Throwable) { "" }
+        val gi = out.indexOfFirst { it.label == good }
+        if (gi > 0) { val g = out.removeAt(gi); out.add(0, g) }
+        return out
+    }
+
+    private fun rememberGood(label: String) {
+        try { getSharedPreferences("shadow", MODE_PRIVATE).edit().putString("good_plan", label).apply() } catch (_: Throwable) {}
+    }
+
+    // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
+    private fun connectWithPlan(link: String): Boolean {
+        val plan = buildAttempts(link)
+        val tried = ArrayList<String>()
+        for ((i, at) in plan.withIndex()) {
+            stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
+            tried.add(at.label)
+            if (trySsh(at.link)) {
+                rememberGood(at.label)
+                if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
+                return true
+            }
+            if (fatalMsg != null) return false
+            if (i < plan.size - 1) { try { Thread.sleep(900) } catch (_: InterruptedException) {} }
+        }
+        if (tried.size > 1) lastAttempt = "$lastAttempt\nجرّبت: " + tried.joinToString("، ")
+        return false
+    }
+
     @Volatile private var allowedApps: Array<String>? = null
     @Volatile private var dnsPref: String? = null
 
@@ -120,18 +195,12 @@ class ShadowVpnService : VpnService() {
                     if (!autoReconnect) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي، أو فعّل إعادة الاتصال التلقائي عشان يوصّل أول ما الشبكة ترجع.")
                     stage = "مفيش شبكة دلوقتي، هيتوصّل أول ما ترجع"
                 } else {
-                    val maxTry = 3
-                    var attempt = 0
-                    while (!ok && attempt < maxTry) {
-                        attempt++
-                        stage = if (attempt == 1) "جاري الاتصال بالسيرفر..." else "إعادة المحاولة $attempt/$maxTry..."
-                        ok = trySsh(link)
-                        if (ok || fatalMsg != null) break
-                        if (attempt < maxTry) Thread.sleep(attempt * 2000L)   // استنى شوية عشان السيرفر ما يحظرناش لو الاتصالات سريعة ورا بعض
-                    }
-                    // مع إعادة الاتصال التلقائي: لو المحاولة الأولى فشلت (مش لسبب نهائي) نكمّل ونعيد المحاولة في الخلفية
+                    // بدل 3 محاولات متطابقة: بنجرّب الأصل + بدائل الإصلاح الذاتي (بدون الطلب التمهيدي،
+                    // WebSocket، SSL/بدون SSL على بورت تاني) وبعدها بس بنقول السبب واللي اتجرّب.
+                    ok = connectWithPlan(link)
+                    // مع إعادة الاتصال التلقائي: لو فشلت كل البدائل (مش لسبب نهائي) نكمّل ونعيد في الخلفية
                     if (!ok && (!autoReconnect || fatalMsg != null)) {
-                        throw IllegalStateException(fatalMsg ?: "$lastAttempt بعد $maxTry محاولات. غالباً الباقة خلصت أو الحساب مانع التمرير، أو الـ Payload/SNI مش مقبول.")
+                        throw IllegalStateException(fatalMsg ?: "$lastAttempt\nكل البدائل فشلت. غالباً الباقة خلصت أو الحساب مانع التمرير.")
                     }
                 }
             } else {
@@ -249,7 +318,7 @@ class ShadowVpnService : VpnService() {
                 ssh = null
                 if (!hasUnderlyingNetwork()) { stage = "مفيش شبكة، مستنّي رجوعها..."; diag = stage; continue }
                 stage = "انقطع النفق، بيعيد الاتصال..."; diag = stage
-                if (trySsh(sshLink)) { stage = "متصل"; backoff = 2000L; continue }
+                if (connectWithPlan(sshLink)) { stage = "متصل"; backoff = 2000L; continue }
                 val fm = fatalMsg
                 if (fm != null) { lastError = fm; stopAll(); return@Thread }
                 diag = "فشلت إعادة الاتصال: $lastAttempt\nمحاولة تانية بعد ${backoff / 1000} ثانية..."

@@ -1169,18 +1169,143 @@ class _StatsTabState extends State<StatsTab> {
       ['admins', 'الأدمنية', CupertinoIcons.star_fill], ['banned', 'المحظورين', CupertinoIcons.nosign],
       ['configs', 'الكونفجات', CupertinoIcons.doc_text_fill], ['servers', 'السيرفرات', CupertinoIcons.cloud_fill],
     ];
-    return GridView.count(crossAxisCount: 2, padding: const EdgeInsets.all(14), crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.35, children: [
-      for (final it in items)
-        Container(
-          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(it[2] as IconData, color: kAccent), const SizedBox(height: 4),
-            Text('${s[it[0]] ?? '-'}', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700)),
-            Text(it[1] as String, style: const TextStyle(color: CupertinoColors.systemGrey, fontSize: 13)),
-          ]),
-        ),
+    return ListView(padding: const EdgeInsets.all(14), children: [
+      GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2,
+        crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.35, children: [
+        for (final it in items)
+          Container(
+            decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(it[2] as IconData, color: kAccent), const SizedBox(height: 4),
+              Text('${s[it[0]] ?? '-'}', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700)),
+              Text(it[1] as String, style: const TextStyle(color: CupertinoColors.systemGrey, fontSize: 13)),
+            ]),
+          ),
+      ]),
+      const SizedBox(height: 16),
+      const ApkCard(),
     ]);
   }
+}
+
+// رفع نسخة التطبيق (APK) من لوحة الأدمن: السيرفر بيقرا رقم الإصدار من جوه الملف،
+// ويخدمه على /download فوراً، والتطبيق بيشوفه في /api/app-version ويعرض بانر تحديث.
+class ApkCard extends StatefulWidget { const ApkCard({super.key}); @override State<ApkCard> createState() => _ApkCardState(); }
+class _ApkCardState extends State<ApkCard> {
+  Map info = {};
+  bool busy = false, loading = true;
+  double prog = 0;
+
+  @override void initState() { super.initState(); load(); }
+
+  Future<void> load() async {
+    try {
+      final r = await Api.get('/admin/apk');
+      if (mounted) setState(() { info = r is Map ? r : {}; loading = false; });
+    } catch (e) {
+      if (mounted) setState(() => loading = false);
+      if (mounted && !Api.isNetworkError(e)) toast(context, errText(e));
+    }
+  }
+
+  String get _size { final b = info['size']; return b is int && b > 0 ? '${(b / 1048576).toStringAsFixed(1)} MB' : '-'; }
+  String get _src { final v = '${info['source'] ?? ''}'; return v == 'upload' ? 'مرفوع من هنا' : (v == 'github' ? 'من GitHub' : 'مفيش ملف'); }
+
+  Future<void> _pick() async {
+    if (busy) return;
+    try {
+      final f = await openFile(acceptedTypeGroups: [const XTypeGroup(label: 'APK', extensions: ['apk'], mimeTypes: ['application/vnd.android.package-archive'])]);
+      if (f == null) return;
+      await _upload(f.path, false);
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  Future<void> _upload(String path, bool force) async {
+    setState(() { busy = true; prog = 0; });
+    try {
+      final r = await Api.uploadApk(path, force: force, onProgress: (p) { if (mounted) setState(() => prog = p); });
+      if (!mounted) return;
+      setState(() => busy = false);
+      final m = r is Map ? r : const {};
+      toast(context, 'اترفع: إصدار ${m['version'] ?? ''} (${m['build'] ?? ''})');
+      await load();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => busy = false);
+      if (e.status == 409) {
+        final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+          title: const Text('الملف مش بتاع التطبيق ده'),
+          content: Text('${e.message}'),
+          actions: [
+            CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('ألغيت')),
+            CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('ارفع على أي حال')),
+          ]));
+        if (ok == true) await _upload(path, true);
+      } else { toast(context, e.message); }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => busy = false);
+      toast(context, Api.isNetworkError(e) ? 'الرفع اتقطع: اتأكد من النت وجرّب تاني' : errText(e));
+    }
+  }
+
+  Future<void> _remove() async {
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('تشيل النسخة المرفوعة؟'),
+      content: const Text('الرابط /download هيقف لحد ما ترفع نسخة تانية.'),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('لأ')),
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('شيلها')),
+      ]));
+    if (ok != true) return;
+    try { await Api.del('/admin/apk'); await load(); if (mounted) toast(context, 'اتشالت'); }
+    catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  @override
+  Widget build(BuildContext c) => Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Icon(CupertinoIcons.device_phone_portrait, color: kAccent, size: 20),
+        const SizedBox(width: 8),
+        const Text('نسخة التطبيق (APK)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+        const Spacer(),
+        if (loading) const CupertinoActivityIndicator(radius: 8),
+      ]),
+      const SizedBox(height: 10),
+      _row('الإصدار', (info['build'] ?? 0) == 0 ? 'مفيش نسخة على السيرفر' : '${info['version'] ?? ''} • build ${info['build']}'),
+      _row('الحجم', _size),
+      _row('المصدر', _src),
+      if ('${info['package'] ?? ''}'.isNotEmpty) _row('الحزمة', '${info['package']}'),
+      if (busy) Padding(padding: const EdgeInsets.only(top: 10), child: Column(children: [
+        ClipRRect(borderRadius: BorderRadius.circular(6), child: Container(height: 6, color: CupertinoColors.systemGrey.withOpacity(0.25),
+          child: FractionallySizedBox(alignment: Alignment.centerLeft,
+            widthFactor: (prog <= 0 ? 0.04 : prog).clamp(0.04, 1.0).toDouble(),
+            child: Container(color: kAccent)))),
+        const SizedBox(height: 6),
+        Text('بيترفع... ${(prog * 100).toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+      ])),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: CupertinoButton(
+          padding: const EdgeInsets.symmetric(vertical: 10), color: kAccent, borderRadius: BorderRadius.circular(12),
+          onPressed: busy ? null : _pick, child: const Text('ارفع APK جديد'))),
+        if ('${info['source'] ?? ''}' == 'upload') ...[
+          const SizedBox(width: 8),
+          CupertinoButton(padding: const EdgeInsets.symmetric(vertical: 10), onPressed: busy ? null : _remove, child: const Text('شيل')),
+        ],
+      ]),
+      const Padding(padding: EdgeInsets.only(top: 8), child: Text('السيرفر بيقرا رقم الإصدار من جوه الـ APK، ويخدمه على /download فوراً. مفيش أي توكن مطلوب.',
+        style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+    ]),
+  );
+
+  Widget _row(String k, String v) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Row(children: [
+    SizedBox(width: 70, child: Text(k, style: const TextStyle(fontSize: 12.5, color: CupertinoColors.systemGrey))),
+    Expanded(child: Text(v, style: const TextStyle(fontSize: 12.5))),
+  ]));
 }
 
 class CrudList extends StatefulWidget {

@@ -26,6 +26,10 @@ jobs:
         with:
           channel: stable
           cache: true          # بيوفر دقايق في كل بناء
+      # Chaquopy بيعتمد على بايثون الماكينة وقت البناء (buildPython) ولازم تكون نفس نسخة التطبيق
+      # (3.12). لو نسخة الـ runner اتغيّرت، البناء بيفشل، فبنثبّتها هنا.
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - name: Download native libs (Xray AAR + hev tunnel)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +118,7 @@ jobs:
                 --notes "Android release signing key. Keep this repository private." --prerelease
             fi
           fi
-      # بنجرّب Chaquopy (بايثون جوه التطبيق) بأحدث نسخة متوافقة مع Gradle؛ لو كلها فشلت بنبني من غير بايثون عشان البناء ما يقفش
+      # بنجرّب Chaquopy (بايثون جوه التطبيق) بأحدث نسخة متوافقة، ولو كلها فشلت بنبني من غيره عشان البناء ما يقفش
       - name: Build (with embedded Python, fallback without)
         env:
           KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
@@ -123,29 +127,50 @@ jobs:
           chmod +x setup_android.sh
           built=0
           : > /tmp/py_summary.md
-          for PYV in 17.0.0 16.1.0 16.0.0 none; do
-            echo "::group::Build attempt: embedded Python = $PYV"
+          # Flutter 3.50 بيفرض AGP 9.1.1. Chaquopy 16.x بيدعم لحد AGP 8.13 بس (فشل مضمون)،
+          # و 17.1 / 17.2 هما اللي بيدعموا AGP 9.x. وكمان بايثون 3.12 مالوش نسخة 32-bit خالص،
+          # فأي محاولة بتطلب armeabi-v7a بتفشل -> الـ ABI بقى arm64-v8a بس.
+          # كل محاولة = نسخة Chaquopy : مجموعة المكتبات (full = القائمة كلها، core = pure-python بس).
+          # لو مكتبة native مش ليها wheel للأندرويد، محاولة full بتفشل وبنعيد بـ core عشان
+          # بايثون نفسه يفضل شغال بدل ما البناء كله يرجع من غيره.
+          for ATT in 17.2.0:full 17.2.0:core 17.1.0:core none:core; do
+            PYV="${ATT%%:*}"; TIER="${ATT##*:}"
+            echo "::group::Build attempt: Chaquopy $PYV / requirements $TIER"
             rm -rf app/android
-            LOG="/tmp/attempt_$PYV.log"
+            LOG="/tmp/attempt_${PYV}_${TIER}.log"
+            if [ "$PYV" = "none" ]; then TP="android-arm64,android-arm"; else TP="android-arm64"; fi
             # ملاحظة: set -e جوه ( ) مستخدمة كشرط if بيتجاهله bash، فبنربط بـ && عشان فشل
             # setup_android.sh يوقف المحاولة فعلاً بدل ما نكمّل على مشروع ناقص
-            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh && cd app && flutter build apk --release --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
+            if ( set -e; CHAQUOPY_VERSION=$PYV SHADOW_PY_TIER=$TIER ./setup_android.sh && echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || grep -m1 'com.android.application' app/android/settings.gradle 2>/dev/null)" && cd app && flutter build apk --release --target-platform $TP --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
               tail -n 25 "$LOG"; echo "::endgroup::"
               built=1
               if [ "$PYV" = "none" ]; then
                 echo "::warning::اتبنى من غير بايثون المدمج"
                 echo "### ⚠️ اتبنى من غير بايثون المدمج (كل نسخ Chaquopy فشلت)" >> /tmp/py_summary.md
               else
-                echo "### ✅ بايثون المدمج شغال (Chaquopy $PYV)" >> /tmp/py_summary.md
+                echo "::warning::بايثون المدمج شغال: Chaquopy $PYV / $TIER"
+                echo "### ✅ بايثون المدمج شغال — Chaquopy $PYV، مكتبات: $TIER" >> /tmp/py_summary.md
+                if [ "$TIER" = "core" ]; then
+                  echo "" >> /tmp/py_summary.md
+                  echo "> المكتبات اللي فيها كود native اتشالت عشان البناء ينجح. شوف لوج محاولة full تحت لتعرف أنهي واحدة فشلت." >> /tmp/py_summary.md
+                fi
               fi
               break
             fi
             tail -n 60 "$LOG"; echo "::endgroup::"
             {
-              echo "#### ❌ Chaquopy $PYV فشل"
+              echo "#### ❌ Chaquopy $PYV / $TIER فشل"
               echo '```'
               grep -m1 -A8 "What went wrong" "$LOG" || grep -m6 -iE "error|exception|patch_python|FAILURE" "$LOG" || tail -n 8 "$LOG"
               echo '```'
+              if grep -qiE "Could not find a version|No matching distribution" "$LOG"; then
+                echo "" >> /tmp/py_summary.md
+                echo "> مكتبة مش ليها نسخة للأندرويد: \`$(grep -m1 -iE 'Could not find a version|No matching distribution' "$LOG" | cut -c1-160)\`" >> /tmp/py_summary.md
+              fi
+              if grep -qiE "not supported|unsupported|Android Gradle plugin|AGP" "$LOG"; then
+                echo "" >> /tmp/py_summary.md
+                echo "> غالباً تعارض نسخ: Chaquopy $PYV مش متوافق مع AGP اللي Flutter 3.50 بيفرضه (9.1.1)." >> /tmp/py_summary.md
+              fi
             } >> /tmp/py_summary.md
           done
           cat /tmp/py_summary.md >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -232,12 +257,14 @@ jobs:
 
       # لو البناء فشل: ارفع اللوجات عشان تعرف السبب من الموبايل
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()              # بنرفعها كمان لما البناء ينجح من غير بايثون، عشان نعرف Chaquopy فشل ليه
         continue-on-error: true   # لو الكوتة خلصت ما نضيّعش رسالة الفشل الحقيقية
         with:
           name: build-logs
+          retention-days: 1
           path: |
             /tmp/attempt_*.log
+            /tmp/py_summary.md
             /tmp/py_summary.md
           if-no-files-found: ignore
           retention-days: 3

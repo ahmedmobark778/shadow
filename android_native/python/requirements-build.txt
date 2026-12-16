@@ -1,5 +1,18 @@
-# مكتبات بايثون بتتضمّن جوه الـ APK وقت البناء (تشتغل فوراً من غير نت).
-# أي مكتبة pure-python تانية بيتم تنزيلها تلقائياً وقت التشغيل.
-# المكتبات اللي فيها كود native (numpy, pillow, lxml, cryptography...) لازم تتضاف هنا عشان تشتغل.
+# المكتبات اللي بتتحقن جوه الـ APK وقت البناء (تشتغل من غير نت).
+# أي مكتبة هنا لازم يكون ليها wheel متوافق مع أندرويد + بايثون 3.12 + arm64-v8a.
+# الـ pure-python بتتنزّل من PyPI عادي. اللي فيها كود native لازم تكون في مستودع Chaquopy
+# (https://chaquo.com/pypi-13.1/) — لو مش موجودة، البناء بيفشل وبنرجع لمجموعة core تلقائياً.
 requests
+urllib3
 certifi
+aiohttp
+beautifulsoup4
+lxml
+pillow
+pycryptodome
+rich
+colorama
+tqdm
+pyyaml
+telethon
+python-telegram-bot

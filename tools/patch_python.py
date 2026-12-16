@@ -2,9 +2,34 @@
 """بيفعّل Chaquopy (بايثون جوه التطبيق) في مشروع أندرويد المتولّد. الاستخدام: patch_python.py <chaquopy_version> <root>"""
 import re, sys, os
 ver, root = sys.argv[1], sys.argv[2]
-PY_VER = "3.12"
-reqs = [l.strip() for l in open(os.path.join(root, "android_native/python/requirements-build.txt"), encoding="utf-8")
+
+# مدى نسخ بايثون اللي كل إصدار Chaquopy بيدعمها (من chaquo.com/chaquopy/doc/current/versions.html).
+# لو حطينا نسخة برّه المدى الـ Gradle بيفشل برسالة "Python version not supported".
+PY_TABLE = {"15": ("3.8", "3.12"), "16": ("3.8", "3.13"), "17": ("3.10", "3.15")}
+
+
+def _t(v):
+    return tuple(int(x) for x in v.split(".")[:2])
+
+
+def pick_py(version):
+    want = os.environ.get("CHAQUOPY_PYTHON", "3.12")
+    lo, hi = PY_TABLE.get(version.split(".")[0], ("3.8", "3.15"))
+    return want if _t(lo) <= _t(want) <= _t(hi) else hi
+
+
+PY_VER = pick_py(ver)
+# مهم: Chaquopy بيوفّر armeabi-v7a (32-bit) لبايثون 3.11 وأقدم بس. من 3.12 مفيش نسخة 32-bit،
+# ولو طلبنا armeabi-v7a مع 3.12 الـ plugin بيفشل والبناء كله بيقع -> بنرجع من غير بايثون.
+ABIS = ["arm64-v8a"] if _t(PY_VER) >= (3, 12) else ["arm64-v8a", "armeabi-v7a"]
+print("Chaquopy %s -> python %s, abis %s" % (ver, PY_VER, ",".join(ABIS)))
+TIER = (os.environ.get("SHADOW_PY_TIER") or "full").strip() or "full"
+REQ_PATH = os.path.join(root, "android_native/python", "requirements-core.txt" if TIER == "core" else "requirements-build.txt")
+if not os.path.exists(REQ_PATH):
+    REQ_PATH = os.path.join(root, "android_native/python/requirements-build.txt")
+reqs = [l.strip() for l in open(REQ_PATH, encoding="utf-8")
         if l.strip() and not l.strip().startswith("#")]
+print("requirements tier %s -> %s (%d)" % (TIER, os.path.basename(REQ_PATH), len(reqs)))
 
 # 1) تعريف الـ plugin (settings أو build.gradle الجذر)
 done = False
@@ -59,10 +84,10 @@ chaquopy {
 }
 android {
     defaultConfig {
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += listOf(%s) }
     }
 }
-''' % (PY_VER, installs)
+''' % (PY_VER, installs, ", ".join('"%s"' % a for a in ABIS))
     else:
         installs = "\n".join('            install "%s"' % r for r in reqs)
         blk = '''
@@ -77,9 +102,9 @@ chaquopy {
 }
 android {
     defaultConfig {
-        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }
+        ndk { abiFilters %s }
     }
 }
-''' % (PY_VER, installs)
+''' % (PY_VER, installs, ", ".join('"%s"' % a for a in ABIS))
     open(g, "w", encoding="utf-8").write(s + blk)
 print("Chaquopy %s enabled (python %s, pip: %s)" % (ver, PY_VER, ", ".join(reqs)))

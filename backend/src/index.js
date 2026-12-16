@@ -67,7 +67,7 @@ setInterval(() => { const n = Date.now(); for (const k of Object.keys(pending)) 
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
-const BACKEND_VERSION = '2026-12-16.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
+const BACKEND_VERSION = '2026-12-16.2';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
 const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 // رؤوس أمان + تحديد معدل الطلبات (حماية من التخمين والإغراق)
 app.use((req, res, next) => {
@@ -99,17 +99,27 @@ app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'scriptRun', 'apk', 'appVersion'] }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
 // الرابط اللي تبعته لأي حد:  <عنوان السيرفر>/get
-// الـ APK بيتقدّم من public/shadow-tunnel.apk (ارفعه من لوحة الاستضافة)، أو يتسحب تلقائياً من GitHub Releases
-// لو ضبطت GH_REPO و GH_TOKEN (توكن fine-grained بصلاحية Contents: Read-only على الريبو ده بس).
+// المصدر الرسمي بقى: ملف بترفعه من لوحة الأدمن (POST /api/admin/apk) — السيرفر بيقرا منه رقم الإصدار
+// الحقيقي (versionCode/versionName) من جوه الـ APK نفسه، ويخزّنه ويخدمه على /download فوراً.
+// البديل: السحب من GitHub Releases، بس لو مفيش ملف مرفوع و GH_REPO/GH_TOKEN مضبوطين.
 const { Readable } = require('stream');
+const { readApkInfo } = require('./apk');
 const PUB_DIR = _p.join(__dirname, '..', 'public');
 const APK_FILE = _p.join(PUB_DIR, 'shadow-tunnel.apk');
 const APK_META = _p.join(PUB_DIR, 'apk.meta.json');
+const APP_PACKAGE = process.env.APP_PACKAGE || 'com.shadow.shadow_terminal_plus';
+const MAX_APK = 200 * 1024 * 1024;
+const readMeta = () => { try { return JSON.parse(_fs.readFileSync(APK_META, 'utf8')) || {}; } catch { return {}; } };
+const writeMeta = m => { _fs.mkdirSync(PUB_DIR, { recursive: true }); _fs.writeFileSync(APK_META, JSON.stringify(m)); };
+
 let ghCheck = { at: 0, asset: null }, ghBusy = null;
 
 async function syncApkFromGithub() {
   const repo = process.env.GH_REPO, tok = process.env.GH_TOKEN;
   if (!repo || !tok) return;
+  // ملف مرفوع من لوحة الأدمن ليه الأولوية دايماً، ومفيش حاجة تغلبه
+  const cur = readMeta();
+  if (cur.source === 'upload' && _fs.existsSync(APK_FILE)) return;
   const H = { Authorization: `Bearer ${tok}`, 'User-Agent': 'shadow-tunnel', Accept: 'application/vnd.github+json' };
   if (Date.now() - ghCheck.at > 5 * 60e3 || !ghCheck.asset) {
     const r = await fetch(`https://api.github.com/repos/${repo}/releases/tags/latest`, { headers: H });
@@ -118,9 +128,9 @@ async function syncApkFromGithub() {
     ghCheck = { at: Date.now(), build: +((/build\s*(\d+)/i.exec(rel.name || '') || [])[1] || 0), asset: (rel.assets || []).find(a => /\.apk$/i.test(a.name)) || null };
   }
   const a = ghCheck.asset; if (!a) throw new Error('no apk in latest release');
-  let meta = {}; try { meta = JSON.parse(_fs.readFileSync(APK_META, 'utf8')); } catch {}
+  const meta = readMeta();
   if (meta.id === a.id && _fs.existsSync(APK_FILE)) {                // آخر نسخة موجودة عندنا
-    if ((meta.build || 0) !== (ghCheck.build || 0)) { meta.build = ghCheck.build || 0; try { _fs.writeFileSync(APK_META, JSON.stringify(meta)); } catch {} }
+    if ((meta.build || 0) !== (ghCheck.build || 0)) { meta.build = ghCheck.build || 0; writeMeta(meta); }
     return;
   }
   _fs.mkdirSync(PUB_DIR, { recursive: true });
@@ -129,16 +139,19 @@ async function syncApkFromGithub() {
   const tmp = APK_FILE + '.part';
   await new Promise((ok, no) => { const w = _fs.createWriteStream(tmp); Readable.fromWeb(r.body).pipe(w); w.on('finish', ok); w.on('error', no); });
   _fs.renameSync(tmp, APK_FILE);
-  _fs.writeFileSync(APK_META, JSON.stringify({ id: a.id, size: a.size, updated: a.updated_at, build: ghCheck.build || 0 }));
+  writeMeta({ id: a.id, size: a.size, updated: a.updated_at, build: ghCheck.build || 0, source: 'github' });
 }
 const ensureApk = () => (ghBusy ||= syncApkFromGithub().finally(() => { ghBusy = null; }));
 
 const apkInfo = () => {
-  let build = 0;
-  try { build = +JSON.parse(_fs.readFileSync(APK_META, 'utf8')).build || 0; } catch {}
+  const m = readMeta();
+  let build = +m.build || 0;
   if (!build) { try { build = +JSON.parse(_fs.readFileSync(_p.join(PUB_DIR, 'version.json'), 'utf8')).build || 0; } catch {} }
   let size = 0; try { size = _fs.statSync(APK_FILE).size; } catch {}
-  return { build, size };
+  return {
+    build, version: m.version || '', size, sha256: m.sha256 || '', package: m.package || '',
+    source: m.source || (size ? 'file' : ''), updated: m.at || m.updated || 0,
+  };
 };
 // التطبيق بيسأل هنا: فيه نسخة أحدث؟
 app.get('/api/app-version', async (req, res) => {
@@ -155,7 +168,7 @@ app.get('/download', async (req, res) => {
 
 app.get('/get', (req, res) => {
   let size = '', date = '';
-  const ver = apkInfo().build;
+  const ai = apkInfo(); const ver = ai.build; const vname = ai.version;
   try { const st = _fs.statSync(APK_FILE); size = (st.size / 1048576).toFixed(0) + ' MB'; date = st.mtime.toISOString().slice(0, 10); } catch {}
   res.type('html').send(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Shadow Tunnel</title>
@@ -170,7 +183,7 @@ app.get('/get', (req, res) => {
 <div style="font-size:54px">🛡️</div><h1>Shadow Tunnel</h1>
 <p>نفق SSH و V2Ray وتسريع ألعاب، بيشتغل من غير نت بعد أول تحميل للملفات.</p>
 <a class="b" href="/download">⬇️ تحميل التطبيق (APK)</a>
-<div class="m">${size ? `${ver ? 'الإصدار 1.0.' + ver + ' • ' : ''}الحجم ${size} • آخر تحديث ${date}` : 'أندرويد 7 أو أحدث'}</div>
+<div class="m">${size ? `${(vname || ver) ? 'الإصدار ' + (vname || ('1.0.' + ver)) + ' • ' : ''}الحجم ${size} • آخر تحديث ${date}` : 'أندرويد 7 أو أحدث'}</div>
 <ol><li>نزّل الملف وافتحه.</li><li>لو طلب إذن "مصادر غير معروفة" فعّله لمتصفحك.</li><li>اضغط تثبيت، وبعدها سجّل دخولك بتليجرام مرة واحدة.</li></ol>
 </div></body></html>`);
 });
@@ -557,6 +570,57 @@ app.delete('/api/chat/:id', auth, (req, res) => {
 
 // ---------- أدمين ----------
 const A = express.Router(); A.use(auth, adminOnly); app.use('/api/admin', A);
+// ---------- رفع الـ APK من لوحة الأدمن: بيقرا الإصدار الحقيقي ويخدمه على /download ----------
+A.get('/apk', (req, res) => { const i = apkInfo(); res.json({ ...i, url: '/download', expectPackage: APP_PACKAGE }); });
+
+A.post('/apk', (req, res) => {
+  _fs.mkdirSync(PUB_DIR, { recursive: true });
+  const tmp = APK_FILE + '.part';
+  const hash = crypto.createHash('sha256');
+  let size = 0, done = false;
+  const stop = (code, msg) => {
+    if (done) return; done = true;
+    try { _fs.unlinkSync(tmp); } catch {}
+    res.status(code).json({ error: msg });
+  };
+  const w = _fs.createWriteStream(tmp);
+  req.on('data', c => {
+    size += c.length;
+    if (size > MAX_APK) { stop(413, 'الملف أكبر من 200 ميجا'); req.destroy(); return; }
+    hash.update(c);
+  });
+  req.on('aborted', () => stop(400, 'الرفع اتقطع في النص'));
+  w.on('error', () => stop(500, 'مقدرتش أكتب الملف على السيرفر'));
+  w.on('finish', () => {
+    if (done) return;
+    if (!size) return stop(400, 'مفيش ملف في الطلب');
+    let info;
+    try { info = readApkInfo(tmp); }
+    catch (e) { return stop(400, e.message); }
+    if (!info.versionCode) return stop(400, 'مقدرتش أقرا رقم الإصدار (versionCode) من جوه الـ APK');
+    const force = String(req.query.force || '') === '1';
+    if (info.package !== APP_PACKAGE && !force) {
+      return stop(409, `الملف ده حزمته "${info.package}" مش "${APP_PACKAGE}". لو متأكد إنه الصح ارفعه تاني مع ?force=1`);
+    }
+    const sha256 = hash.digest('hex');
+    done = true;
+    try { _fs.renameSync(tmp, APK_FILE); } catch (e) { return res.status(500).json({ error: 'مقدرتش أحفظ الملف: ' + e.message }); }
+    writeMeta({ build: info.versionCode, version: info.versionName, package: info.package, size, sha256, at: Date.now(), source: 'upload' });
+    ghCheck = { at: 0, asset: null };   // عشان السحب من GitHub ما يلمسش الملف المرفوع
+    console.log(`[apk] اترفع إصدار ${info.versionName} (${info.versionCode}) • ${info.package} • ${(size / 1048576).toFixed(1)}MB`);
+    res.json({ ok: true, build: info.versionCode, version: info.versionName, package: info.package, size, sha256, url: '/download' });
+  });
+  req.pipe(w);
+});
+
+A.delete('/apk', (req, res) => {
+  const m = readMeta();
+  if (m.source !== 'upload') return res.status(400).json({ error: 'مفيش ملف مرفوع من لوحة الأدمن تشيله' });
+  try { _fs.unlinkSync(APK_FILE); } catch {}
+  try { _fs.unlinkSync(APK_META); } catch {}
+  res.json({ ok: true });
+});
+
 A.get('/stats', (req, res) => res.json({
   users: db.users.length, admins: db.users.filter(u => roleOf(u.telegramId) === 'admin').length,
   banned: db.users.filter(isBanned).length, configs: db.configs.length, servers: db.servers.length, hosts: db.hosts.length,

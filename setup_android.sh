@@ -8,7 +8,7 @@ KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): CHAQUOPY_VERSION=none يعني بدونه (بنستخدم PyBridgeStub)
-PYV="${CHAQUOPY_VERSION:-16.1.0}"
+PYV="${CHAQUOPY_VERSION:-17.2.0}"
 rm -f "$KDIR/PyBridge.kt"
 if [ "$PYV" != "none" ]; then
   sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridge.kt" > "$KDIR/PyBridge.kt"
