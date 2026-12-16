@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/cupertino.dart' hide Text;
@@ -1596,6 +1597,17 @@ class _ScriptsPageState extends State<ScriptsPage> {
   }
 
   Future<void> _run(Map sc) async {
+    bool py = false;
+    try { py = await ch.invokeMethod('pyAvailable') == true; } catch (_) {}
+    if (py) {
+      if (mounted) Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ScriptConsolePage(script: sc)));
+      return;
+    }
+    if (mounted) toast(context, 'بايثون المدمج مش متاح في النسخة دي، هجرّب Termux.');
+    await _runTermux(sc);
+  }
+
+  Future<void> _runTermux(Map sc) async {
     try {
       final r = await ch.invokeMethod('runScript', {'name': '${sc['name']}', 'code': '${sc['code']}', 'req': '${sc['req'] ?? ''}'});
       final st = r is Map ? '${r['status']}' : 'error';
@@ -1622,9 +1634,10 @@ class _ScriptsPageState extends State<ScriptsPage> {
 
   Future<void> _open(Map sc) async {
     final r = await sheet<String>(context, '${sc['name']}', [
-      const MapEntry('تشغيل في Termux', 'run'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
+      const MapEntry('تشغيل', 'run'), const MapEntry('تشغيل في Termux', 'termux'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
     ]);
     if (r == 'run') { await _run(sc); }
+    else if (r == 'termux') { await _runTermux(sc); }
     else if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
     else if (r == 'view' && mounted) {
       showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
@@ -1657,6 +1670,145 @@ class _ScriptsPageState extends State<ScriptsPage> {
                       ]),
                     ])),
                   ])),
+      );
+}
+
+
+// ---------- كونسول تشغيل بايثون جوه التطبيق ----------
+class ScriptConsolePage extends StatefulWidget {
+  final Map script;
+  const ScriptConsolePage({super.key, required this.script});
+  @override
+  State<ScriptConsolePage> createState() => _ScriptConsolePageState();
+}
+
+class _ScriptConsolePageState extends State<ScriptConsolePage> {
+  static const ch = MethodChannel('shadow/vpn');
+  final scroll = ScrollController();
+  final input = TextEditingController();
+  String? id;
+  String out = '';
+  int seq = 0;
+  bool done = false, starting = true;
+  dynamic exitCode;
+  List report = [];
+  Timer? timer;
+  String? fatal;
+
+  @override
+  void initState() { super.initState(); _start(); }
+  @override
+  void dispose() { timer?.cancel(); if (id != null && !done) ch.invokeMethod('pyStop', {'id': id}).catchError((_) {}); scroll.dispose(); input.dispose(); super.dispose(); }
+
+  Future<void> _start() async {
+    timer?.cancel();
+    setState(() { out = ''; seq = 0; done = false; starting = true; exitCode = null; report = []; fatal = null; });
+    try {
+      final r = await ch.invokeMethod('pyStart', {'name': '${widget.script['name']}', 'code': '${widget.script['code']}', 'req': '${widget.script['req'] ?? ''}'});
+      id = '$r';
+      setState(() => starting = false);
+      timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
+    } on PlatformException catch (e) {
+      setState(() { starting = false; done = true; fatal = e.code == 'PY_UNAVAILABLE' ? 'التطبيق ده اتبنى من غير بايثون المدمج. استخدم "تشغيل في Termux" من قايمة الملف.' : 'فشل بدء بايثون: ${e.message}'; });
+    } catch (e) {
+      setState(() { starting = false; done = true; fatal = errText(e); });
+    }
+  }
+
+  bool _polling = false;
+  Future<void> _poll() async {
+    if (_polling || id == null) return;
+    _polling = true;
+    try {
+      final raw = await ch.invokeMethod('pyPoll', {'id': id, 'since': seq});
+      final d = jsonDecode('$raw') as Map;
+      if (!mounted) return;
+      final t = '${d['text'] ?? ''}';
+      final fin = d['done'] == true;
+      if (t.isNotEmpty || fin) {
+        setState(() {
+          out += t; seq = (d['seq'] as num).toInt();
+          if (fin) { done = true; exitCode = d['exit']; report = (d['report'] as List?) ?? []; }
+        });
+        if (fin) { timer?.cancel(); _saveReport(); }
+        WidgetsBinding.instance.addPostFrameCallback((_) { if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent); });
+      }
+    } catch (_) {} finally { _polling = false; }
+  }
+
+  Future<void> _saveReport() async {
+    try {
+      final old = await Api.cacheGet('/py_reports');
+      final list = old is List ? List.from(old) : [];
+      list.insert(0, {'name': '${widget.script['name']}', 'at': DateTime.now().toIso8601String(), 'exit': exitCode, 'report': report});
+      await Api.cacheSet('/py_reports', list.take(30).toList());
+    } catch (_) {}
+  }
+
+  Future<void> _send() async {
+    final t = input.text;
+    if (id == null || done) return;
+    input.clear();
+    try { await ch.invokeMethod('pySend', {'id': id, 'text': t}); } catch (_) {}
+  }
+
+  Future<void> _stop() async { if (id != null) { try { await ch.invokeMethod('pyStop', {'id': id}); } catch (_) {} } }
+
+  (IconData, Color) _icon(String t) {
+    switch (t) {
+      case 'fix': return (CupertinoIcons.wrench_fill, kGreen);
+      case 'error': return (CupertinoIcons.xmark_octagon_fill, kRed);
+      case 'warn': return (CupertinoIcons.exclamationmark_triangle_fill, const Color(0xFFFF9F0A));
+      case 'ok': return (CupertinoIcons.checkmark_seal_fill, kGreen);
+      default: return (CupertinoIcons.info_circle_fill, kAccent);
+    }
+  }
+
+  Widget _reportCard() {
+    if (!done || report.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8), padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: const Color(0xFF1C1C1E), borderRadius: BorderRadius.circular(14)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Text('تقرير التشغيل', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Spacer(),
+          CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.doc_on_doc, size: 18),
+              onPressed: () { Clipboard.setData(ClipboardData(text: report.map((e) => '[${e['t']}] ${e['msg']}').join('\n\n'))); toast(context, 'اتنسخ التقرير'); }),
+        ]),
+        for (final e in report)
+          Padding(padding: const EdgeInsets.only(top: 8), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(_icon('${e['t']}').$1, size: 18, color: _icon('${e['t']}').$2),
+            const SizedBox(width: 8),
+            Expanded(child: Text('${e['msg']}', style: const TextStyle(fontSize: 13))),
+          ])),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: CupertinoNavigationBar(
+          middle: Text('${widget.script['name']}'),
+          leading: CupertinoButton(padding: EdgeInsets.zero, onPressed: () { Clipboard.setData(ClipboardData(text: out)); toast(context, 'اتنسخ الخرج'); }, child: const Icon(CupertinoIcons.doc_on_doc, size: 20)),
+          trailing: done
+              ? CupertinoButton(padding: EdgeInsets.zero, onPressed: _start, child: const Icon(CupertinoIcons.arrow_clockwise))
+              : CupertinoButton(padding: EdgeInsets.zero, onPressed: _stop, child: const Icon(CupertinoIcons.stop_circle_fill, color: kRed)),
+        ),
+        child: SafeArea(child: Column(children: [
+          Expanded(child: starting
+              ? const Center(child: CupertinoActivityIndicator())
+              : ListView(controller: scroll, padding: const EdgeInsets.all(12), children: [
+                  if (fatal != null) Text(fatal!, style: const TextStyle(color: kRed)),
+                  Directionality(textDirection: TextDirection.ltr, child: RichText(text: TextSpan(text: out, style: CupertinoTheme.of(c).textTheme.textStyle.copyWith(fontFamily: 'monospace', fontSize: 12.5, height: 1.35)))),
+                  if (!done) const Padding(padding: EdgeInsets.only(top: 8), child: CupertinoActivityIndicator(radius: 8)),
+                ])),
+          _reportCard(),
+          if (!done) Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 10), child: Row(children: [
+            Expanded(child: CupertinoTextField(controller: input, placeholder: 'إدخال للسكريبت (input) ...', onSubmitted: (_) => _send(), textDirection: TextDirection.ltr)),
+            CupertinoButton(padding: const EdgeInsets.only(left: 8), onPressed: _send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 30)),
+          ])),
+        ])),
       );
 }
 

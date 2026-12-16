@@ -77,8 +77,6 @@ jobs:
           grep -x 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
           grep -vx 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
           echo "detected JNI classes:"; cat native/tproxy_class.txt
-      - name: Setup android project
-        run: chmod +x setup_android.sh && ./setup_android.sh
       - name: Signing key (stable across builds)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,11 +102,25 @@ jobs:
                 --notes "Android release signing key. Keep this repository private." --prerelease
             fi
           fi
-      - name: Build
+      # بنجرّب Chaquopy (بايثون جوه التطبيق) بأحدث نسخة متوافقة مع Gradle؛ لو كلها فشلت بنبني من غير بايثون عشان البناء ما يقفش
+      - name: Build (with embedded Python, fallback without)
         env:
           KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
-        run: cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
+        run: |
+          chmod +x setup_android.sh
+          built=0
+          for PYV in 17.0.0 16.1.0 16.0.0 none; do
+            echo "::group::Build attempt: embedded Python = $PYV"
+            rm -rf app/android
+            if CHAQUOPY_VERSION=$PYV ./setup_android.sh && (cd app && flutter build apk --release --no-shrink --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}); then
+              built=1; echo "::endgroup::"
+              if [ "$PYV" = "none" ]; then echo "::warning::اتبنى من غير بايثون المدمج (Chaquopy مش متوافق مع نسخة Gradle الحالية)"; else echo "Embedded Python OK (Chaquopy $PYV)"; fi
+              break
+            fi
+            echo "::endgroup::"
+          done
+          [ "$built" = 1 ]
       - name: Show APK signature
         continue-on-error: true
         run: |

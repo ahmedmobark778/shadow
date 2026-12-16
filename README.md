@@ -79,3 +79,11 @@ flutter pub get && flutter run
 - `tools/gen_tproxy.py` بيقرا جدول الدوال من `hev-jni.c` ويولّد كلاس Java `TProxyService` مطابق للمكتبة بالتعريف، فمفيش `JNI_ERR`.
 - لو بناء السورس فشل لأي سبب، الـ workflow بيرجع للمكتبة الجاهزة (ممكن تفشل على بعض الإصدارات).
 - الـ APK الناتج بيتحمّل من Actions ← artifact اسمه `shadow-apk`.
+
+
+## بايثون مدمج داخل التطبيق (بدل Termux)
+- السكريبتات بتشتغل جوه التطبيق نفسه عن طريق Chaquopy: زر التشغيل بيفتح كونسول فيه الخرج ومكان للـ input وزر إيقاف.
+- **إصلاح تلقائي + تقرير**: المكتبات الناقصة (pure-python) بتتنزل لوحدها، Tab/مسافات، علامات تنصيص منسوخة من الشات، print بصيغة Python 2، مسارات Termux، شهادات SSL، وأوامر `pip install` جوه السكريبت. وأي خطأ تاني بيتفسّر بالعربي مع رقم السطر.
+- مكتبات native (numpy, pillow, lxml...) لازم تتضاف في `android_native/python/requirements-build.txt` وتعيد البناء.
+- الـ workflow بيجرّب أكتر من نسخة Chaquopy، ولو مفيش متوافقة بيبني من غير بايثون (والتطبيق بيرجع لـ Termux).
+- الكود: `android_native/python/shadow_runner.py`.

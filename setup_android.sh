@@ -7,6 +7,17 @@ PKG="com.shadow.shadow_terminal_plus"
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+# بايثون مدمج (Chaquopy): CHAQUOPY_VERSION=none يعني بدونه (بنستخدم PyBridgeStub)
+PYV="${CHAQUOPY_VERSION:-16.1.0}"
+rm -f "$KDIR/PyBridge.kt"
+if [ "$PYV" != "none" ]; then
+  sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridge.kt" > "$KDIR/PyBridge.kt"
+  mkdir -p android/app/src/main/python
+  cp "$ROOT"/android_native/python/*.py android/app/src/main/python/
+  python3 "$ROOT/tools/patch_python.py" "$PYV" "$ROOT"
+else
+  sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridgeStub.kt" > "$KDIR/PyBridge.kt"
+fi
 # اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا التحميل بيفشل.
 # بنولّد كلاس لكل مسار مكتشف، والكود بيتربط بالأول. الافتراضي لو مفيش اكتشاف: com/v2ray/ang/service/TProxyService
 TP_LIST="$(grep -E '^[A-Za-z0-9_/]+$' "$ROOT/native/tproxy_class.txt" 2>/dev/null || true)"
@@ -52,6 +63,7 @@ cat > android/app/proguard-rules.pro <<'RULES'
 -keep class hev.** { *; }
 -keep class go.** { *; }
 -keep class libv2ray.** { *; }
+-keep class com.chaquo.python.** { *; }
 -dontwarn com.jcraft.jsch.**
 -dontwarn org.ietf.jgss.**
 -dontwarn org.slf4j.**

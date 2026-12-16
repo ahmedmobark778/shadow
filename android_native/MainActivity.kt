@@ -33,6 +33,12 @@ class MainActivity : FlutterActivity() {
                 "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
                 // تشغيل سكريبت بايثون في Termux (بيفتح جلسة ترمينال ويشغّله)
                 "runScript" -> runScript(call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "", result)
+                // بايثون مدمج: تشغيل السكريبت جوه التطبيق نفسه
+                "pyAvailable" -> result.success(PyBridge.available)
+                "pyStart" -> pyCall(result) { PyBridge.start(this, call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "") }
+                "pyPoll" -> pyCall(result) { PyBridge.poll(this, call.argument<String>("id") ?: "", call.argument<Int>("since") ?: 0) }
+                "pySend" -> pyCall(result) { PyBridge.send(this, call.argument<String>("id") ?: "", call.argument<String>("text") ?: "") }
+                "pyStop" -> pyCall(result) { PyBridge.stop(this, call.argument<String>("id") ?: "") }
                 "openApp" -> {
                     val i = packageManager.getLaunchIntentForPackage(call.argument<String>("pkg") ?: "")
                     if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); result.success(true) } else result.success(false)
@@ -58,6 +64,12 @@ class MainActivity : FlutterActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+    }
+
+    private fun pyCall(result: MethodChannel.Result, f: () -> Any?) {
+        try { result.success(f()) }
+        catch (e: UnsupportedOperationException) { result.error("PY_UNAVAILABLE", "بايثون المدمج مش متاح في النسخة دي", null) }
+        catch (e: Throwable) { result.error("PY_ERROR", e.message ?: e.toString(), null) }
     }
 
     private fun connect(call: MethodCall, result: MethodChannel.Result) {
