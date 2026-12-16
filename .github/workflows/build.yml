@@ -1,4 +1,7 @@
 name: Build APK
+# ⚠️ الـ APK بيتنزّل دايمًا من: Releases ← latest ← shadow-tunnel.apk
+# الخطوات اللي بترفع artifacts تحت Actions حاجة إضافية بس — لو كوتة تخزين GitHub خلصت
+# بتفشل من غير ما تأثر على البناء ولا على الـ APK اللي في Releases.
 on:
   workflow_dispatch:
   push:
@@ -182,23 +185,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -e   # لو النشر فشل، الخطوة تفشل — الـ echo اللي تحت ما يغطّيش على الفشل
           cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
             --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
-      # الـ APK كـ artifact. لازم الخطوة تفشل لو الملف مش موجود،
-      # وإلا الـ run بيطلع أخضر ومفيش أي حاجة تتنزّل. و7 أيام بدل يوم واحد
-      # عشان الـ artifact ما يختفيش بسرعة والرن القديم يبان فاضي.
+          {
+            echo "## ✅ الـ APK جاهز"
+            echo ""
+            echo "- تحميل مباشر: https://github.com/${{ github.repository }}/releases/download/latest/shadow-tunnel.apk"
+            echo "- أو من: Releases ← latest ← shadow-tunnel.apk"
+            echo ""
+            echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."
+          } >> "$GITHUB_STEP_SUMMARY"
+      # نسخة إضافية من الـ APK كـ artifact. مش هي المصدر الرسمي (ده Releases)،
+      # فلو كوتة تخزين GitHub خلصت الخطوة دي بتفشل لوحدها والـ run بيفضل أخضر.
+      # الحاجز الحقيقي إن الـ APK موجود هو خطوة Check APK exists فوق.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true      # Artifact storage quota ممكن تخلص
         with:
           name: shadow-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3          # 3 أيام لتخفيف استهلاك الكوتة
 
       # لو البناء فشل: ارفع اللوجات عشان تعرف السبب من الموبايل
       - uses: actions/upload-artifact@v4
         if: failure()
+        continue-on-error: true   # لو الكوتة خلصت ما نضيّعش رسالة الفشل الحقيقية
         with:
           name: build-logs
           path: |
