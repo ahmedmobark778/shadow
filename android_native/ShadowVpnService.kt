@@ -91,19 +91,24 @@ class ShadowVpnService : VpnService() {
             (e is UnsatisfiedLinkError || e is NoClassDefFoundError || e is ExceptionInInitializerError) ->
                 "مكتبة النفق (hev) مش متوافقة مع التطبيق.\n[${e.javaClass.simpleName}] $m" +
                 (e.cause?.let { "\nالسبب: ${it.javaClass.simpleName}: ${it.message}" } ?: "")
-            e is java.net.UnknownHostException -> "مش قادر يوصل لعنوان السيرفر (DNS). اتأكد من النت أو من العنوان."
+            e is java.net.UnknownHostException ->
+                "مش قادر يوصل لعنوان السيرفر (DNS).\n👉 اتأكد إن فيه نت، وإن اسم السيرفر مكتوب صح، أو جرّب تغيّر الـ DNS من الإعدادات."
             e is java.net.SocketTimeoutException || m.contains("timed out", true) || m.contains("timeout", true) ->
-                "انتهت مهلة الاتصال بالسيرفر. اتأكد إن بيانات الموبايل شغالة، وإن الـ Host/SNI/Payload صح."
-            e is java.net.ConnectException || m.contains("refused", true) -> "السيرفر رفض الاتصال. اتأكد من البورت والعنوان."
-            m.contains("Auth fail", true) || m.contains("Auth cancel", true) -> "اسم المستخدم أو الباسورد غلط (فشل مصادقة SSH)."
-            m.contains("Algorithm negotiation", true) -> "السيرفر بيستخدم خوارزميات تشفير مش مدعومة."
+                "انتهت مهلة الاتصال بالسيرفر.\n👉 الشبكة بطيئة أو السيرفر مش بيرد: جرّب بورت تاني (22 أو 443) أو من غير SSL."
+            e is java.net.ConnectException || m.contains("refused", true) ->
+                "السيرفر رفض الاتصال على البورت ده.\n👉 البورت مقفول: جرّب 22 أو 443، واتأكد إن العنوان مكتوب صح."
+            m.contains("Auth fail", true) || m.contains("Auth cancel", true) ->
+                "اسم المستخدم أو الباسورد غلط (فشل مصادقة SSH).\n👉 صحّح اليوزر والباسورد في الكونفج من لوحة الأدمن."
+            m.contains("Algorithm negotiation", true) ->
+                "السيرفر بيستخدم خوارزميات تشفير مش مدعومة.\n👉 كلّم صاحب السيرفر يفعّل ssh-rsa / group14-sha1، أو جرّب سيرفر تاني."
             m.contains("closed by foreign host", true) ->
-                "السيرفر قفل الاتصال أثناء التفاوض. الـ Payload أو الـ SNI مش مقبول، أو الحساب منتهي/محظور مؤقتاً (جرّب بعد شوية)." +
+                "السيرفر قفل الاتصال أثناء التفاوض. الـ Payload أو الـ SNI مش مقبول، أو الحساب منتهي/محظور مؤقتاً.\n👉 جرّب بايلود تاني، أو غيّر الـ SNI، أو استنى شوية لو الحساب عليه حد." +
                     (if (m.contains(" | ")) "\nتفاصيل: " + m.substringAfter(" | ") else "")
             m.contains("Connection reset", true) || m.contains("EOF", true) || m.contains("eof") ->
-                "السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول عند الشبكة."
-            e is javax.net.ssl.SSLException -> "فشل TLS (الـ SNI أو البورت مش مناسب): $m"
-            else -> "${e.javaClass.simpleName}: ${if (m.isBlank()) "-" else m}"
+                "السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول عند الشبكة.\n👉 جرّب وضع SSL، أو بايلود WebSocket، أو بورت تاني."
+            e is javax.net.ssl.SSLException ->
+                "فشل TLS (الـ SNI أو البورت مش مناسب): $m\n👉 جرّب SNI تاني، أو وضع Payload بدون SSL."
+            else -> "${e.javaClass.simpleName}: ${if (m.isBlank()) "-" else m}\n👉 جرّب تشغيل الاتصال تاني؛ لو اتكرر ابعت الرسالة دي زي ما هي."
         }
     }
 

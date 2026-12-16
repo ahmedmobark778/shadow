@@ -1842,6 +1842,57 @@ class _ScriptsPageState extends State<ScriptsPage> {
 }
 
 // ---------- بايثون على الجهاز: محرر + مشغّل جوه التطبيق (من غير أي تطبيق تاني) ----------
+// كل خطأ بيطلع بتلات حاجات مع بعض: الخطأ نفسه (في الخرج)، سببه المحتمل، واللي المفروض تعمله.
+class PyDiag {
+  final String cause, action;
+  const PyDiag(this.cause, this.action);
+}
+
+PyDiag? explainPyError(String out) {
+  if (out.isEmpty) return null;
+  final mod = RegExp(r"ModuleNotFoundError: No module named '([^']+)'").firstMatch(out);
+  if (mod != null) {
+    final m = mod.group(1)!;
+    return PyDiag('مكتبة "$m" مش موجودة جوه التطبيق.',
+        'لو المكتبة pure-python بتتنزّل لوحدها عند التشغيل. لو فيها كود native، ضيفها في android_native/python/requirements-build.txt وأعد بناء التطبيق.');
+  }
+  final syn = RegExp(r'(SyntaxError|IndentationError)[^\n]*\n?[^\n]*line (\d+)', multiLine: true).firstMatch(out) ??
+      RegExp(r'File "[^"]+", line (\d+)').firstMatch(out);
+  if (RegExp(r'SyntaxError|IndentationError').hasMatch(out) && syn != null) {
+    final ln = syn.groupCount >= 2 ? (syn.group(2) ?? syn.group(1)) : syn.group(1);
+    return PyDiag('خطأ في السطر $ln.',
+        'افتح السطر ده في المحرر، عدّله، اضغط حفظ، وبعدها شغّل تاني.');
+  }
+  final fnf = RegExp(r'FileNotFoundError[^\n]*[:\s]\s*[\x27"]([^\x27"]+)').firstMatch(out);
+  if (fnf != null) {
+    return PyDiag('الملف "${fnf.group(1)}" مش موجود.',
+        'اتأكد من المسار، أو حط الملف جنب السكريبت. جوه التطبيق المسار الحالي هو مجلد التطبيق.');
+  }
+  final perm = RegExp(r'PermissionError[^\n]*[:\s]\s*[\x27"]([^\x27"]+)').firstMatch(out);
+  if (perm != null) {
+    return PyDiag('مفيش صلاحية على "${perm.group(1)}".',
+        'التطبيق مش قادر يكتب في المكان ده. استخدم مجلد التطبيق (المسار الحالي) بدل مسار النظام.');
+  }
+  final host = RegExp(r"https?://([^/\s:']+)").firstMatch(out) ?? RegExp(r"host='([^']+)'").firstMatch(out);
+  if (RegExp(r'requests\.exceptions\.(ConnectionError|ConnectTimeout|ReadTimeout|SSLError|TooManyRedirects)').hasMatch(out) ||
+      RegExp(r'Max retries exceeded').hasMatch(out)) {
+    final h = host?.group(1) ?? 'الموقع';
+    return PyDiag('مش قادر يوصل لـ $h.',
+        'لو النفق مقفول أو الموقع محجوب، شغّل الاتصال الأول. لو الموقع محتاج إنترنت عادي، جرّب من غير نفق.');
+  }
+  if (RegExp(r'NameError: name \x27([^\x27]+)\x27').hasMatch(out)) {
+    final n = RegExp(r'NameError: name \x27([^\x27]+)\x27').firstMatch(out)!.group(1);
+    return PyDiag('الاسم "$n" مش معرّف.',
+        'غالباً نسيت تعريف المتغير أو الـ import. راجع السطر اللي في آخر traceback.');
+  }
+  if (RegExp(r'TypeError|ValueError|AttributeError|KeyError|IndexError').hasMatch(out)) {
+    final line = RegExp(r'File "[^"]+", line (\d+)').allMatches(out).lastOrNull?.group(1);
+    return PyDiag('خطأ في تشغيل الكود${line != null ? " عند السطر $line" : ""}.',
+        'شوف آخر سطر في الـ traceback ده هو مكان المشكلة، عدّله واحفظ وشغّل تاني.');
+  }
+  return null;
+}
+
 class PyIdePage extends StatefulWidget {
   final String name;
   final String code;
@@ -1857,10 +1908,16 @@ class _PyIdePageState extends State<PyIdePage> {
   String? id;
   String out = '';
   int seq = 0;
-  bool running = false, starting = false, done = true;
+  bool running = false, starting = false, done = true, dirty = false;
   dynamic exitCode;
   String? fatal;
   Timer? timer;
+
+  @override
+  void initState() {
+    super.initState();
+    code.addListener(() { if (!dirty) setState(() => dirty = true); });
+  }
 
   @override
   void dispose() {
@@ -1929,6 +1986,7 @@ class _PyIdePageState extends State<PyIdePage> {
       final i = list.indexWhere((e) => '${e['name']}' == widget.name);
       if (i >= 0) list[i] = item; else list.insert(0, item);
       await Api.cacheSet('py_local', list.take(50).toList());
+      if (mounted) setState(() => dirty = false);
       if (!silent && mounted) toast(context, 'اتحفظ');
     } catch (e) { if (!silent && mounted) toast(context, errText(e)); }
   }
@@ -1947,6 +2005,14 @@ class _PyIdePageState extends State<PyIdePage> {
   Widget build(BuildContext c) => CupertinoPageScaffold(
         navigationBar: CupertinoNavigationBar(
           middle: Text(widget.name, overflow: TextOverflow.ellipsis),
+          leading: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: _save,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(CupertinoIcons.pencil, size: 18, color: dirty ? kAccent : CupertinoColors.systemGrey),
+              const SizedBox(width: 4),
+              Text('حفظ', style: TextStyle(fontSize: 15, color: dirty ? kAccent : CupertinoColors.systemGrey, fontWeight: dirty ? FontWeight.w700 : FontWeight.w400)),
+            ])),
           trailing: CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: running ? _stop : _run,
@@ -1969,13 +2035,28 @@ class _PyIdePageState extends State<PyIdePage> {
                 child: const Icon(CupertinoIcons.share, size: 20)),
             CupertinoButton(padding: const EdgeInsets.all(8), onPressed: out.isEmpty ? null : _export,
                 child: const Icon(CupertinoIcons.square_arrow_down, size: 20)),
-            CupertinoButton(padding: const EdgeInsets.all(8), onPressed: () => _save(), child: const Icon(CupertinoIcons.square_arrow_up, size: 20)),
+            if (dirty) const Padding(padding: EdgeInsets.symmetric(horizontal: 4), child: Text('مش محفوظ', style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
             const Spacer(),
             if (starting) const CupertinoActivityIndicator(radius: 8),
             Padding(padding: const EdgeInsets.only(right: 6), child: Text(
               done ? (exitCode == null ? '' : 'خرج بكود $exitCode') : 'بيشتغل...',
               style: TextStyle(fontSize: 12, color: (exitCode == null || exitCode == 0) ? CupertinoColors.systemGrey : kRed))),
           ])),
+          if (done && fatal == null && explainPyError(out) != null) Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: Container(
+              width: double.infinity, padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: const Color(0xFF2A1B12), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF5A3A1A))),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  const Icon(CupertinoIcons.exclamationmark_triangle_fill, size: 16, color: Color(0xFFFF9F0A)),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('السبب: ${explainPyError(out)!.cause}', style: const TextStyle(fontSize: 12.5, color: Color(0xFFFFC98A), fontWeight: FontWeight.w600))),
+                ]),
+                const SizedBox(height: 4),
+                Text('الحل: ${explainPyError(out)!.action}', style: const TextStyle(fontSize: 12.5, color: Color(0xFFE8D5C0))),
+              ]),
+            )),
           Expanded(flex: 2, child: Container(
             width: double.infinity,
             margin: const EdgeInsets.fromLTRB(10, 0, 10, 10), padding: const EdgeInsets.all(10),

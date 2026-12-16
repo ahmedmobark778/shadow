@@ -24,7 +24,8 @@ PY_VER = pick_py(ver)
 ABIS = ["arm64-v8a"] if _t(PY_VER) >= (3, 12) else ["arm64-v8a", "armeabi-v7a"]
 print("Chaquopy %s -> python %s, abis %s" % (ver, PY_VER, ",".join(ABIS)))
 TIER = (os.environ.get("SHADOW_PY_TIER") or "full").strip() or "full"
-REQ_PATH = os.path.join(root, "android_native/python", "requirements-core.txt" if TIER == "core" else "requirements-build.txt")
+REQ_FILE = {"minimal": "requirements-minimal.txt", "core": "requirements-core.txt"}.get(TIER, "requirements-build.txt")
+REQ_PATH = os.path.join(root, "android_native/python", REQ_FILE)
 if not os.path.exists(REQ_PATH):
     REQ_PATH = os.path.join(root, "android_native/python/requirements-build.txt")
 reqs = [l.strip() for l in open(REQ_PATH, encoding="utf-8")
@@ -108,3 +109,4 @@ android {
 ''' % (PY_VER, installs, ", ".join('"%s"' % a for a in ABIS))
     open(g, "w", encoding="utf-8").write(s + blk)
 print("Chaquopy %s enabled (python %s, pip: %s)" % (ver, PY_VER, ", ".join(reqs)))
+

@@ -119,6 +119,29 @@ jobs:
             fi
           fi
       # بنجرّب Chaquopy (بايثون جوه التطبيق) بأحدث نسخة متوافقة، ولو كلها فشلت بنبني من غيره عشان البناء ما يقفش
+      # فحص سريع قبل البناء: كل مكتبة في القائمة ليها wheel متوافق مع أندرويد + بايثون 3.12 + arm64؟
+      # بياخد ثواني وبيقول اسم المكتبة اللي هتكسر pip بدل ما نستنى 7 دقايق ونشوف لوج.
+      - name: Python wheels pre-flight (android/cp312/arm64)
+        run: |
+          set +e
+          ok=0; bad=0
+          : > /tmp/wheels_report.md
+          for pkg in $(grep -vE '^\s*#|^\s*$' android_native/python/requirements-build.txt); do
+            out=$(python3 -m pip download --no-deps --only-binary=:all: \
+              --platform android_24_arm64_v8a --python-version 3.12 --implementation cp --abi cp312 \
+              -d /tmp/wheels_probe "$pkg" 2>&1)
+            if echo "$out" | grep -qiE "No matching distribution|Could not find a version"; then
+              echo "::warning::مفيش wheel أندرويد للمكتبة: $pkg"
+              echo "- ❌ \`$pkg\` — مفيش نسخة أندرويد (هتتشال في المحاولة core)" >> /tmp/wheels_report.md
+              bad=$((bad+1))
+            else
+              echo "- ✅ \`$pkg\`" >> /tmp/wheels_report.md
+              ok=$((ok+1))
+            fi
+          done
+          { echo "### فحص مكتبات بايثون للأندرويد"; echo ""; echo "متاح: $ok • مش متاح: $bad"; echo ""; cat /tmp/wheels_report.md; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo "wheels ok=$ok bad=$bad"
+
       - name: Build (with embedded Python, fallback without)
         env:
           KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
@@ -133,7 +156,7 @@ jobs:
           # كل محاولة = نسخة Chaquopy : مجموعة المكتبات (full = القائمة كلها، core = pure-python بس).
           # لو مكتبة native مش ليها wheel للأندرويد، محاولة full بتفشل وبنعيد بـ core عشان
           # بايثون نفسه يفضل شغال بدل ما البناء كله يرجع من غيره.
-          for ATT in 17.2.0:full 17.2.0:core 17.1.0:core none:core; do
+          for ATT in 17.2.0:full 17.2.0:core 17.2.0:minimal none:core; do
             PYV="${ATT%%:*}"; TIER="${ATT##*:}"
             echo "::group::Build attempt: Chaquopy $PYV / requirements $TIER"
             rm -rf app/android
@@ -266,4 +289,5 @@ jobs:
             /tmp/py_summary.md
           if-no-files-found: ignore
           retention-days: 1
+
 
