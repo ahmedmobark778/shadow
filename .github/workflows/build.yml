@@ -127,7 +127,9 @@ jobs:
             echo "::group::Build attempt: embedded Python = $PYV"
             rm -rf app/android
             LOG="/tmp/attempt_$PYV.log"
-            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh; cd app; flutter build apk --release --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
+            # ملاحظة: set -e جوه ( ) مستخدمة كشرط if بيتجاهله bash، فبنربط بـ && عشان فشل
+            # setup_android.sh يوقف المحاولة فعلاً بدل ما نكمّل على مشروع ناقص
+            if ( set -e; CHAQUOPY_VERSION=$PYV ./setup_android.sh && cd app && flutter build apk --release --target-platform android-arm64,android-arm --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
               tail -n 25 "$LOG"; echo "::endgroup::"
               built=1
               if [ "$PYV" = "none" ]; then
@@ -146,13 +148,13 @@ jobs:
               echo '```'
             } >> /tmp/py_summary.md
           done
-          cat /tmp/py_summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/py_summary.md >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [ "$built" != 1 ]; then
             echo "::error::البناء فشل في كل المحاولات — اللوجات هتتنزّل في artifact اسمه build-logs"
             exit 1
           fi
       # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
-      - name: Check APK exists
+      - name: Check APK is real and from this run
         run: |
           set -e
           APK=app/build/app/outputs/flutter-apk/app-release.apk
@@ -162,12 +164,31 @@ jobs:
             exit 1
           fi
           SZ=$(stat -c%s "$APK")
-          echo "APK: $SZ bytes"
+          echo "APK size: $SZ bytes"
           if [ "$SZ" -lt 1000000 ]; then echo "::error::حجم الـ APK مش منطقي ($SZ بايت)"; exit 1; fi
+          AGE=$(( $(date +%s) - $(stat -c%Y "$APK") ))
+          echo "APK age: ${AGE}s"
+          if [ "$AGE" -gt 3600 ]; then
+            echo "::error::الـ APK عمره ${AGE} ثانية — يعني مش ناتج من البناء الحالي"
+            exit 1
+          fi
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          if [ -n "$AAPT" ]; then
+            BADGING=$("$AAPT" dump badging "$APK" | head -1)
+            VC=$(echo "$BADGING" | sed -E "s/.*versionCode='([^']*)'.*/\1/")
+            VN=$(echo "$BADGING" | sed -E "s/.*versionName='([^']*)'.*/\1/")
+            echo "versionName=$VN versionCode=$VC (المتوقع ${{ github.run_number }})"
+            if [ "$VC" != "${{ github.run_number }}" ]; then
+              echo "::error::versionCode=$VC مش رقم الـ run (${{ github.run_number }}) — الـ APK ده مش من البناء ده"
+              exit 1
+            fi
+          else
+            echo "::warning::aapt مش موجود — مش هقدر أتحقق من رقم النسخة جوه الـ APK"
+          fi
           if [ ! -f signing/shadow-release.jks ]; then
             echo "::warning::مفيش keystore — الـ APK اتوقّع بمفتاح debug، والتحديث الجاي مش هيتسطّب فوقه. ضيف KEYSTORE_BASE64 و KEYSTORE_PASSWORD في Secrets."
           fi
-          echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       - name: Show APK signature
         continue-on-error: true
         run: |
@@ -197,7 +218,7 @@ jobs:
             echo "- أو من: Releases ← latest ← shadow-tunnel.apk"
             echo ""
             echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."
-          } >> "$GITHUB_STEP_SUMMARY"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # نسخة إضافية من الـ APK كـ artifact. مش هي المصدر الرسمي (ده Releases)،
       # فلو كوتة تخزين GitHub خلصت الخطوة دي بتفشل لوحدها والـ run بيفضل أخضر.
       # الحاجز الحقيقي إن الـ APK موجود هو خطوة Check APK exists فوق.
