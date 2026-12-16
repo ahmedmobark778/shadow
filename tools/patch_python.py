@@ -1,31 +1,10 @@
 #!/usr/bin/env python3
 """بيفعّل Chaquopy (بايثون جوه التطبيق) في مشروع أندرويد المتولّد. الاستخدام: patch_python.py <chaquopy_version> <root>"""
 import re, sys, os
-ver, _, agp = sys.argv[1].partition("@")   # مثال: 17.0.0  أو  16.1.0@8.7.3 (تثبيت نسخة AGP متوافقة)
-root = sys.argv[2]
+ver, root = sys.argv[1], sys.argv[2]
 PY_VER = "3.12"
 reqs = [l.strip() for l in open(os.path.join(root, "android_native/python/requirements-build.txt"), encoding="utf-8")
         if l.strip() and not l.strip().startswith("#")]
-
-# 0) تثبيت نسخة AGP و Gradle متوافقة مع Chaquopy (لو اتطلب)
-if agp:
-    GRADLE = {"8.7": "8.9", "8.5": "8.7", "8.3": "8.4"}.get(".".join(agp.split(".")[:2]), "8.9")
-    for f in ("android/settings.gradle.kts", "android/settings.gradle", "android/build.gradle.kts", "android/build.gradle"):
-        if os.path.exists(f):
-            t = open(f, encoding="utf-8").read()
-            t2 = re.sub(r'(com\.android\.application["\']\)?\s+version\s+["\'])[^"\']+', lambda m: m.group(1) + agp, t)
-            t2 = re.sub(r'(com\.android\.tools\.build:gradle:)[^"\']+', lambda m: m.group(1) + agp, t2)
-            if t2 != t:
-                open(f, "w", encoding="utf-8").write(t2)
-    wp = "android/gradle/wrapper/gradle-wrapper.properties"
-    if os.path.exists(wp):
-        t = open(wp, encoding="utf-8").read()
-        t = re.sub(r"gradle-[0-9.]+-(all|bin)\.zip", "gradle-%s-all.zip" % GRADLE, t)
-        open(wp, "w", encoding="utf-8").write(t)
-    gp = "android/gradle.properties"
-    with open(gp, "a", encoding="utf-8") as fh:
-        fh.write("\nandroid.suppressUnsupportedCompileSdk=36\n")
-    print("AGP pinned to %s, Gradle %s" % (agp, GRADLE))
 
 # 1) تعريف الـ plugin (settings أو build.gradle الجذر)
 done = False

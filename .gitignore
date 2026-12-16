@@ -5,3 +5,13 @@ build/
 .dart_tool/
 uploads/
 *.jks
+# مولّد وقت البناء/التشغيل — مش محتاج يتحفظ
+app/android/
+native/tproxy_gen/
+native/tproxy_class.txt
+signing/
+public/
+data.json
+data.json.bad
+.jwt_secret
+.env.local

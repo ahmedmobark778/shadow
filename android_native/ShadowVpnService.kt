@@ -36,7 +36,6 @@ class ShadowVpnService : VpnService() {
         @Volatile var running = false
         @Volatile var starting = false
         @Volatile var lastError: String? = null
-        @Volatile var fixReport: String = ""   // تقرير الإصلاح التلقائي للاتصال
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -64,7 +63,7 @@ class ShadowVpnService : VpnService() {
                 startFg()
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
                 if (starting || running) return START_NOT_STICKY   // اتصال شغال بالفعل: منبدأش واحد تاني فوقه
-                starting = true; lastError = null; fixReport = ""; stage = "جاري التحضير..."
+                starting = true; lastError = null; stage = "جاري التحضير..."
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
                 Thread { start(link) }.start()
@@ -169,7 +168,10 @@ class ShadowVpnService : VpnService() {
 
             val cfg = File(filesDir, "tun.yml")
             val yml = StringBuilder("tunnel:\n  mtu: 1500\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
-            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 10000\n")
+            // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
+            // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
+            // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
+            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.18.0.0\n  netmask: 255.255.0.0\n  cache-size: 10000\n")
             else yml.append("  udp: 'udp'\n")
             // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
             yml.append("misc:\n  tcp-buffer-size: 65536\n  connect-timeout: 8000\n  tcp-read-write-timeout: 120000\n  log-level: warn\n")
@@ -194,12 +196,13 @@ class ShadowVpnService : VpnService() {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""
-            lastAttempt = friendly(e) + (if (eng.fixNotes.isNotEmpty()) "\n\nجرّبت تلقائياً:\n${eng.fixNotes}" else "")
-            if (m.contains("Auth", true) || e is IllegalArgumentException) fatalMsg = lastAttempt   // باسورد غلط: الإعادة مش هتفيد
+            lastAttempt = friendly(e)
+            // باسورد غلط أو السيرفر رد HTTP على الـ Payload (400/403...): الإعادة مش هتغيّر حاجة،
+            // فبنوقف على طول بدل 3 محاولات عبثية و6 ثواني انتظار.
+            if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
             return false
         }
         ssh = eng
-        if (eng.fixNotes.isNotEmpty()) fixReport = eng.fixNotes
         stage = "فحص النفق..."
         if (eng.selfTestBlocking()) return true
         fastOk = false
@@ -278,11 +281,19 @@ class ShadowVpnService : VpnService() {
 
     private fun startFg() {
         val ch = "shadow_vpn"
-        val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(ch, "VPN", NotificationManager.IMPORTANCE_LOW))
+        // Notification.Builder(ctx, channelId) موجود من أندرويد 8 بس، و minSdk هنا 24.
+        // على أندرويد 7 كانت بترمي NoSuchMethodError والتطبيق يقفل أول ما تدوس Connect.
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(NotificationChannel(ch, "VPN", NotificationManager.IMPORTANCE_LOW))
+            Notification.Builder(this, ch)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
         val pi = PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, ch).setContentTitle("Shadow Tunnel Plus")
+        val n = builder.setContentTitle("Shadow Tunnel Plus")
             .setContentText("متصل").setSmallIcon(android.R.drawable.ic_lock_lock).setContentIntent(pi).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)

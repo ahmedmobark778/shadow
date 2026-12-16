@@ -28,6 +28,15 @@ NATIVE_ONLY = {"numpy", "pandas", "scipy", "cv2", "opencv-python", "pillow", "PI
 _lock = threading.RLock()
 _active = None
 _BASE = {"dir": None}
+_seq_lock = threading.Lock()
+_seq_n = [0]
+
+
+def _seq():
+    # معرّف التشغيل كان time.time() بالميلي ثانية، وتشغيلين في نفس الميلي ثانية بياخدوا نفس الـ id
+    with _seq_lock:
+        _seq_n[0] += 1
+        return _seq_n[0]
 
 
 class _Stop(BaseException):
@@ -36,7 +45,7 @@ class _Stop(BaseException):
 
 class Run:
     def __init__(self, name, code, req):
-        self.id = "r%d" % int(time.time() * 1000)
+        self.id = "r%d_%d" % (int(time.time() * 1000), _seq())
         self.name, self.code, self.req = name, code, req
         self.text, self.cut = "", 0
         self.done, self.exit = False, None
@@ -217,6 +226,10 @@ def pip_install(name, r=None, _seen=None):
         if want and hashlib.sha256(data).hexdigest() != want:
             return False, "فشل التحقق من سلامة ملف '%s' (sha256 مش مطابق). جرّب تاني." % name
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            # أمان: ما نفكّش أي مسار بيطلع برّه مجلد المكتبات
+            for n in z.namelist():
+                if n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/"):
+                    return False, "الملف '%s' فيه مسار غلط، مش هفكّه." % name
             z.extractall(site)
             metas = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
             md = z.read(metas[0]).decode("utf-8", "replace") if metas else ""
@@ -405,6 +418,8 @@ def explain_exception(e, tb, path, g):
         t = "الكائن مالوش الخاصية دي: %s. غالباً القيمة None أو نوعها مش اللي متوقعه." % m
     elif isinstance(e, TypeError):
         t = "نوع قيمة مش مناسب للعملية: %s" % m
+    elif isinstance(e, json_error()):
+        t = "الرد/الملف مش JSON صالح (ممكن السيرفر رجّع صفحة خطأ أو رد فاضي)."
     elif isinstance(e, ValueError):
         t = "قيمة مش صالحة: %s" % m
     elif isinstance(e, FileNotFoundError):
@@ -413,8 +428,6 @@ def explain_exception(e, tb, path, g):
         t = "مفيش صلاحية للوصول: %s. التطبيق مش بيقدر يقرأ ملفات تطبيقات تانية أو الذاكرة العامة من غير إذن." % m
     elif isinstance(e, EOFError):
         t = "السكريبت طلب إدخال (input) ومفيش حاجة اتبعتت. اكتب في خانة الإدخال أسفل الشاشة."
-    elif isinstance(e, json_error()):
-        t = "الرد/الملف مش JSON صالح (ممكن السيرفر رجّع صفحة خطأ أو رد فاضي)."
     elif isinstance(e, UnicodeError):
         t = "مشكلة ترميز نصوص. جرّب encoding='utf-8' أو errors='ignore' عند القراءة."
     elif isinstance(e, RecursionError):

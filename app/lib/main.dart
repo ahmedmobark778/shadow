@@ -485,17 +485,6 @@ class _ConnectPageState extends State<ConnectPage> {
       else {
         await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
         Api.cacheSet('last_cfg', cfg!['id']);
-        try {
-          final st = await ch.invokeMethod('status');
-          final fx = st is Map ? '${st['fix'] ?? ''}' : '';
-          if (fx.isNotEmpty && mounted) {
-            showCupertinoDialog(context: context, builder: (_) => CupertinoAlertDialog(
-              title: const Text('اتصلّحت مشكلة تلقائياً'),
-              content: Padding(padding: const EdgeInsets.only(top: 8), child: Text('الإعداد الأصلي ماكانش بيشتغل، فعدّلته وقت الاتصال:\n$fx\n\nعدّل الكونفج بنفس الشكل عشان الاتصال يبقى أسرع.')),
-              actions: [CupertinoDialogAction(child: const Text('حسناً'), onPressed: () => Navigator.of(context).pop())],
-            ));
-          }
-        } catch (_) {}
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
     } on MissingPluginException {
@@ -795,7 +784,11 @@ class _ChatPageState extends State<ChatPage> {
     if (box.isEmpty) return;
     final left = [];
     for (final m in box) {
-      try { await Api.post('/chat', {'text': m}); } catch (e) { if (Api.isNetworkError(e)) left.add(m); }
+      try { await Api.post('/chat', {'text': m}); }
+      catch (e) {
+        // الرسالة تفضل في الطابور لو المشكلة مؤقتة (نت أو السيرفر واقع)، وبنشيلها بس لو الدردشة مقفولة
+        if ('$e' != 'chat_closed') left.add(m);
+      }
     }
     await Api.cacheSet('chat_outbox', left);
   }
@@ -1264,7 +1257,7 @@ class _ConfigsTabState extends State<ConfigsTab> {
     'uuid': 'UUID / كلمة السر', 'host': 'الهوست (شركة)', 'sni': 'SNI', 'path': 'Path', 'network': 'ws / tcp / grpc',
     'security': 'tls / none (فاضي = تلقائي حسب البورت)', 'headerType': 'http لو payload على tcp (اختياري)',
     'serverId': 'serverId (اختياري)', 'sshUser': 'يوزر SSH', 'sshPass': 'باسورد SSH',
-    'payload': 'Payload  مثال: GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]', 'proxyHost': 'هوست نفق البروكسي', 'proxyPort': 'بورت البروكسي (مثال 80)',
+    'payload': 'Payload — التوكنات: [crlf] [host] [port] [sni] [ua] [random] [method] [protocol] [ws] [split] — مثال: GET / HTTP/1.1[crlf]Host: [sni][crlf]Upgrade: websocket[crlf][crlf]', 'proxyHost': 'هوست نفق البروكسي', 'proxyPort': 'بورت البروكسي (مثال 80)',
   };
 
   // الحقول اللي بتظهر لكل وضع SSH (الأساسي دايماً: الاسم والسيرفر والبورت واليوزر والباسورد)
@@ -1614,7 +1607,8 @@ class _ScriptsPageState extends State<ScriptsPage> {
       if (mounted) Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ScriptConsolePage(script: sc)));
       return;
     }
-    if (mounted) toast(context, 'النسخة دي اتبنت من غير بايثون المدمج. حدّث التطبيق لآخر إصدار.');
+    if (mounted) toast(context, 'بايثون المدمج مش متاح في النسخة دي، هجرّب Termux.');
+    await _runTermux(sc);
   }
 
   Future<void> _runTermux(Map sc) async {
@@ -1644,7 +1638,7 @@ class _ScriptsPageState extends State<ScriptsPage> {
 
   Future<void> _open(Map sc) async {
     final r = await sheet<String>(context, '${sc['name']}', [
-      const MapEntry('تشغيل', 'run'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
+      const MapEntry('تشغيل', 'run'), const MapEntry('تشغيل في Termux', 'termux'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
     ]);
     if (r == 'run') { await _run(sc); }
     else if (r == 'termux') { await _runTermux(sc); }
