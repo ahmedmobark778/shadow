@@ -255,16 +255,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3          # 3 أيام لتخفيف استهلاك الكوتة
 
-      # لو البناء فشل: ارفع اللوجات عشان تعرف السبب من الموبايل
+      # لوجات كل محاولات البناء: بتترفع كمان لما البناء ينجح من غير بايثون، عشان نعرف Chaquopy فشل ليه
       - uses: actions/upload-artifact@v4
-        if: always()              # بنرفعها كمان لما البناء ينجح من غير بايثون، عشان نعرف Chaquopy فشل ليه
-        continue-on-error: true   # لو الكوتة خلصت ما نضيّعش رسالة الفشل الحقيقية
+        if: always()
+        continue-on-error: true   # لو كوتة التخزين خلصت ما نضيّعش نتيجة البناء
         with:
           name: build-logs
-          retention-days: 1
           path: |
             /tmp/attempt_*.log
             /tmp/py_summary.md
-            /tmp/py_summary.md
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 1
+
