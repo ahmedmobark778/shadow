@@ -118,89 +118,60 @@ jobs:
                 --notes "Android release signing key. Keep this repository private." --prerelease
             fi
           fi
-      # بنجرّب Chaquopy (بايثون جوه التطبيق) بأحدث نسخة متوافقة، ولو كلها فشلت بنبني من غيره عشان البناء ما يقفش
-      # فحص سريع قبل البناء: كل مكتبة في القائمة ليها wheel متوافق مع أندرويد + بايثون 3.12 + arm64؟
-      # بياخد ثواني وبيقول اسم المكتبة اللي هتكسر pip بدل ما نستنى 7 دقايق ونشوف لوج.
+      # فحص معلوماتي بس: بيقول بدري لو مكتبة في القائمة مالهاش نسخة أندرويد.
+      # مش بيمنع البناء ومش بيغيّر أي حاجة — مجرد تشخيص في الـ Summary.
       - name: Python wheels pre-flight (android/cp312/arm64)
+        continue-on-error: true
         run: |
           set +e
-          ok=0; bad=0
           : > /tmp/wheels_report.md
-          for pkg in $(grep -vE '^\s*#|^\s*$' android_native/python/requirements-build.txt); do
+          for pkg in $(grep -vE '^\s*#|^\s*$' android_native/python/requirements.txt); do
             out=$(python3 -m pip download --no-deps --only-binary=:all: \
               --platform android_24_arm64_v8a --python-version 3.12 --implementation cp --abi cp312 \
               -d /tmp/wheels_probe "$pkg" 2>&1)
             if echo "$out" | grep -qiE "No matching distribution|Could not find a version"; then
-              echo "::warning::مفيش wheel أندرويد للمكتبة: $pkg"
-              echo "- ❌ \`$pkg\` — مفيش نسخة أندرويد (هتتشال في المحاولة core)" >> /tmp/wheels_report.md
-              bad=$((bad+1))
+              echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI (ممكن يكون في مستودع Chaquopy)"
+              echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI" >> /tmp/wheels_report.md
             else
               echo "- ✅ \`$pkg\`" >> /tmp/wheels_report.md
-              ok=$((ok+1))
             fi
           done
-          { echo "### فحص مكتبات بايثون للأندرويد"; echo ""; echo "متاح: $ok • مش متاح: $bad"; echo ""; cat /tmp/wheels_report.md; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          echo "wheels ok=$ok bad=$bad"
+          { echo "### فحص مكتبات بايثون للأندرويد"; echo ""; cat /tmp/wheels_report.md; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-      - name: Build (with embedded Python, fallback without)
+      # بناء واحد، من غير أي fallback: يا بايثون المدمج جوه الـ APK، يا الـ run بيفشل بسبب واضح.
+      - name: Build APK (embedded Python, no fallback)
         env:
           KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
         run: |
+          set -euo pipefail
           chmod +x setup_android.sh
-          built=0
-          : > /tmp/py_summary.md
-          # Flutter 3.50 بيفرض AGP 9.1.1. Chaquopy 16.x بيدعم لحد AGP 8.13 بس (فشل مضمون)،
-          # و 17.1 / 17.2 هما اللي بيدعموا AGP 9.x. وكمان بايثون 3.12 مالوش نسخة 32-bit خالص،
-          # فأي محاولة بتطلب armeabi-v7a بتفشل -> الـ ABI بقى arm64-v8a بس.
-          # كل محاولة = نسخة Chaquopy : مجموعة المكتبات (full = القائمة كلها، core = pure-python بس).
-          # لو مكتبة native مش ليها wheel للأندرويد، محاولة full بتفشل وبنعيد بـ core عشان
-          # بايثون نفسه يفضل شغال بدل ما البناء كله يرجع من غيره.
-          for ATT in 17.2.0:full 17.2.0:core 17.2.0:minimal none:core; do
-            PYV="${ATT%%:*}"; TIER="${ATT##*:}"
-            echo "::group::Build attempt: Chaquopy $PYV / requirements $TIER"
-            rm -rf app/android
-            LOG="/tmp/attempt_${PYV}_${TIER}.log"
-            if [ "$PYV" = "none" ]; then TP="android-arm64,android-arm"; else TP="android-arm64"; fi
-            # ملاحظة: set -e جوه ( ) مستخدمة كشرط if بيتجاهله bash، فبنربط بـ && عشان فشل
-            # setup_android.sh يوقف المحاولة فعلاً بدل ما نكمّل على مشروع ناقص
-            if ( set -e; CHAQUOPY_VERSION=$PYV SHADOW_PY_TIER=$TIER ./setup_android.sh && echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || grep -m1 'com.android.application' app/android/settings.gradle 2>/dev/null)" && cd app && flutter build apk --release --target-platform $TP --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }} ) > "$LOG" 2>&1; then
-              tail -n 25 "$LOG"; echo "::endgroup::"
-              built=1
-              if [ "$PYV" = "none" ]; then
-                echo "::warning::اتبنى من غير بايثون المدمج"
-                echo "### ⚠️ اتبنى من غير بايثون المدمج (كل نسخ Chaquopy فشلت)" >> /tmp/py_summary.md
-              else
-                echo "::warning::بايثون المدمج شغال: Chaquopy $PYV / $TIER"
-                echo "### ✅ بايثون المدمج شغال — Chaquopy $PYV، مكتبات: $TIER" >> /tmp/py_summary.md
-                if [ "$TIER" = "core" ]; then
-                  echo "" >> /tmp/py_summary.md
-                  echo "> المكتبات اللي فيها كود native اتشالت عشان البناء ينجح. شوف لوج محاولة full تحت لتعرف أنهي واحدة فشلت." >> /tmp/py_summary.md
-                fi
-              fi
-              break
-            fi
-            tail -n 60 "$LOG"; echo "::endgroup::"
+          if ! ./setup_android.sh 2>&1 | tee /tmp/setup.log; then
             {
-              echo "#### ❌ Chaquopy $PYV / $TIER فشل"
+              echo "### ❌ فشل تجهيز المشروع (setup_android.sh)"
               echo '```'
-              grep -m1 -A8 "What went wrong" "$LOG" || grep -m6 -iE "error|exception|patch_python|FAILURE" "$LOG" || tail -n 8 "$LOG"
+              tail -n 30 /tmp/setup.log
               echo '```'
-              if grep -qiE "Could not find a version|No matching distribution" "$LOG"; then
-                echo "" >> /tmp/py_summary.md
-                echo "> مكتبة مش ليها نسخة للأندرويد: \`$(grep -m1 -iE 'Could not find a version|No matching distribution' "$LOG" | cut -c1-160)\`" >> /tmp/py_summary.md
-              fi
-              if grep -qiE "not supported|unsupported|Android Gradle plugin|AGP" "$LOG"; then
-                echo "" >> /tmp/py_summary.md
-                echo "> غالباً تعارض نسخ: Chaquopy $PYV مش متوافق مع AGP اللي Flutter 3.50 بيفرضه (9.1.1)." >> /tmp/py_summary.md
-              fi
-            } >> /tmp/py_summary.md
-          done
-          cat /tmp/py_summary.md >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          if [ "$built" != 1 ]; then
-            echo "::error::البناء فشل في كل المحاولات — اللوجات هتتنزّل في artifact اسمه build-logs"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             exit 1
           fi
+          echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || true)"
+          echo "Chaquopy: $(grep -m1 'com.chaquo.python' app/android/settings.gradle.kts 2>/dev/null || true)"
+          cd app
+          if ! flutter build apk --release --target-platform android-arm64 \
+               --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} \
+               --dart-define=BUILD=${{ github.run_number }} 2>&1 | tee /tmp/build.log; then
+            {
+              echo "### ❌ فشل بناء الـ APK"
+              echo ""
+              echo '```'
+              grep -m1 -A14 "What went wrong" /tmp/build.log || tail -n 40 /tmp/build.log
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          echo "::notice::البناء نجح — الخطوة الجاية بتتأكد إن بايثون المدمج جوه الـ APK فعلاً"
+
       # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
       - name: Check APK is real and from this run
         run: |
@@ -237,6 +208,29 @@ jobs:
             echo "::warning::مفيش keystore — الـ APK اتوقّع بمفتاح debug، والتحديث الجاي مش هيتسطّب فوقه. ضيف KEYSTORE_BASE64 و KEYSTORE_PASSWORD في Secrets."
           fi
           echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # الحاجز الحقيقي: يا libpython جوه الـ APK، يا الـ run بيفشل. مفيش APK من غير بايثون.
+      - name: Verify embedded Python is inside the APK
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          rm -rf /tmp/pycheck && mkdir -p /tmp/pycheck
+          unzip -q -o "$APK" 'lib/*' 'assets/chaquopy/*' -d /tmp/pycheck || true
+          PYLIBS=$(find /tmp/pycheck/lib -name 'libpython*' 2>/dev/null | sort || true)
+          CPYASSETS=$(find /tmp/pycheck/assets/chaquopy -type f 2>/dev/null | head -8 || true)
+          echo "--- libpython ---"; echo "${PYLIBS:-مفيش}"
+          echo "--- ملفات chaquopy ---"; echo "${CPYASSETS:-مفيش}"
+          if [ -z "$PYLIBS" ]; then
+            {
+              echo "### ❌ بايثون المدمج مش جوه الـ APK"
+              echo ""
+              echo "الـ APK اتبنى بس مافيهوش \`libpython\`. شوف لوج البناء فوق، وأول سطر فيه"
+              echo "\`Chaquopy\` أو \`Python\` هو السبب."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الـ APK مافيهوش libpython — بايثون المدمج مش جواه"
+            exit 1
+          fi
+          echo "### ✅ بايثون المدمج جوه الـ APK: $(basename "$(echo "$PYLIBS" | head -n1)")" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
       - name: Show APK signature
         continue-on-error: true
         run: |
@@ -278,15 +272,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3          # 3 أيام لتخفيف استهلاك الكوتة
 
-      # لوجات كل محاولات البناء: بتترفع كمان لما البناء ينجح من غير بايثون، عشان نعرف Chaquopy فشل ليه
+      # لوج البناء والتجهيز: بيترفع مع كل run عشان أي فشل يبقى قابل للفحص بعدين
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true   # لو كوتة التخزين خلصت ما نضيّعش نتيجة البناء
         with:
           name: build-logs
           path: |
-            /tmp/attempt_*.log
-            /tmp/py_summary.md
+            /tmp/build.log
+            /tmp/setup.log
+            /tmp/wheels_report.md
           if-no-files-found: ignore
           retention-days: 1
 

@@ -95,3 +95,4 @@ object LinkParser {
             stream(j.optString("net", "tcp"), j.optString("tls") == "tls", sni, j.optString("host").ifEmpty { sni }, j.optString("path", "/"), j.optString("type", "none")))
     }
 }
+

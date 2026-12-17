@@ -10,3 +10,4 @@ object PyBridge {
     fun send(ctx: Context, id: String, text: String): Boolean = false
     fun stop(ctx: Context, id: String): Boolean = false
 }
+

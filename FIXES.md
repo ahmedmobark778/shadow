@@ -250,3 +250,93 @@ e: Cannot access 'fun setLocalWindowSize(p0: Int): Unit': it is package-private 
 **اتأكدت منه:** الملفات الخمسة الكوتلن (`SshEngine`, `ShadowVpnService`, `MainActivity`, `LinkParser`,
 `PyBridgeStub`) بتتكومبايل **بصفر أخطاء** ضد `android.jar` الحقيقي (API 36) و JSch 0.2.18 الحقيقي
 ونفس نسخة Flutter اللي بيبني بيها (3.50.3).
+
+## 11) ترتيب محاولات الاتصال + سجل كل محاولة
+
+**المشكلة:** الخطة كانت بتجرّب تركيبات عشوائية (ومرات SSL على بورت 80، وده فشل مضمون)،
+ولما كلهم يفشلوا كانت بتوريك **آخر خطأ بس**، فمفيش طريقة تعرف إيه اللي اتجرّب ولا فين المشكلة الحقيقية.
+
+**الإصلاح** (`android_native/ShadowVpnService.kt`):
+
+الترتيب بقى منطقي ومتدرّج:
+1. الاتصال الأصلي زي ما هو في الرابط.
+2. بدون الطلب التمهيدي (آخر طلب بس — طلب النفق).
+3. نفس البورت بالوضع التاني (SSL لو كان عادي، والعكس).
+4. البورت التاني بالوضع اللي يناسبه.
+5. بايلود WebSocket على نفس البورت.
+
+والمحاولات المستحيلة بتتخطى من الأول:
+- SSL على 80 أو 8080 (بورتات HTTP عادية).
+- بدون SSL على 443 / 8443 / 2053 / 2083 / 2087 / 2096.
+- بايلود WebSocket لو البايلود بتاعك أصلاً فيه `Upgrade: websocket`.
+- وأي تركيبة مكررة بتتشال.
+
+**سجل المحاولات:** كل محاولة فاشلة بتسجّل أول سطر من خطئها، والرسالة النهائية بتبقى بالشكل ده:
+
+```
+جرّبت بالترتيب:
+1) الاتصال الأصلي: السيرفر قفل الاتصال أثناء التفاوض.
+2) بدون الطلب التمهيدي: السيرفر قفل الاتصال. غالباً الـ Payload أو الـ SNI مش مقبول.
+3) SSL على 443: فشل TLS: Unable to parse TLS packet header
+```
+
+ولو تركيبة نجحت بتتحفظ في `good_plan` وتبدأ بيها المرة الجاية على طول.
+
+**اتأكدت منه:** الملف اتكومبايل بصفر أخطاء، وشغّلت دالة ترتيب المحاولات على إعداداتك بالظبط
+(payload على بورت 80) وطلعت 3 محاولات بس بالترتيب الصح — SSL على 80 و بايلود WebSocket اتخطّوا
+لأنهم معروف إنهم غلط على السيرفر ده.
+
+**توقّع أول خطأ عندك:** مع بايلود فيه طلبين على بورت 80 مباشر (مش Cloudflare)، أول محاولة
+غالباً هتفشل بـ `closed by foreign host` أو `HTTP/1.1 400`، لأن السيرفر مش Cloudflare فمش هيعرف
+يرد على `/cdn-cgi/trace`، وكمان `Host: moss.gov.eg` مش مطابق للدومين اللي بتتصل بيه.
+
+## 12) بايثون المدمج: السبب الحقيقي + إعادة بناء نظيفة
+
+**السبب الحقيقي (اتأكدت منه بتشغيل البناء عندي):** المشكلة ما كانتش في نسخة Chaquopy
+ولا في المكتبات. الـ Flutter Gradle plugin (3.50) بيمسح `abiFilters` ويحط القائمة
+الافتراضية اللي فيها **armeabi-v7a**، وبايثون 3.12 ماله نسخة 32-bit خالص، فـ Chaquopy
+بيرفض التوليفة دي **وقت إعداد المشروع** — قبل ما pip يشتغل أصلاً:
+
+```
+A problem occurred configuring project ':app'.
+> Variant 'debug': Python 3.12 is not available for the ABI 'armeabi-v7a'.
+  Supported ABIs are [arm64-v8a, x86_64].
+```
+
+عشان كده كل المحاولات (full / core / minimal) كانت بتفشل بنفس الرسالة، وتغيير قائمة
+المكتبات ما كانش بيفرق حاجة، والبناء كان بيرجع لنسخة من غير بايثون.
+
+**التصليح:** `disable-abi-filtering=true` في `android/gradle.properties` (بيمنع Flutter
+من إعادة كتابة abiFilters) + `abiFilters.clear()` وتحطيط `arm64-v8a` بس.
+
+**مشكلة تانية ظهرت بعد التصليح** (وكانت هتوقع البناء برضه): `telethon` بيعتمد على
+`pyaes`، و `pyaes` على PyPI بـ sdist بس (مفيش wheel) ومش موجود في مستودع Chaquopy،
+فـ pip بيرفض:
+```
+ResolutionImpossible ... pyaes has no matching distributions available for your environment
+```
+اتشال من القائمة (بشرح في `requirements.txt` يرجع إزاي لو Chaquopy نشرته).
+
+**إعادة البناء نظيفة:**
+- `tools/patch_python.py` اتكتب من الأول: نسخة واحدة (Chaquopy 17.2.0)، بايثون واحد (3.12)،
+  معمارية واحدة (arm64-v8a)، ملف مكتبات واحد (`android_native/python/requirements.txt`).
+  مافيش نسخ احتياطية ولا درجات، وأي حاجة مش متوقعة بتوقف البناء برسالة.
+- الـ workflow: محاولة بناء واحدة. لو فشلت، الـ run بيفشل والـ Summary بيوريك سبب الفشل.
+  وبعد البناء خطوة بتتأكد إن `libpython` جوه الـ APK فعلاً، ولو مش موجود الـ run بيفشل.
+- الأيقونة: شعار بايثون (أزرق/أصفر) مرسوم بالكود في `PythonLogo` — في تاب بايثون
+  وفي عنوان الصفحة. مش صورة، فبيطلع حاد بأي مقاس.
+- السلّم، وتصحيح الـ payload، والمحرر، وشرح الأخطاء: زي ما هم، ما اتغيّرش فيهم حاجة.
+
+**اتأكدت منه هنا فعلاً:**
+- Chaquopy 17.2.0 موجود على Maven Central و Gradle Plugin Portal (آخر نسخة)، وبيدعم AGP من 7.3 لـ 9.5.
+- المشروع بيتولد صح: الـ plugin في `settings.gradle.kts` جوه plugins block، و `mavenCentral()` موجود.
+- `gradlew :app:help` بينجح بعد التصليح (كان بيفشل برسالة armeabi-v7a).
+- `installReleasePythonRequirements` نجح: **8 مكتبات اتثبتت** لبايثون 3.12 / arm64
+  (requests, urllib3, certifi, beautifulsoup4, rich, colorama, tqdm, python-telegram-bot
+  + التبعيات httpx, anyio, h11, httpcore, idna, soupsieve, markdown-it-py, mdurl, pygments, typing-extensions, charset_normalizer).
+- مهام Chaquopy ولّدت `libpython3.12.so` و `libpython3.so` تحت `arm64-v8a` وملفات
+  `assets/chaquopy/*.imy` — يعني الباكدج جوه الـ APK.
+- `flutter analyze`: صفر أخطاء (14 ملاحظة deprecation قديمة، مش من التعديل ده).
+
+**اللي مش أقدر أثبته من هنا:** بناء الـ APK كامل (الجهاز اللي عندي 2 جيجا رام والـ Gradle
+بيتقفل)، وتشغيل بايثون على الموبايل نفسه. دول محتاجين run واحد على GitHub Actions.

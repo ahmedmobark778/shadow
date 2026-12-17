@@ -7,17 +7,14 @@ PKG="com.shadow.shadow_terminal_plus"
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
-# بايثون مدمج (Chaquopy): CHAQUOPY_VERSION=none يعني بدونه (بنستخدم PyBridgeStub)
-PYV="${CHAQUOPY_VERSION:-17.2.0}"
+# بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
+# PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
+# و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
 rm -f "$KDIR/PyBridge.kt"
-if [ "$PYV" != "none" ]; then
-  sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridge.kt" > "$KDIR/PyBridge.kt"
-  mkdir -p android/app/src/main/python
-  cp "$ROOT"/android_native/python/*.py android/app/src/main/python/
-  python3 "$ROOT/tools/patch_python.py" "$PYV" "$ROOT"
-else
-  sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridgeStub.kt" > "$KDIR/PyBridge.kt"
-fi
+sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridge.kt" > "$KDIR/PyBridge.kt"
+mkdir -p android/app/src/main/python
+cp "$ROOT"/android_native/python/*.py android/app/src/main/python/
+python3 "$ROOT/tools/patch_python.py" "$ROOT"
 # اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا التحميل بيفشل.
 # بنولّد كلاس لكل مسار مكتشف، والكود بيتربط بالأول. الافتراضي لو مفيش اكتشاف: com/v2ray/ang/service/TProxyService
 TP_LIST="$(grep -E '^[A-Za-z0-9_/]+$' "$ROOT/native/tproxy_class.txt" 2>/dev/null || true)"

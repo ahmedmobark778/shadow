@@ -206,7 +206,7 @@ def pip_install(name, r=None, _seen=None):
         return True, ""
     _seen.add(key)
     if key in {re.sub(r"[-_.]+", "-", x).lower() for x in NATIVE_ONLY}:
-        return False, "المكتبة '%s' فيها كود native ومينفعش تتنزل وقت التشغيل. لازم تتضاف في بناء التطبيق (ملف python/requirements-build.txt)." % name
+        return False, "المكتبة '%s' فيها كود native ومينفعش تتنزل وقت التشغيل. لازم تتضاف في بناء التطبيق (ملف python/requirements.txt)." % name
     _, _, site = _dirs()
     try:
         meta = _http_json("https://pypi.org/pypi/%s/json" % name)
@@ -640,3 +640,4 @@ def stop(rid):
     if t is not None and t.is_alive():
         ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(t.ident), ctypes.py_object(_Stop))
     return True
+

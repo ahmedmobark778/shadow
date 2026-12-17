@@ -142,21 +142,31 @@ class ShadowVpnService : VpnService() {
         val reqs = payloadReqs(payload)
         val out = ArrayList<Attempt>()
         out.add(Attempt("الاتصال الأصلي", link))
-        // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) هو اللي بيتبعت
-        if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
-        // 2) بايلود على طريقة WebSocket
-        val ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf][crlf]"
-        if (!payload.contains("websocket", true)) {
-            out.add(Attempt("بايلود WebSocket", mkLink(u, if (mode.contains("ssl")) "ssl_payload" else "payload", ws, port)))
-        }
-        // 3) بديل SSL على البورت التاني
         val keep = payload.ifBlank { reqs.lastOrNull() ?: "" }
-        if (mode.contains("ssl")) {
-            out.add(Attempt("بدون SSL على 80", mkLink(u, if (keep.isBlank()) "direct" else "payload", keep, 80)))
+        val plainMode = if (keep.isBlank()) "direct" else "payload"
+        val sslMode = if (keep.isBlank()) "ssl" else "ssl_payload"
+        val isSsl = mode.contains("ssl")
+        fun add(label: String, l: String) { if (out.none { it.link == l }) out.add(Attempt(label, l)) }
+        // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) — نفس البورت ونفس الوضع
+        if (reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
+        // 2) نفس البورت بالوضع التاني — بس لو البورت ينفع للوضع ده فعلاً
+        //    (SSL على بورت 80 محاولة مضمونة الفشل، والعكس صحيح)
+        val tlsPorts = setOf(443, 8443, 2053, 2083, 2087, 2096)
+        val plainPorts = setOf(80, 8080)
+        if (isSsl) {
+            if (port !in plainPorts) add("بدون SSL على $port", mkLink(u, plainMode, keep, port))
         } else {
-            out.add(Attempt("SSL على 443", mkLink(u, if (keep.isBlank()) "ssl" else "ssl_payload", keep, 443)))
+            if (port in tlsPorts) add("SSL على $port", mkLink(u, sslMode, keep, port))
         }
-        // لو فيه تركيبة نجحت قبل كده، نبدأ بيها من المرة الجاية
+        // 3) البورت التاني بالوضع المناسب له
+        if (isSsl) add("بدون SSL على 80", mkLink(u, plainMode, keep, 80))
+        else add("SSL على 443", mkLink(u, sslMode, keep, 443))
+        // 4) بايلود WebSocket على نفس البورت
+        if (!payload.contains("websocket", true)) {
+            val ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf][crlf]"
+            add("بايلود WebSocket", mkLink(u, if (isSsl) "ssl_payload" else "payload", ws, port))
+        }
+        // لو تركيبة نجحت قبل كده، نبدأ بيها المرة الجاية
         val good = try { getSharedPreferences("shadow", MODE_PRIVATE).getString("good_plan", "") ?: "" } catch (_: Throwable) { "" }
         val gi = out.indexOfFirst { it.label == good }
         if (gi > 0) { val g = out.removeAt(gi); out.add(0, g) }
@@ -168,21 +178,26 @@ class ShadowVpnService : VpnService() {
     }
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
+    // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
+    // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            tried.add(at.label)
             if (trySsh(at.link)) {
                 rememberGood(at.label)
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
                 return true
             }
-            if (fatalMsg != null) return false
+            tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
+            if (fatalMsg != null) break
             if (i < plan.size - 1) { try { Thread.sleep(900) } catch (_: InterruptedException) {} }
         }
-        if (tried.size > 1) lastAttempt = "$lastAttempt\nجرّبت: " + tried.joinToString("، ")
+        if (tried.size > 1) {
+            val block = "جرّبت بالترتيب:\n" + tried.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n")
+            if (fatalMsg != null) fatalMsg = fatalMsg + "\n\n" + block else lastAttempt = block
+        }
         return false
     }
 

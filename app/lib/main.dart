@@ -264,6 +264,47 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       );
 }
 
+// ---------- أيقونة بايثون (أزرق/أصفر، مرسومة بالكود — مش صورة، فبتفضل حادة بأي مقاس) ----------
+class PythonLogo extends StatelessWidget {
+  final double size;
+  const PythonLogo({super.key, this.size = 24});
+  @override
+  Widget build(BuildContext c) => SizedBox(width: size, height: size, child: CustomPaint(painter: _PythonLogoPainter()));
+}
+
+class _PythonLogoPainter extends CustomPainter {
+  static const _blue = Color(0xFF3776AB);
+  static const _yellow = Color(0xFFFFD43B);
+  static const _white = Color(0xFFFFFFFF);
+
+  // جسم الأفعى: بلوك مدوّر + رجل نازلة. النسخة الصفراء هي نفس الشكل مدوّر 180°.
+  static Path _snake(double u) {
+    final body = Path()
+      ..addRRect(RRect.fromLTRBR(7 * u, 4 * u, 27 * u, 21 * u, Radius.circular(6 * u)))
+      ..addRRect(RRect.fromLTRBR(13 * u, 17 * u, 21 * u, 30 * u, Radius.circular(4 * u)));
+    final leg = Path()..addRRect(RRect.fromLTRBR(7 * u, 16 * u, 14 * u, 23 * u, Radius.circular(3.5 * u)));
+    return Path.combine(PathOperation.union, body, leg);
+  }
+
+  @override
+  void paint(Canvas cv, Size s) {
+    final u = s.width / 48;
+    final snake = _snake(u);
+    cv.drawPath(snake, Paint()..color = _blue..isAntiAlias = true);
+    cv.save();
+    cv.translate(48 * u, 48 * u);
+    cv.rotate(3.141592653589793);
+    cv.drawPath(snake, Paint()..color = _yellow..isAntiAlias = true);
+    cv.restore();
+    final eye = Paint()..color = _white..isAntiAlias = true;
+    cv.drawCircle(Offset(22 * u, 11.5 * u), 2.2 * u, eye);
+    cv.drawCircle(Offset(26 * u, 36.5 * u), 2.2 * u, eye);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
 // ---------- Home (Tab bar) ----------
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -271,7 +312,7 @@ class HomePage extends StatelessWidget {
   Widget build(BuildContext c) => CupertinoTabScaffold(
         tabBar: CupertinoTabBar(items: [
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
-          BottomNavigationBarItem(icon: Icon(CupertinoIcons.chevron_left_slash_chevron_right), label: tr('بايثون')),
+          BottomNavigationBarItem(icon: const PythonLogo(size: 24), label: tr('بايثون')),
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
           if (Api.isAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمن')),
         ]),
@@ -1790,7 +1831,7 @@ class _ScriptsPageState extends State<ScriptsPage> {
 
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(middle: Text('بايثون')),
+        navigationBar: const CupertinoNavigationBar(middle: Row(mainAxisSize: MainAxisSize.min, children: [PythonLogo(size: 20), SizedBox(width: 8), Text('بايثون')])),
         child: SafeArea(child: CustomScrollView(slivers: [
           CupertinoSliverRefreshControl(onRefresh: _load),
           SliverToBoxAdapter(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1854,7 +1895,7 @@ PyDiag? explainPyError(String out) {
   if (mod != null) {
     final m = mod.group(1)!;
     return PyDiag('مكتبة "$m" مش موجودة جوه التطبيق.',
-        'لو المكتبة pure-python بتتنزّل لوحدها عند التشغيل. لو فيها كود native، ضيفها في android_native/python/requirements-build.txt وأعد بناء التطبيق.');
+        'لو المكتبة pure-python بتتنزّل لوحدها عند التشغيل. لو فيها كود native، ضيفها في android_native/python/requirements.txt وأعد بناء التطبيق.');
   }
   final syn = RegExp(r'(SyntaxError|IndentationError)[^\n]*\n?[^\n]*line (\d+)', multiLine: true).firstMatch(out) ??
       RegExp(r'File "[^"]+", line (\d+)').firstMatch(out);

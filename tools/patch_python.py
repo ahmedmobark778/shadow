@@ -1,112 +1,163 @@
 #!/usr/bin/env python3
-"""بيفعّل Chaquopy (بايثون جوه التطبيق) في مشروع أندرويد المتولّد. الاستخدام: patch_python.py <chaquopy_version> <root>"""
-import re, sys, os
-ver, root = sys.argv[1], sys.argv[2]
+"""تفعيل بايثون المدمج (Chaquopy) في مشروع أندرويد المتولّد.
 
-# مدى نسخ بايثون اللي كل إصدار Chaquopy بيدعمها (من chaquo.com/chaquopy/doc/current/versions.html).
-# لو حطينا نسخة برّه المدى الـ Gradle بيفشل برسالة "Python version not supported".
-PY_TABLE = {"15": ("3.8", "3.12"), "16": ("3.8", "3.13"), "17": ("3.10", "3.15")}
+الاستخدام: python3 tools/patch_python.py <root>
+
+الطريقة: نسخة Chaquopy واحدة، نسخة بايثون واحدة، معمارية واحدة (arm64-v8a)،
+وملف مكتبات واحد. مافيش نسخ احتياطية ولا محاولات متعددة: لو أي حاجة مش زي ما
+المفروض، السكربت بيوقف برسالة واضحة بدل ما يعدّي بصمت ويطلع APK من غير بايثون.
+"""
+import os
+import re
+import sys
+
+CHAQUOPY_VERSION = "17.2.0"   # آخر نسخة منشورة على Maven Central (اتأكدت منها)
+PYTHON_VERSION = "3.12"       # النسخة اللي Chaquopy 17.2 بتوفّرها لـ arm64
+ABI = "arm64-v8a"             # بايثون 3.12 ماله نسخة 32-bit خالص
+
+root = sys.argv[1] if len(sys.argv) > 1 else "."
+android = os.path.join(root, "app", "android")
+req_file = os.path.join(root, "android_native", "python", "requirements.txt")
 
 
-def _t(v):
-    return tuple(int(x) for x in v.split(".")[:2])
+def die(msg):
+    sys.exit("patch_python: " + msg)
 
 
-def pick_py(version):
-    want = os.environ.get("CHAQUOPY_PYTHON", "3.12")
-    lo, hi = PY_TABLE.get(version.split(".")[0], ("3.8", "3.15"))
-    return want if _t(lo) <= _t(want) <= _t(hi) else hi
+def read(p):
+    with open(p, encoding="utf-8") as f:
+        return f.read()
 
 
-PY_VER = pick_py(ver)
-# مهم: Chaquopy بيوفّر armeabi-v7a (32-bit) لبايثون 3.11 وأقدم بس. من 3.12 مفيش نسخة 32-bit،
-# ولو طلبنا armeabi-v7a مع 3.12 الـ plugin بيفشل والبناء كله بيقع -> بنرجع من غير بايثون.
-ABIS = ["arm64-v8a"] if _t(PY_VER) >= (3, 12) else ["arm64-v8a", "armeabi-v7a"]
-print("Chaquopy %s -> python %s, abis %s" % (ver, PY_VER, ",".join(ABIS)))
-TIER = (os.environ.get("SHADOW_PY_TIER") or "full").strip() or "full"
-REQ_FILE = {"minimal": "requirements-minimal.txt", "core": "requirements-core.txt"}.get(TIER, "requirements-build.txt")
-REQ_PATH = os.path.join(root, "android_native/python", REQ_FILE)
-if not os.path.exists(REQ_PATH):
-    REQ_PATH = os.path.join(root, "android_native/python/requirements-build.txt")
-reqs = [l.strip() for l in open(REQ_PATH, encoding="utf-8")
+def write(p, s):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def pick(*paths):
+    for p in paths:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+if not os.path.isdir(android):
+    die("مفيش مجلد أندرويد في %s — شغّل flutter create الأول" % android)
+if not os.path.exists(req_file):
+    die("مفيش ملف المكتبات %s" % req_file)
+
+reqs = [l.strip() for l in read(req_file).splitlines()
         if l.strip() and not l.strip().startswith("#")]
-print("requirements tier %s -> %s (%d)" % (TIER, os.path.basename(REQ_PATH), len(reqs)))
 
-# 1) تعريف الـ plugin (settings أو build.gradle الجذر)
-done = False
-for f in ("android/settings.gradle.kts", "android/settings.gradle"):
-    if os.path.exists(f):
-        t = open(f, encoding="utf-8").read()
-        m = re.search(r'^(\s*)id\(?\s*["\']com\.android\.application["\']\)?\s+version\s+["\'][^"\']+["\']\s+apply\s+false.*$', t, re.M)
-        if m and "com.chaquo.python" not in t:
-            kts = f.endswith(".kts")
-            line = ('%sid("com.chaquo.python") version "%s" apply false' if kts else '%sid "com.chaquo.python" version "%s" apply false') % (m.group(1), ver)
-            t = t[:m.end()] + "\n" + line + t[m.end():]
-            open(f, "w", encoding="utf-8").write(t)
-            done = True
-if not done:
-    for f in ("android/build.gradle.kts", "android/build.gradle"):
-        if os.path.exists(f):
-            t = open(f, encoding="utf-8").read()
-            m = re.search(r'classpath\(?\s*["\']com\.android\.tools\.build:gradle:[^"\']+["\']\)?', t)
-            if m and "chaquo" not in t:
-                kts = f.endswith(".kts")
-                cp = ('\n        classpath("com.chaquo.python:gradle:%s")' if kts else "\n        classpath 'com.chaquo.python:gradle:%s'") % ver
-                t = t[:m.end()] + cp + t[m.end():]
-                open(f, "w", encoding="utf-8").write(t)
-                done = True
-if not done:
-    sys.exit("patch_python: ماقدرتش ألاقي مكان أعرّف فيه plugin بتاع Chaquopy")
+# ---------------------------------------------------------------- 1) الـ plugin
+settings = pick(os.path.join(android, "settings.gradle.kts"),
+                os.path.join(android, "settings.gradle"))
+if not settings:
+    die("مفيش settings.gradle أو settings.gradle.kts في " + android)
+kts = settings.endswith(".kts")
+t = read(settings)
 
-# 2) تطبيق الـ plugin + إعدادات بايثون في android/app/build.gradle(.kts)
-for g in ("android/app/build.gradle.kts", "android/app/build.gradle"):
-    if not os.path.exists(g):
-        continue
-    kts = g.endswith(".kts")
-    s = open(g, encoding="utf-8").read()
-    if "com.chaquo.python" in s:
-        continue
-    m = re.search(r'^(\s*)id\(?\s*["\']com\.android\.application["\']\)?.*$', s, re.M)
+# Chaquopy منشور على Maven Central، فلازم تكون في pluginManagement repositories
+if "mavenCentral" not in t:
+    m = re.search(r"pluginManagement\s*\{.*?repositories\s*\{", t, re.S)
     if not m:
-        sys.exit("patch_python: مفيش plugin بتاع com.android.application في " + g)
-    line = '%sid("com.chaquo.python")' if kts else '%sid "com.chaquo.python"'
-    s = s[:m.end()] + "\n" + (line % m.group(1)) + s[m.end():]
-    if kts:
+        die("مفيش repositories جوه pluginManagement في " + settings)
+    t = t[:m.end()] + "\n        mavenCentral()" + t[m.end():]
+
+if "com.chaquo.python" not in t:
+    pat = (r'^([ \t]*)id\(?\s*["\']com\.android\.application["\']\)?[^\n]*$' if kts
+           else r'^([ \t]*)id\s+["\']com\.android\.application["\'][^\n]*$')
+    m = re.search(pat, t, re.M)
+    if not m:
+        die("مفيش سطر com.android.application في plugins بتاع " + settings)
+    line = ('%sid("com.chaquo.python") version "%s" apply false' % (m.group(1), CHAQUOPY_VERSION) if kts
+            else '%sid "com.chaquo.python" version "%s" apply false' % (m.group(1), CHAQUOPY_VERSION))
+    t = t[:m.end()] + "\n" + line + t[m.end():]
+    write(settings, t)
+
+# ------------------------------------------------- 2) الـ plugin جوه الموديول
+app = pick(os.path.join(android, "app", "build.gradle.kts"),
+           os.path.join(android, "app", "build.gradle"))
+if not app:
+    die("مفيش app/build.gradle أو app/build.gradle.kts")
+akts = app.endswith(".kts")
+s = read(app)
+
+if "com.chaquo.python" not in s:
+    pat = (r'^([ \t]*)id\(?\s*["\']com\.android\.application["\']\)?[^\n]*$' if akts
+           else r'^([ \t]*)id\s+["\']com\.android\.application["\'][^\n]*$')
+    m = re.search(pat, s, re.M)
+    if not m:
+        die("مفيش سطر com.android.application في plugins بتاع " + app)
+    line = ('%sid("com.chaquo.python")' % m.group(1) if akts
+            else '%sid "com.chaquo.python"' % m.group(1))
+    s = s[:m.end()] + "\n" + line + s[m.end():]
+
+# ------------------------------------- 3) إعدادات بايثون + arm64 بس (مرة واحدة)
+if "shadow-python" not in s:
+    if akts:
         installs = "\n".join('            install("%s")' % r for r in reqs)
-        blk = '''
-// shadow-python
+        block = '''
+// shadow-python — بايثون مدمج (Chaquopy). اتولد من tools/patch_python.py، متعدّلوش بإيد.
 chaquopy {
     defaultConfig {
-        version = "%s"
+        version = "%(py)s"
         pip {
-%s
+%(installs)s
         }
     }
 }
+
+// shadow-python-abi — arm64 بس: بايثون 3.12 ماله نسخة 32-bit خالص.
+// مهم: الـ Flutter Gradle plugin بيمسح abiFilters ويحط القائمة الافتراضية (فيها armeabi-v7a)،
+// و Chaquopy بيرفض التوليفة دي وقت الإعداد ("Python 3.12 is not available for the ABI
+// 'armeabi-v7a'"). عشان كده بنمسح ونحط arm64 من جديد، وبنوقف تدخّل Flutter عن طريق
+// disable-abi-filtering=true في gradle.properties.
 android {
     defaultConfig {
-        ndk { abiFilters += listOf(%s) }
+        ndk {
+            abiFilters.clear()
+            abiFilters.addAll(listOf("%(abi)s"))
+        }
     }
 }
-''' % (PY_VER, installs, ", ".join('"%s"' % a for a in ABIS))
+''' % {"py": PYTHON_VERSION, "installs": installs, "abi": ABI}
     else:
         installs = "\n".join('            install "%s"' % r for r in reqs)
-        blk = '''
-// shadow-python
+        block = '''
+// shadow-python — بايثون مدمج (Chaquopy). اتولد من tools/patch_python.py، متعدّلوش بإيد.
 chaquopy {
     defaultConfig {
-        version "%s"
+        version "%(py)s"
         pip {
-%s
+%(installs)s
         }
     }
 }
+
+// shadow-python-abi — arm64 بس (شوف الشرح في نسخة kts).
 android {
     defaultConfig {
-        ndk { abiFilters %s }
+        ndk {
+            abiFilters.clear()
+            abiFilters.add("%(abi)s")
+        }
     }
 }
-''' % (PY_VER, installs, ", ".join('"%s"' % a for a in ABIS))
-    open(g, "w", encoding="utf-8").write(s + blk)
-print("Chaquopy %s enabled (python %s, pip: %s)" % (ver, PY_VER, ", ".join(reqs)))
+''' % {"py": PYTHON_VERSION, "installs": installs, "abi": ABI}
+    s = s.rstrip() + "\n" + block
+    write(app, s)
 
+# ------------------------------------------- 4) منع Flutter من مسح abiFilters
+props = os.path.join(android, "gradle.properties")
+pt = read(props) if os.path.exists(props) else ""
+if "disable-abi-filtering" not in pt:
+    if pt and not pt.endswith("\n"):
+        pt += "\n"
+    pt += ("\n# shadow-python: Flutter Gradle plugin بيعيد كتابة abiFilters بالقائمة الافتراضية\n"
+           "# (فيها armeabi-v7a) وده بيكسر Chaquopy مع بايثون 3.12. السطر ده بيمنعه.\n"
+           "disable-abi-filtering=true\n")
+    write(props, pt)
+
+print("Chaquopy %s • Python %s • %s • %d مكتبة: %s"
+      % (CHAQUOPY_VERSION, PYTHON_VERSION, ABI, len(reqs), ", ".join(reqs)))
