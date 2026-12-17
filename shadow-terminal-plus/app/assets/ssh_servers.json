@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "id": "seed-ssl",
+      "name": "سيرفر 1 (SSL)",
+      "host": "51.210.183.106",
+      "port": 443,
+      "user": "",
+      "mode": "ssl",
+      "sni": "api.hcaptcha.com",
+      "payload": "",
+      "expect": 0
+    },
+    {
+      "id": "seed-direct",
+      "name": "سيرفر 2 (مباشر)",
+      "host": "51.210.183.106",
+      "port": 443,
+      "user": "",
+      "mode": "direct",
+      "sni": "",
+      "payload": "",
+      "expect": 0
+    }
+  ]
+}
