@@ -769,7 +769,7 @@ class _ConnectPageState extends State<ConnectPage> {
               title: Text(tr('شارك التطبيق')),
               subtitle: const Text('انسخ رابط التحميل وابعته لأي حد'),
               onTap: () async {
-                final link = '${Api.base}/get';
+                final link = 'https://shadow.spcfy.eu/get';
                 await Clipboard.setData(ClipboardData(text: link));
                 if (mounted) toast(context, 'اتنسخ الرابط: $link');
               },
@@ -2648,7 +2648,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
             subtitle: const Text('انسخ رابط التحميل وابعته لأي حد'),
             trailing: const CupertinoListTileChevron(),
             onTap: () async {
-              final link = '${Api.base}/get';
+              final link = 'https://shadow.spcfy.eu/get';
               await Clipboard.setData(ClipboardData(text: link));
               if (mounted) toast(context, 'اتنسخ الرابط: $link');
             },
