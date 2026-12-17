@@ -209,5 +209,23 @@ const Map<String, String> _en = {
   'الشخص ده أدمن بالفعل': 'This person is already an admin',
   'مينفعش تشيل الأدمن الأساسي': "You can't remove the owner admin",
   'مينفعش تحظر أدمن': "You can't ban an admin",
+  // DNS و MTU (السرعة)
+  'طريقة DNS': 'DNS method',
+  'DoH بيمرّر أسماء المواقع على 443 (زي أي موقع)، فمش بيتحجب زي بورت 53. لو DoH فشل بيرجع TCP لوحده.':
+      'DoH carries name lookups over 443 like any website, so it is not blocked the way port 53 is. If DoH fails it falls back to TCP by itself.',
+  'DoH — DNS-over-HTTPS (أسرع، الافتراضي)': 'DoH — DNS-over-HTTPS (faster, default)',
+  'TCP — DNS-over-TCP على 53 (لو DoH مش شغال)': 'TCP — DNS-over-TCP on 53 (if DoH is not working)',
+  'حجم الباكيت (MTU)': 'Packet size (MTU)',
+  'حجم الباكيت الواحد: 1400 مناسب للموبايل، ولو النت بيقطع جرّب 1300 أو 1200.':
+      'Size of one packet: 1400 suits mobile; if the connection keeps stalling, try 1300 or 1200.',
+  '1200 — أأمن حاجة لو النت بيقطع كتير': '1200 — safest if the connection stalls a lot',
+  '1300 — احتياطي': '1300 — middle ground',
+  '1400 — الافتراضي (مناسب للموبايل)': '1400 — default (suits mobile)',
+  '1500 — أعلى سرعة، بس بيتقطّع على شبكات كتير': '1500 — fastest, but stalls on many networks',
+  'حماية DNS': 'DNS protection',
+  'اختر سيرفر DNS': 'Choose a DNS server',
+  'هيتطبق في الاتصال الجاي': 'Applies on the next connection',
+  'بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. لو قفلته، السيرفر هو اللي بيحل الأسماء.':
+      'Resolves names inside the tunnel with the DNS you picked instead of the server slow DNS. If you turn it off, the server resolves names.',
 };
 

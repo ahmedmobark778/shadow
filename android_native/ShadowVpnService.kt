@@ -34,6 +34,7 @@ class ShadowVpnService : VpnService() {
         const val EXTRA_LINK = "link"
         const val EXTRA_APPS = "apps"
         const val EXTRA_DNS = "dns"
+        const val EXTRA_MTU = "mtu"
         @Volatile var running = false
         @Volatile var starting = false
         @Volatile var lastError: String? = null
@@ -45,6 +46,106 @@ class ShadowVpnService : VpnService() {
         @Volatile var compress = true
         // حل الأسماء عند العميل من خلال النفق (زي NetMod)
         @Volatile var tunnelDns = true
+        // طريقة DNS: tcp = DNS-over-TCP على 53 (الافتراضي، زي final8)، doh = DNS-over-HTTPS على 443
+        // final9 خلّى DoH هو الافتراضي، والاتصال وحّش عند المستخدم، فرجعنا لـ TCP كافتراضي.
+        // DoH لسه موجود كاختيار من الإعدادات، وميكانيزم final9 كله (القنوات المجمّعة والحجز) زي ما هو.
+        @Volatile var dnsMode = "tcp"
+        // حجم الـ MTU للنفق (افتراضي 1400: 1500 + هيدرات SSH بتتجزّأ والشبكات المحمولة بترمي الأجزاء)
+        @Volatile var mtu = 1400
+        // وقت آخر رفض لكل سيرفر (host:port): بيمنع إعادة المحاولة عليه فوراً بعد ما يرفض
+        private val rejectTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val REJECT_BACKOFF_MS = 30_000L
+        // «اتصل دلوقتي»: التطبيق بيطلب إعادة المحاولة فوراً بدل ما يستنى الـ 30 ثانية
+        @Volatile var forceRetry = false
+        // العدّاد اللي الشاشة بتعرضه: آخر سيرفر اترفض ووقت انتهاء الانتظار
+        @Volatile var backoffKey: String = ""
+        @Volatile var backoffUntil: Long = 0L
+        // الفحص (الإصلاح الذاتي) بيمرّر سوكيتاته من protect، فما يعدّيش من النفق وهو شغال
+        @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
+
+        // الثواني الباقية من الانتظار (0 = مفيش انتظار). الشاشة بتعدّها كل ثانية.
+        fun backoffLeft(): Int {
+            val left = backoffUntil - System.currentTimeMillis()
+            return if (left <= 0L) 0 else ((left + 999L) / 1000L).toInt()
+        }
+
+        // بينهي الانتظار: لما المستخدم يدوس «اتصل دلوقتي» أو السيرفر ينجح
+        fun clearBackoff(key: String? = null) {
+            if (key == null || key == backoffKey) { backoffKey = ""; backoffUntil = 0L }
+        }
+
+        // ---------- تصنيف الأخطاء ----------
+        // السيرفر اللي بيقفل الاتصال أثناء التفاوض مش مشكلة شبكة: إعادة المحاولة على نفس السيرفر
+        // (وبنفس الـ SNI/البايلود) مش هتنجح. بنصنّف السبب ونوقف السلم على طول لو السبب مش في الشبكة.
+        enum class FailKind { AUTH, REJECTED, TIMEOUT, NETWORK, PAYLOAD, CONFIG, UNKNOWN }
+        data class Fail(val kind: FailKind, val line: String, val fatal: Boolean)
+
+        // الوضع والبورت اللي الاتصال بيهم. SSL والـ Payload مسارين مختلفين وكل واحد بيفشل بشكل مختلف،
+        // فالسطر بيقول أنهي واحد فيهم اللي وقع بدل رسالة عامة.
+        fun modeOf(link: String): Pair<String, Int> {
+            val u = try { Uri.parse(link) } catch (_: Throwable) { null }
+            val m = (u?.getQueryParameter("mode") ?: "").lowercase()
+            val port = if ((u?.port ?: 0) > 0) u!!.port else 22
+            return m to port
+        }
+
+        fun modeLabel(link: String): String {
+            val (m, port) = modeOf(link)
+            val name = when (m) {
+                "ssl" -> "SSL"
+                "payload" -> "Payload بدون SSL"
+                "ssl_payload" -> "SSL + Payload"
+                "direct" -> "مباشر بدون SSL"
+                else -> if (m.isBlank()) "مباشر بدون SSL" else m
+            }
+            return "$name على $port"
+        }
+
+        // سبب مختص بالوضع: SSL بيرفض في TLS/SNI، والـ Payload بيرفض برد HTTP، والمباشر بيرفض بالبورت.
+        fun modeCause(link: String): String {
+            val (m, port) = modeOf(link)
+            return when (m) {
+                "ssl" -> "الـ SNI مش مطابق للشهادة اللي السيرفر بيرد بيها على $port، أو السيرفر مش بيفتح TLS على البورت ده"
+                "ssl_payload" -> "الـ SNI أو الـ Payload مش مطابق للسيرفر على $port"
+                "payload" -> "رد السيرفر على الـ Payload على $port مش هو المتوقع"
+                "direct" -> "الاتصال المباشر على $port مقفول أو السيرفر بيرفضه"
+                else -> "إعدادات الوضع على $port مش مطابقة للسيرفر"
+            }
+        }
+
+        fun classify(e: Throwable, link: String = ""): Fail {
+            val raw = ((e.message ?: "") + " " + (e.cause?.message ?: "")).trim()
+            val m = raw.lowercase()
+            fun has(vararg k: String) = k.any { m.contains(it) }
+            val kind = when {
+                has("auth fail", "auth cancel", "userauth fail", "no supported authentication", "permission denied (" ) -> FailKind.AUTH
+                has("رد السيرفر على الـ payload", "http/1.1 4", "http/1.1 5", "http/1.0 4", "http/1.0 5") -> FailKind.PAYLOAD
+                e is javax.net.ssl.SSLException -> FailKind.REJECTED
+                has("closed by foreign host", "socket closed", "connection reset", "broken pipe", "end of io stream", "eof", "connection is closed") -> FailKind.REJECTED
+                has("timed out", "timeout", "مهلة") -> FailKind.TIMEOUT
+                e is java.net.UnknownHostException || e is java.net.ConnectException ||
+                    has("network is unreachable", "no route to host", "unable to resolve host", "failed to connect") -> FailKind.NETWORK
+                e is IllegalStateException || e is IllegalArgumentException -> FailKind.CONFIG
+                else -> FailKind.UNKNOWN
+            }
+            val fatal = kind == FailKind.AUTH || kind == FailKind.REJECTED || kind == FailKind.PAYLOAD || kind == FailKind.CONFIG
+            // المرحلة اللي وقف عندها (لو SshEngine قالها): بتخلي السبب واضح (TLS؟ Payload؟ SSH؟)
+            val stage = Regex("مرحلة: ([^|]+)").find(raw)?.groupValues?.get(1)?.trim().orEmpty()
+            val where = if (stage.isEmpty()) "" else " (وقفت عند: $stage)"
+            val tag = if (link.isBlank()) "" else "[${modeLabel(link)}] "
+            val why = if (link.isBlank()) "" else modeCause(link)
+            // كل رسالة بتحافظ على الشكل التلاتي: الخطأ، السبب، الحل — ومعاها الوضع اللي فشل
+            val line = when (kind) {
+                FailKind.AUTH -> "⛔ ${tag}فشل تسجيل الدخول للسيرفر$where — السبب: اليوزر أو الباسورد غلط. الحل: صحّح اليوزر والباسورد من شاشة السيرفرات."
+                FailKind.REJECTED -> "⛔ ${tag}السيرفر قفل الاتصال أثناء التفاوض$where — السبب: $why، أو الحساب منتهي/محظور. الحل: جرّب وضع تاني أو بدّل السيرفر؛ إعادة المحاولة بنفس الإعدادات مش هتنجح."
+                FailKind.TIMEOUT -> "⛔ ${tag}انتهت مهلة الاتصال بالسيرفر$where — السبب: الشبكة بطيئة أو السيرفر مش بيرد على البورت ده. الحل: جرّب شبكة تانية (واي فاي/داتا)، أو بورت تاني، أو سيرفر تاني."
+                FailKind.NETWORK -> "⛔ ${tag}مفيش وصول للسيرفر$where — السبب: الشبكة قافلة أو العنوان مش موجود. الحل: اتأكد من النت وجرّب شبكة تانية."
+                FailKind.PAYLOAD -> if (raw.contains("السبب:")) "⛔ ${tag}$raw" else "⛔ ${tag}رد غير متوقع على الـ Payload: $raw — السبب: $why. الحل: صحّح الـ Payload والـ SNI والحالة المتوقعة من شاشة السيرفرات."
+                FailKind.CONFIG -> "⛔ ${tag}إعدادات السيرفر فيها مشكلة$where — السبب: $raw. الحل: راجع العنوان والبورت واليوزر والـ Payload من شاشة السيرفرات."
+                FailKind.UNKNOWN -> "⛔ ${tag}فشل الاتصال: $raw — السبب: رد غير معروف من السيرفر أو من الشبكة. الحل: جرّب تاني، ولو اتكرر بدّل السيرفر أو الوضع."
+            }
+            return Fail(kind, line, fatal)
+        }
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -55,6 +156,7 @@ class ShadowVpnService : VpnService() {
     @Volatile private var lastAttempt = ""
     @Volatile private var forceReconnect = false
     @Volatile private var fastOk = true     // بعد أول فشل بنرجع للشفرات الافتراضية
+    @Volatile private var lastKind: FailKind? = null   // تصنيف آخر فشل (بيحدد لو السلم يكمل ولا يقف)
     private var netCb: ConnectivityManager.NetworkCallback? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -67,6 +169,7 @@ class ShadowVpnService : VpnService() {
                 starting = true; lastError = null; stage = "جاري التحضير..."
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
+                mtuPref = intent.getIntExtra(EXTRA_MTU, 1400).coerceIn(1200, 1500)
                 Thread { start(link) }.start()
             }
         }
@@ -112,6 +215,12 @@ class ShadowVpnService : VpnService() {
         }
     }
 
+    // السيرفر اللي رفض: بنمنع إعادة المحاولة عليه فوراً بدل ما نضرب عليه كل شوية
+    private fun endpointKey(link: String): String = try {
+        val u = Uri.parse(link)
+        "${u.host}:${if (u.port > 0) u.port else 22}"
+    } catch (_: Throwable) { link.take(40) }
+
     // ---------- إصلاح ذاتي للاتصال ----------
     // لما الاتصال يفشل، بدل ما نقول "فشل" وخلاص: بنحدد السبب من نوع الاستثناء، وبنجرّب بدائل
     // منطقية بالترتيب (من غير الطلب التمهيدي -> بايلود WebSocket -> SSL/بدون SSL على البورت التاني).
@@ -130,6 +239,9 @@ class ShadowVpnService : VpnService() {
         if (payload.isNotBlank()) sb.append("&payload=").append(Uri.encode(payload))
         val proxy = u.getQueryParameter("proxy") ?: ""
         if (proxy.contains(":")) sb.append("&proxy=").append(Uri.encode(proxy))
+        // الحالة المتوقعة من رد الـ Payload (من شاشة السيرفرات) لازم تفضل مع المحاولات البديلة
+        val expect = u.getQueryParameter("expect") ?: ""
+        if (expect.isNotBlank()) sb.append("&expect=").append(Uri.encode(expect))
         return sb.toString()
     }
 
@@ -181,28 +293,59 @@ class ShadowVpnService : VpnService() {
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
     private fun connectWithPlan(link: String): Boolean {
+        val key = endpointKey(link)
+        // «اتصل دلوقتي» من الشاشة: بنلغي الانتظار ونحاول فوراً بدل ما نستنى الـ 30 ثانية
+        if (forceRetry) {
+            forceRetry = false
+            rejectTimes.remove(key)
+            clearBackoff()
+        }
+        // السيرفر رفض قبل كده بشوية: مش بنضرب عليه تاني فوراً (كان بيعمل 4 محاولات كل ثانيتين)
+        val lastReject = rejectTimes[key] ?: 0L
+        val since = System.currentTimeMillis() - lastReject
+        if (lastReject > 0L && since in 0 until REJECT_BACKOFF_MS) {
+            val left = ((REJECT_BACKOFF_MS - since) / 1000) + 1
+            backoffKey = key
+            backoffUntil = lastReject + REJECT_BACKOFF_MS
+            fatalMsg = "⛔ السيرفر ده رفض الاتصال قبل شوية (\u202A$key\u202C) — السبب: الحساب منتهي/محظور أو الـ SNI/الـ Payload مرفوض. " +
+                "الحل: بدّل السيرفر أو جدّد الحساب، أو اضغط «اتصل دلوقتي» لو جدّدت (الباقي $left ثانية)."
+            lastAttempt = fatalMsg!!
+            return false
+        }
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
             if (trySsh(at.link)) {
                 rememberGood(at.label)
+                rejectTimes.remove(key)
+                clearBackoff()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
                 return true
             }
             tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
-            if (fatalMsg != null) break
+            // سبب مش في الشبكة (حساب/SNI/باسورد): السلم بيقف هنا، مفيش فايدة من الطرق التانية
+            if (fatalMsg != null) {
+                if (lastKind == FailKind.REJECTED) {
+                    rejectTimes[key] = System.currentTimeMillis()
+                    backoffKey = key
+                    backoffUntil = System.currentTimeMillis() + REJECT_BACKOFF_MS
+                }
+                break
+            }
             if (i < plan.size - 1) { try { Thread.sleep(900) } catch (_: InterruptedException) {} }
         }
-        if (tried.size > 1) {
-            val block = "جرّبت بالترتيب:\n" + tried.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n")
-            if (fatalMsg != null) fatalMsg = fatalMsg + "\n\n" + block else lastAttempt = block
+        // الرسالة بتفضل سطر واحد واضح لما السبب معروف؛ قايمة "جرّبت بالترتيب" بتبان بس
+        // لما كل المحاولات تفشل لأسباب شبكة (ساعتها الترتيب نفسه هو المعلومة المفيدة)
+        if (tried.size > 1 && fatalMsg == null) {
+            lastAttempt = "جرّبت بالترتيب:\n" + tried.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n")
         }
         return false
     }
 
     @Volatile private var allowedApps: Array<String>? = null
     @Volatile private var dnsPref: String? = null
+    @Volatile private var mtuPref: Int = 1400
 
     private fun start(link: String) {
         try {
@@ -240,7 +383,8 @@ class ShadowVpnService : VpnService() {
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
-            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1400)
+            val mtu = mtuPref.coerceIn(1200, 1500)
+            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(mtu)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
@@ -254,9 +398,11 @@ class ShadowVpnService : VpnService() {
                 if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
             } else if (!isSsh) b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
+            // الفحص بيستخدم protect بتاع الخدمة، فسوكيتاته تطلع على الشبكة الحقيقية مش من جوه النفق
+            protectHook = { sk -> try { protect(sk) } catch (_: Throwable) { false } }
 
             val cfg = File(filesDir, "tun.yml")
-            val yml = StringBuilder("tunnel:\n  mtu: 1400\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
+            val yml = StringBuilder("tunnel:\n  mtu: $mtu\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
             // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
             // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
             // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
@@ -283,20 +429,26 @@ class ShadowVpnService : VpnService() {
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
     private fun trySsh(link: String): Boolean {
         fatalMsg = null
-        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns)
+        lastKind = null
+        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns, dnsMode)
         try { eng.start() } catch (e: Throwable) {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
-            val m = e.message ?: ""
-            lastAttempt = friendly(e)
-            // باسورد غلط أو السيرفر رد HTTP على الـ Payload (400/403...): الإعادة مش هتغيّر حاجة،
-            // فبنوقف على طول بدل 3 محاولات عبثية و6 ثواني انتظار.
-            if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
+            val f = classify(e, link)
+            lastAttempt = f.line
+            lastKind = f.kind
+            // باسورد غلط، أو السيرفر قفل أثناء التفاوض، أو رد HTTP على الـ Payload: الإعادة على
+            // نفس السيرفر مش هتغيّر حاجة، فبنوقف على طول برسالة واحدة فيها الخطأ والسبب والحل.
+            if (f.fatal) fatalMsg = f.line
             return false
         }
         ssh = eng
         stage = "فحص النفق..."
-        if (eng.selfTestBlocking()) return true
+        if (eng.selfTestBlocking()) {
+            // فحص DNS حقيقي بعد ما النفق يقوم: بيظهر في التشخيص بنتيجة صريحة (نجح/فشل + المزوّد + الزمن)
+            try { eng.dnsProbe() } catch (_: Throwable) {}
+            return true
+        }
         fastOk = false
         lastAttempt = "السيرفر اتصل بس مش بيمرّر الترافيك (${eng.selfTestText})"
         try { eng.stop() } catch (_: Throwable) {}
@@ -353,6 +505,7 @@ class ShadowVpnService : VpnService() {
 
     private fun stopAll() {
         running = false
+        protectHook = null
         starting = false
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه

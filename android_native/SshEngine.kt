@@ -41,13 +41,23 @@ class SshEngine(
     private val compress: Boolean = true,
     // حل الأسماء عند العميل من خلال النفق (زي NetMod) بدل ما السيرفر يحلها بـ DNS بتاعه البطيء
     private val dnsServer: String = "1.1.1.1",
-    private val tunnelDns: Boolean = true
+    private val tunnelDns: Boolean = true,
+    // طريقة حل الأسماء عبر النفق: tcp (افتراضي، زي final8) = DNS-over-TCP على 53، doh = DNS-over-HTTPS على 443
+    private val dnsMode: String = "tcp",
+    // فحص بس (الإصلاح الذاتي): بيعمل نفس الاتصال الحقيقي وبيقف، من غير ما يفتح SOCKS ولا يلمس النفق الشغال
+    private val probeOnly: Boolean = false,
+    // مهلة الفحص بالمللي (0 = المهل العادية). الفحص بيستخدم مهلة أقصر عشان يقيس كذا سيرفر بسرعة
+    private val timeoutMs: Int = 0
 ) {
     companion object { const val SOCKS_PORT = 10808 }
 
     private var session: Session? = null
     private var server: ServerSocket? = null
     @Volatile private var running = false
+    // آخر مرحلة وصلناها (TLS / Payload / SSH): بتتحط في رسالة الخطأ لما السيرفر يقفل الاتصال،
+    // عشان نعرف السبب الحقيقي بدل "السيرفر قفل الاتصال" المبهم.
+    @Volatile private var stageNow = ""
+    private fun stage(s: String) { stageNow = s; onStage(s) }
 
     fun start() {
         val u = Uri.parse(link)
@@ -61,6 +71,8 @@ class SshEngine(
         // بايلودات NetMod / HTTP Custom بتتكتب بـ + بدل المسافات (زي GET+/cdn-cgi/trace+HTTP/1.1).
         // لو بعتناها زي ما هي، أول سطر بيطلع مش طلب HTTP صحيح والسيرفر بيرد 400 غامض.
         val payload = normalizePayload(u.getQueryParameter("payload") ?: "")
+        // الحالة المتوقعة من رد السيرفر على الـ Payload (من شاشة السيرفرات). 0 = مش متحقق.
+        val expect = (u.getQueryParameter("expect") ?: "").trim().toIntOrNull() ?: 0
         // بايلود اتقصّ وهو بيتلصق: نقول السبب بالعربي بدل ما نبعت طلب مكسور
         payloadProblem(payload)?.let { throw IllegalStateException(it) }
         val useSsl = mode == "ssl" || mode == "ssl_payload"
@@ -75,22 +87,22 @@ class SshEngine(
         try {
             sock.bind(null)   // بيعمل الـ fd فعلياً، لازم قبل protect
             if (!protect(sock)) throw java.io.IOException("فشل استثناء سوكيت SSH من النفق (protect)")
-            onStage("جاري الاتصال بـ $tHost:$tPort ...")
+            stage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
             sock.keepAlive = true
             try { sock.receiveBufferSize = 512 * 1024; sock.sendBufferSize = 512 * 1024 } catch (_: Throwable) {}
-            sock.connect(InetSocketAddress(tHost, tPort), 15000)
+            sock.connect(InetSocketAddress(tHost, tPort), if (timeoutMs > 0) timeoutMs else 15000)
 
             // 2) TLS بالـ SNI المطلوب
-            if (useSsl) { onStage("مصافحة TLS (SNI: $sni) ..."); sock = tls(sock, sni, tPort) }
+            if (useSsl) { stage("مصافحة TLS (SNI: $sni) ..."); sock = tls(sock, sni, tPort) }
 
             // 3) payload
             var ins: InputStream = sock.getInputStream()
             val outs: OutputStream = sock.getOutputStream()
-            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, sni) }
+            if (usePayload) { stage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, sni, expect) }
 
             // 4) SSH فوق السوكيت الجاهز
-            onStage("مصادقة SSH ...")
+            stage("مصادقة SSH ...")
             val finalIn = ins
             val finalSock = sock
             val jsch = JSch()
@@ -117,18 +129,26 @@ class SshEngine(
             }
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
             s.setServerAliveCountMax(4)
-            s.connect(25000)
+            s.connect(if (timeoutMs > 0) timeoutMs else 25000)
             session = s
         } catch (e: Throwable) {
             try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
-            // السيرفر قفل بعد الـ Payload: نرفق اللي رد بيه عشان نعرف السبب (صفحة ويب؟ رسالة حظر؟)
-            if ((e.message ?: "").contains("closed by foreign host", true) && (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())) {
-                throw java.io.IOException("connection is closed by foreign host | HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }}")
+            // السيرفر قفل الاتصال (أو الشبكة قطعته) أثناء التفاوض: بنرمي رسالة فيها المرحلة اللي وقفنا
+            // عندها، ورد السيرفر لو كان فيه. كلمة "closed by foreign host" بتخلّي الخدمة تصنّفه
+            // "السيرفر رفض" بدل "مشكلة شبكة"، فتوقف السلم بدل ما تجرب الأربع طرق على حساب ميت.
+            val m0 = e.message ?: ""
+            val closed = m0.contains("closed", true) || m0.contains("reset", true) || m0.contains("eof", true)
+            if (closed) {
+                val extra = if (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())
+                    "HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }}" else m0.take(160)
+                throw java.io.IOException("connection is closed by foreign host | مرحلة: ${stageNow.ifBlank { "بداية الاتصال" }} | $extra")
             }
             throw e
         }
 
         running = true
+        // فحص بس: مش بنفتح SOCKS ولا بنبدأ حلقة القنوات — اللي بيفحص بيقفل الاتصال على طول
+        if (probeOnly) return
         val ss = ServerSocket()
         ss.reuseAddress = true
         ss.bind(InetSocketAddress("127.0.0.1", SOCKS_PORT))
@@ -172,7 +192,11 @@ class SshEngine(
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
-            (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
+            (if (tunnelDns) "\nDNS: نجح $dnsOk • فشل $dnsFail • كاش $dnsHit • المزوّد: ${if (dnsUsed.isEmpty()) "${if (dnsMode.lowercase() == "tcp") "TCP" else "DoH"} $dnsServer (لسه مفيش نجاح)" else dnsUsed}" else "\nDNS: مقفول (السيرفر بيحل الأسماء)") +
+            (if (dnsLastOkMs > 0) " • آخر استعلام: $dnsLastOkMs ms" else "") +
+            (if (tunnelDns && dnsLastWhy.isNotEmpty()) "\nآخر فشل DNS${if (dnsLastFailName.isNotEmpty()) " ($dnsLastFailName)" else ""}: $dnsLastWhy" +
+                "\n👉 الحل: الإعدادات ← طريقة DNS ← جرّب TCP، أو غيّر سيرفر DNS" else "") +
+            (if (dnsProbeText.isNotEmpty()) "\nفحص DNS: $dnsProbeText" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
             (if (payloadFix.isNotEmpty()) "\n$payloadFix" else "") +
             (if (payloadUnknown.isNotEmpty()) "\nتوكنات مش مدعومة: $payloadUnknown" else "") +
@@ -237,6 +261,10 @@ class SshEngine(
 
     fun stop() {
         running = false
+        // قنوات DNS المفتوحة بتتقفل مع الجلسة، بس بنقفلها صريح عشان ما تتسابش معلّقة
+        try {
+            while (true) { val c = dnsIdle.poll() ?: break; closeConn(c) }
+        } catch (_: Throwable) {}
         try { killer.shutdownNow() } catch (_: Throwable) {}
         try { server?.close() } catch (_: Throwable) {}
         try { session?.disconnect() } catch (_: Throwable) {}
@@ -292,7 +320,9 @@ class SshEngine(
     // نافذة قناة SSH: 1MB نافذة + 32KB باكيت بيدّوا سرعة أعلى بكتير على نفس الخط.
     // setLocalWindowSizeMax / setLocalWindowSize / setLocalPacketSize في JSch 0.2.18 package-private،
     // فمينفعش نناديها مباشرة من Kotlin — بنناديها reflection ولو فشلت بنسيب الافتراضي (64KB) وبنكمل.
-    private fun tuneChannelWindow(ch: Any) {
+    // الدوال بتتحل مرة واحدة وتتفضل محفوظة: getDeclaredMethod لكل قناة كان بيكلف وقت على كل اتصال
+    private val windowMethods: List<Pair<java.lang.reflect.Method, Int>> by lazy {
+        val out = ArrayList<Pair<java.lang.reflect.Method, Int>>()
         try {
             val cls = Class.forName("com.jcraft.jsch.Channel")
             val pairs = listOf("setLocalWindowSizeMax" to 1024 * 1024, "setLocalWindowSize" to 1024 * 1024, "setLocalPacketSize" to 32 * 1024)
@@ -300,8 +330,17 @@ class SshEngine(
                 try {
                     val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
                     m.isAccessible = true
-                    m.invoke(ch, value)
+                    out.add(m to value)
                 } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
+        out
+    }
+
+    private fun tuneChannelWindow(ch: Any) {
+        try {
+            for ((m, value) in windowMethods) {
+                try { m.invoke(ch, value) } catch (_: Throwable) {}
             }
         } catch (_: Throwable) {}
     }
@@ -384,7 +423,7 @@ class SshEngine(
         } catch (_: Throwable) {}
     }
 
-    private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int, sni: String): InputStream {
+    private fun sendPayload(sock: Socket, ins0: InputStream, outs: OutputStream, payload: String, host: String, port: Int, sni: String, expect: Int = 0): InputStream {
         // [ws] = طلب WebSocket Upgrade جاهز (زي NPV / HTTP Custom): بيشتغل مع Cloudflare و CDN اللي بترفض CONNECT
         val wsKey = android.util.Base64.encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) }, android.util.Base64.NO_WRAP)
         // [random-ua] قبل [ua]، و [random] قبل [rand] (عشان [rand] جزء من الاسم)
@@ -460,6 +499,8 @@ class SshEngine(
                 // رد HTTP فيه خطأ (400/403/407/5xx): نوقف برسالة واضحة بدل ما نكمل SSH ونطلع بخطأ "closed by foreign host" غامض
                 val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 if (code >= 300) throw IllegalStateException(httpFailMsg(code, line) + unknownNote(unknown))
+                // الحالة المتوقعة (لو محددة في السيرفر): بتوضح إن الإعدادات مش مطابقة بدل ما تكمل وتفشل بعدين
+                if (expect > 0 && code != expect) throw IllegalStateException(expectMsg(expect, code, line))
                 rounds++
                 sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
             }
@@ -469,6 +510,12 @@ class SshEngine(
         sock.soTimeout = 0
         return pin
     }
+
+    // "الحالة المتوقعة" في السيرفر مش مطابقة لرد السيرفر: رسالة بتلاتة أجزاء (الخطأ/السبب/الحل)
+    private fun expectMsg(expect: Int, code: Int, line: String): String =
+        "رد السيرفر على الـ Payload: $line\n" +
+            "السبب: متوقع $expect والسيرفر رد $code، يعني الـ Payload أو الـ SNI مش مطابق للسيرفر.\n" +
+            "الحل: صحّح الـ Payload/الـ SNI من شاشة السيرفرات، أو سيب «الحالة المتوقعة» فاضية."
 
     private fun httpFailMsg(code: Int, line: String): String = "رد السيرفر على الـ Payload: $line\n" + when (code) {
         400 -> "السيرفر أو الـ CDN رفض شكل الطلب (400 Bad Request).\n" +
@@ -587,45 +634,305 @@ class SshEngine(
         synchronized(lock) {
             dnsCache[name]?.let { if (it.second > System.currentTimeMillis()) { dnsHit++; return it.first } }
             val q = buildDnsQuery(name) ?: return null
-            val servers = listOf(dnsServer, if (dnsServer == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
-            for (srv in servers) {
-                var ch: ChannelDirectTCPIP? = null
-                var kill: java.util.concurrent.ScheduledFuture<*>? = null
-                var gated = false
-                try {
-                    if (!openGate.tryAcquire(6, TimeUnit.SECONDS)) continue
-                    gated = true
-                    ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                    ch.setHost(srv); ch.setPort(53)
-                    val rin = ch.inputStream; val rout = ch.outputStream
-                    val chk = ch
-                    // لو السيرفر ما ردّش خالص نقفل القناة بعد 6 ثواني عشان القراءة ما تتعلقش
-                    kill = try { killer.schedule(Runnable { try { chk.disconnect() } catch (_: Throwable) {} }, 6, TimeUnit.SECONDS) } catch (_: Throwable) { null }
-                    ch.connect(4000)
-                    openGate.release(); gated = false
-                    val framed = ByteArray(q.size + 2)
-                    framed[0] = (q.size shr 8).toByte(); framed[1] = (q.size and 0xff).toByte()
-                    System.arraycopy(q, 0, framed, 2, q.size)
-                    rout.write(framed); rout.flush()
-                    val lb = readN(rin, 2)
-                    val len = ((lb[0].toInt() and 0xff) shl 8) or (lb[1].toInt() and 0xff)
-                    val ip = parseDnsA(readN(rin, len))
-                    if (ip != null) {
-                        if (dnsCache.size > 500) dnsCache.clear()   // الكاش كان بيكبر بلا سقف
-                        dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
-                        dnsOk++
-                        return ip
-                    }
-                } catch (_: Throwable) {
-                } finally {
-                    if (gated) openGate.release()
-                    try { kill?.cancel(false) } catch (_: Throwable) {}
-                    try { ch?.disconnect() } catch (_: Throwable) {}
+            val order = resolverOrder()
+            if (order.isEmpty()) return null
+            val t0 = System.currentTimeMillis()
+            val deadline = t0 + 8000
+            for (key in order) {
+                val left = deadline - System.currentTimeMillis()
+                if (left < 400) break
+                val r = queryOnce(s, key, q, left)
+                val ip = if (r != null) parseDnsA(r) else null
+                if (ip != null) {
+                    if (dnsCache.size > 2000) dnsCache.clear()   // الكاش كان بيكبر بلا سقف
+                    dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
+                    dnsOk++
+                    dnsUsed = keyName(key)
+                    dnsLastOkMs = System.currentTimeMillis() - t0
+                    return ip
                 }
             }
             dnsFail++
+            dnsLastFailName = name
+            dnsFailMs = System.currentTimeMillis() - t0
             return null
         }
+    }
+
+    // ---------- طبقة DNS عبر النفق ----------
+    // SSH ما بيمرّرش UDP، فالاستعلام لازم يطلع TCP جوه قناة SSH.
+    // طريقتين: DoH على 443 (أغلب سيرفرات SSH بتسمح بـ 443 وبتحجب/بتباطأ 53)، و DNS-over-TCP على 53.
+    // الاتصال بيتعاد استخدامه: قناة واحدة لكل مزوّد بتفضل مفتوحة، فبدل ما كل استعلام يفتح قناة
+    // (وسطياً 864 مللي في القياس بتاعك) الاستعلام بياخد زمن دورة واحدة بس.
+
+    private class DnsConn(
+        val key: String,
+        val ch: ChannelDirectTCPIP,
+        val ins: InputStream,
+        val outs: OutputStream,
+        var used: Long = System.currentTimeMillis()
+    ) { @Volatile var closed = false }
+
+    private val dnsIdle = java.util.concurrent.ConcurrentLinkedQueue<DnsConn>()
+    private val dnsGate = Semaphore(4)                              // 4 استعلامات في نفس اللحظة
+    private val dnsDownUntil = ConcurrentHashMap<String, Long>()     // المزوّد اللي فشل: بنستبعده دقيقة
+    @Volatile private var dnsUsed = ""                               // آخر مزوّد نجح (بيتعرض في التشخيص)
+    @Volatile private var dnsLastWhy = ""                            // سبب آخر فشل (للرسالة)
+    @Volatile private var dnsLastFailName = ""
+    @Volatile private var dnsLastOkMs = 0L
+    @Volatile private var dnsFailMs = 0L
+    @Volatile private var dnsProbeText = ""
+
+    private fun keyName(key: String): String =
+        when (key.substringBefore(':')) {
+            "doh" -> "DoH ${key.substringAfter(':')}"
+            "tcp" -> "TCP ${key.substringAfter(':')}"
+            else -> key
+        }
+
+    // اسم الدومين اللي بنعمل عليه TLS في DoH: شهادة المزوّد بتغطيه، والسيرفر بيتصل بالـ IP.
+    private fun dohHostName(srv: String): String = when (srv) {
+        "8.8.8.8" -> "dns.google"
+        "9.9.9.9" -> "dns.quad9.net"
+        "94.140.14.14" -> "dns.adguard-dns.com"
+        else -> "cloudflare-dns.com"
+    }
+
+    // ترتيب المزوّدين: DoH الأول، وبعده TCP، وبعدهم المزوّد التاني.
+    // اللي فشل قريب بنستبعده 60 ثانية عشان ما نستناش مهلة كاملة في كل استعلام.
+    private fun resolverOrder(): List<String> {
+        if (!tunnelDns) return emptyList()
+        val primary = dnsServer.ifBlank { "1.1.1.1" }
+        val secondary = if (primary == "8.8.8.8") "1.1.1.1" else "8.8.8.8"
+        val mode = dnsMode.lowercase()
+        if (mode == "off") return emptyList()
+        val all = ArrayList<String>()
+        if (mode != "tcp") all.add("doh:$primary")
+        all.add("tcp:$primary")
+        if (mode != "tcp") all.add("doh:$secondary")
+        all.add("tcp:$secondary")
+        val now = System.currentTimeMillis()
+        val alive = all.filter { (dnsDownUntil[it] ?: 0L) < now }
+        return if (alive.isNotEmpty()) alive else listOf(all.first())
+    }
+
+    private fun noteDown(key: String, why: String) {
+        dnsLastWhy = "$why (${keyName(key)})"
+        dnsDownUntil[key] = System.currentTimeMillis() + 60_000L
+    }
+
+    private fun closeConn(c: DnsConn) {
+        c.closed = true
+        try { c.ins.close() } catch (_: Throwable) {}
+        try { c.outs.close() } catch (_: Throwable) {}
+        try { c.ch.disconnect() } catch (_: Throwable) {}
+    }
+
+    private fun scheduleKill(ch: ChannelDirectTCPIP, seconds: Long): java.util.concurrent.ScheduledFuture<*>? =
+        try { killer.schedule(Runnable { try { ch.disconnect() } catch (_: Throwable) {} }, seconds, TimeUnit.SECONDS) } catch (_: Throwable) { null }
+
+    private fun openDnsConn(s: Session, key: String): DnsConn {
+        val mode = key.substringBefore(':')
+        val host = key.substringAfter(':')
+        val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+        ch.setHost(host)
+        ch.setPort(if (mode == "doh") 443 else 53)
+        val rawIn = ch.inputStream
+        val rawOut = ch.outputStream
+        try {
+            ch.connect(6000)
+        } catch (e: Throwable) {
+            try { ch.disconnect() } catch (_: Throwable) {}
+            throw java.io.IOException("فتح قناة DNS فشل: ${e.message ?: e.javaClass.simpleName}")
+        }
+        var ins: InputStream = rawIn
+        var outs: OutputStream = rawOut
+        if (mode == "doh") {
+            // TLS جوه القناة: بنلف الـ streams في Socket بسيط، وبعدها SSL عادي بشهادة حقيقية
+            val base = ChannelSocket(rawIn, rawOut, host, 443)
+            val ctx = try { javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, null, null) } }
+            catch (_: Throwable) { javax.net.ssl.SSLContext.getDefault() }
+            val tls = ctx.socketFactory.createSocket(base, dohHostName(host), 443, true) as SSLSocket
+            tls.soTimeout = 0
+            try {
+                tls.startHandshake()
+            } catch (e: Throwable) {
+                try { ch.disconnect() } catch (_: Throwable) {}   // ما نسيبش القناة معلّقة لو المصافحة فشلت
+                throw e
+            }
+            ins = tls.inputStream
+            outs = tls.outputStream
+        }
+        return DnsConn(key, ch, ins, outs)
+    }
+
+    // Socket بسيط حوالين streams قناة SSH، عشان SSLSocket يقدر يشتغل فوقها
+    private class ChannelSocket(
+        private val cin: InputStream,
+        private val cout: OutputStream,
+        private val peerHost: String,
+        private val peerPort: Int
+    ) : Socket() {
+        @Volatile private var isClosedFlag = false
+        @Volatile private var timeoutMs = 0
+        override fun getInputStream(): InputStream = cin
+        override fun getOutputStream(): OutputStream = cout
+        override fun isConnected(): Boolean = true
+        override fun isBound(): Boolean = true
+        override fun isClosed(): Boolean = isClosedFlag
+        override fun getInetAddress(): InetAddress? = try { InetAddress.getByName(peerHost) } catch (_: Throwable) { null }
+        override fun getPort(): Int = peerPort
+        override fun getLocalAddress(): InetAddress = InetAddress.getByName("127.0.0.1")
+        override fun getLocalPort(): Int = 0
+        override fun setSoTimeout(t: Int) { timeoutMs = t }
+        override fun getSoTimeout(): Int = timeoutMs
+        override fun setTcpNoDelay(b: Boolean) {}
+        override fun setKeepAlive(b: Boolean) {}
+        override fun setSoLinger(b: Boolean, l: Int) {}
+        override fun getSoLinger(): Int = -1
+        override fun setReceiveBufferSize(s: Int) {}
+        override fun getReceiveBufferSize(): Int = 0
+        override fun setSendBufferSize(s: Int) {}
+        override fun getSendBufferSize(): Int = 0
+        override fun shutdownInput() {}
+        override fun shutdownOutput() {}
+        override fun close() { isClosedFlag = true }
+    }
+
+    private fun takeDnsConn(s: Session, key: String): DnsConn {
+        val now = System.currentTimeMillis()
+        while (true) {
+            val c = dnsIdle.poll() ?: break
+            if (c.key == key && !c.closed && now - c.used < 45_000L) return c
+            closeConn(c)
+        }
+        return openDnsConn(s, key)
+    }
+
+    private fun giveBack(c: DnsConn) {
+        c.used = System.currentTimeMillis()
+        if (c.closed || dnsIdle.size >= 4) closeConn(c) else dnsIdle.offer(c)
+    }
+
+    // استعلام واحد عبر مزوّد واحد. بيرجّع رد DNS الخام (أو null مع تسجيل السبب).
+    private fun queryOnce(s: Session, key: String, q: ByteArray, budgetMs: Long = 5000L): ByteArray? {
+        var conn: DnsConn? = null
+        var kill: java.util.concurrent.ScheduledFuture<*>? = null
+        try {
+            if (!dnsGate.tryAcquire(minOf(2000L, budgetMs / 2), TimeUnit.MILLISECONDS)) { noteDown(key, "زحمة استعلامات"); return null }
+            try {
+                conn = takeDnsConn(s, key)
+                kill = scheduleKill(conn.ch, minOf(budgetMs, 5000L))
+                val resp = if (key.startsWith("doh:")) dohExchange(conn, q) else tcpExchange(conn, q)
+                if (resp != null) { dnsDownUntil.remove(key); giveBack(conn); conn = null; return resp }
+                noteDown(key, dnsLastWhy.ifBlank { "مفيش رد" })
+                return null
+            } finally { dnsGate.release() }
+        } catch (e: Throwable) {
+            noteDown(key, e.message ?: e.javaClass.simpleName)
+            return null
+        } finally {
+            try { kill?.cancel(false) } catch (_: Throwable) {}
+            conn?.let { closeConn(it) }
+        }
+    }
+
+    // DNS-over-TCP: طول الرسالة (2 بايت) + الرسالة
+    private fun tcpExchange(c: DnsConn, q: ByteArray): ByteArray? {
+        val framed = ByteArray(q.size + 2)
+        framed[0] = (q.size shr 8).toByte(); framed[1] = (q.size and 0xff).toByte()
+        System.arraycopy(q, 0, framed, 2, q.size)
+        c.outs.write(framed); c.outs.flush()
+        val lb = readN(c.ins, 2)
+        val len = ((lb[0].toInt() and 0xff) shl 8) or (lb[1].toInt() and 0xff)
+        if (len <= 0 || len > 4096) { dnsLastWhy = "طول رد غير منطقي ($len)"; return null }
+        return readN(c.ins, len)
+    }
+
+    // DNS-over-HTTPS: POST /dns-query بجسم application/dns-message
+    private fun dohExchange(c: DnsConn, q: ByteArray): ByteArray? {
+        val srv = c.key.substringAfter(':')
+        val hostName = dohHostName(srv)
+        val head = "POST /dns-query HTTP/1.1\r\nHost: $hostName\r\n" +
+            "Content-Type: application/dns-message\r\nAccept: application/dns-message\r\n" +
+            "Content-Length: ${q.size}\r\nConnection: keep-alive\r\n\r\n"
+        c.outs.write(head.toByteArray(Charsets.ISO_8859_1))
+        c.outs.write(q)
+        c.outs.flush()
+        val resp = readHttpHead(c.ins) ?: run { dnsLastWhy = "مفيش رد HTTP من مزوّد DoH"; return null }
+        val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(resp)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        if (code != 200) { dnsLastWhy = "مزوّد DoH رد $code"; return null }
+        val cl = Regex("(?i)content-length:\\s*(\\d+)").find(resp)?.groupValues?.get(1)?.toIntOrNull()
+        val chunked = Regex("(?i)transfer-encoding:\\s*chunked").containsMatchIn(resp)
+        val body: ByteArray? = when {
+            cl != null && cl in 12..4096 -> readN(c.ins, cl)
+            chunked -> readChunked(c.ins)
+            else -> null
+        }
+        if (body == null) { dnsLastWhy = "رد DoH من غير جسم مفهوم"; return null }
+        return body
+    }
+
+    // بيقرا هيدر HTTP لحد السطر الفاضي ويرجّعه كنص
+    private fun readHttpHead(i: InputStream): String? {
+        val sb = StringBuilder()
+        var state = 0
+        var guard = 0
+        while (guard++ < 8192) {
+            val b = i.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            sb.append(b.toChar())
+            state = when {
+                b == '\r'.code && (state == 0 || state == 2) -> state + 1
+                b == '\n'.code && (state == 1 || state == 3) -> state + 1
+                else -> 0
+            }
+            if (state == 4) return sb.toString()
+        }
+        return null
+    }
+
+    private fun readChunked(i: InputStream): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        var guard = 0
+        while (guard++ < 64) {
+            val line = StringBuilder()
+            while (true) {
+                val b = i.read()
+                if (b < 0) return if (out.size() > 0) out.toByteArray() else null
+                if (b == '\n'.code) break
+                if (b != '\r'.code) line.append(b.toChar())
+            }
+            val size = line.toString().trim().substringBefore(';').toIntOrNull(16) ?: return null
+            if (size == 0) break
+            if (out.size() + size > 8192) return null
+            out.write(readN(i, size))
+            i.read(); i.read()   // CRLF بعد كل جزء
+        }
+        return if (out.size() > 0) out.toByteArray() else null
+    }
+
+    // فحص DNS حقيقي وقت التشغيل: بيحل اسم معروف من خلال المسار الحالي ويسجّل النتيجة في التشخيص
+    fun dnsProbe(): String {
+        val s = session ?: return "مفيش جلسة SSH"
+        if (!tunnelDns) { dnsProbeText = "مقفول من الإعدادات (السيرفر هو اللي بيحل الأسماء)"; return dnsProbeText }
+        val q = buildDnsQuery("example.com") ?: return "فشل بناء الاستعلام"
+        val order = resolverOrder()
+        if (order.isEmpty()) { dnsProbeText = "مقفول من الإعدادات"; return dnsProbeText }
+        val t0 = System.currentTimeMillis()
+        val deadline = t0 + 10000
+        for (key in order) {
+            val left = deadline - System.currentTimeMillis()
+            if (left < 400) break
+            val r = queryOnce(s, key, q, left)
+            if (r != null && parseDnsA(r) != null) {
+                dnsProbeText = "نجح في ${System.currentTimeMillis() - t0} ms عبر ${keyName(key)}"
+                dnsUsed = keyName(key)
+                return dnsProbeText
+            }
+        }
+        dnsProbeText = "فشل بعد ${System.currentTimeMillis() - t0} ms — ${dnsLastWhy.ifBlank { "مفيش رد من أي مزوّد" }}"
+        return dnsProbeText
     }
 
     private fun handle(c: Socket, s: Session) {

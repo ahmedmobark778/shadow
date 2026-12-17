@@ -9,6 +9,9 @@ import 'api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
+import 'servers.dart';
+import 'servers_page.dart';
+import 'repair.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
@@ -25,10 +28,24 @@ const int kBuild = int.fromEnvironment('BUILD', defaultValue: 0);
 
 final GlobalKey<NavigatorState> rootNav = GlobalKey<NavigatorState>();
 
+/// ترحيل لمرة واحدة: final9 كان بيستخدم DoH كافتراضي للـ DNS، فجهاز المستخدم ممكن يكون
+/// محفوظ عليه 'doh' من غير ما هو يختاره. الافتراضي رجع TCP (زي النسخة اللي كان الاتصال فيها
+/// كويس)، فبنرجّع القيمة دي TCP مرة واحدة. اللي اختار DoH بنفسه من الإعدادات محفوظ عليه
+/// 'dnsmode_explicit' وبيفضل على اختياره.
+Future<void> _migrateDnsMode() async {
+  if (await Api.prefGet('dnsmode_v2') == '1') return;
+  final explicit = await Api.prefGet('dnsmode_explicit');
+  final cur = await Api.prefGet('dnsmode');
+  if (explicit != '1' && (cur == null || cur == 'doh')) await Api.prefSet('dnsmode', 'tcp');
+  await Api.prefSet('dnsmode_v2', '1');
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Api.load();
   await Settings.load();
+  await Servers.load();
+  await _migrateDnsMode();
   // لو السيرفر رفض التوكن فعلاً (محظور / منتهي) نرجّع لشاشة الدخول. مفيش نت = مش سبب للخروج.
   Api.onAuthFail = () {
     if (Api.token == null) return;
@@ -51,6 +68,12 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
   void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
   @override
   void didChangePlatformBrightness() { if (Settings.mode == 'system') Settings.rev.value++; }
+
+  // رجوع من الخلفية: بنقرا ملف السيرفرات تاني، فلو عدّله بإيده بيتطبّق من غير build ولا إعادة تشغيل
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState st) {
+    if (st == AppLifecycleState.resumed) Servers.refresh();
+  }
 
   @override
   Widget build(BuildContext c) => ValueListenableBuilder<int>(
@@ -337,6 +360,10 @@ class _ConnectPageState extends State<ConnectPage> {
   bool connected = false, busy = false, fromCache = false, reconnect = true;
   int newBuild = 0;
   String stage = '', diag = '';
+  // الانتظار بعد رفض السيرفر: بنعدّه في الشاشة وبنعرض معاه زرار «اتصل دلوقتي»
+  int backoff = 0;
+  String backoffKey = '';
+  Timer? backoffTimer;
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
   Timer? netTimer;
@@ -348,6 +375,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
+    Servers.rev.addListener(_srvChanged);
     Api.prefGet('reconnect').then((v) { if (mounted) setState(() => reconnect = v != '0'); });
     load().then((_) => _autoConnect());
     _sync();
@@ -357,14 +385,22 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   @override
-  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); super.dispose(); }
+  void dispose() {
+    Servers.rev.removeListener(_srvChanged);
+    tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel();
+    backoffTimer?.cancel();
+    super.dispose();
+  }
+
+  // السيرفر المختار اتغيّر (من شاشة السيرفرات أو من الملف): نحدّث الشاشة
+  void _srvChanged() { if (mounted) setState(() {}); }
 
   // اتصال تلقائي عند فتح التطبيق (من الإعدادات) بآخر ملف استخدمته
   Future<void> _autoConnect() async {
     if ((await Api.prefGet('auto')) != '1') return;
     await Future.delayed(const Duration(milliseconds: 800));
     try { final r = await ch.invokeMethod('status'); if (r is Map && r['running'] == true) return; } catch (_) {}
-    if (mounted && !connected && !busy && cfg != null) toggle();
+    if (mounted && !connected && !busy && (cfg != null || Servers.active != null)) toggle();
   }
 
   List _normal(List l) => l;
@@ -501,6 +537,13 @@ class _ConnectPageState extends State<ConnectPage> {
       final running = r is Map && r['running'] == true;
       final d = (r is Map && running) ? '${r['diag'] ?? ''}' : '';
       if (mounted && d != diag) setState(() => diag = d);
+      // عدّاد الانتظار بعد رفض السيرفر (بيجي من الخدمة، والشاشة بتعدّه كل ثانية)
+      final bo = (r is Map && r['backoff'] is num) ? (r['backoff'] as num).toInt() : 0;
+      final bok = (r is Map ? '${r['backoffKey'] ?? ''}' : '');
+      if (mounted && (bo != backoff || bok != backoffKey)) {
+        setState(() { backoff = bo; backoffKey = bok; });
+        _tickBackoff();
+      }
       if (running != connected && mounted) {
         final err = (r is Map && r['error'] != null) ? '${r['error']}' : null;
         final wasConnected = connected;
@@ -510,9 +553,27 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
-  Future<void> toggle() async {
-    if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
-    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
+  // العدّاد بينقص كل ثانية عشان الانتظار ما يبانش إن الشاشة واقفة
+  void _tickBackoff() {
+    backoffTimer?.cancel();
+    if (backoff <= 0) return;
+    backoffTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted || backoff <= 0) { t.cancel(); return; }
+      setState(() => backoff = backoff - 1);
+      if (backoff <= 0) t.cancel();
+    });
+  }
+
+  Future<void> toggle({bool force = false, bool repaired = false}) async {
+    // السيرفر المحفوظ المختار هو اللي بيتصل. مفيش سيرفر مختار = زي الأول: ملف السيرفر.
+    // وبنقرا ملف السيرفرات هنا كمان، فلو عدّله بإيده الاتصال الجاي بياخده.
+    await Servers.refresh();
+    final srv = Servers.active;
+    if (srv != null && srv.password.trim().isEmpty) {
+      return toast(context, 'باسورد السيرفر «${srv.name}» فاضي. افتح شاشة السيرفرات واكتبه الأول.');
+    }
+    if (srv == null && cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
+    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; if (force) backoff = 0; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)
     stageTimer?.cancel();
     stageTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
@@ -525,18 +586,45 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else {
-        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
-        Api.cacheSet('last_cfg', cfg!['id']);
+        final link = srv != null ? srv.link() : cfg!['link'];
+        await ch.invokeMethod('connect', {'link': link, 'force': force, 'dns': await Api.prefGet('dns'), 'dnsmode': await Api.prefGet('dnsmode') ?? 'tcp', 'mtu': int.tryParse(await Api.prefGet('mtu') ?? '') ?? 1400, 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
+        if (srv == null) Api.cacheSet('last_cfg', cfg!['id']);
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
     } on MissingPluginException {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
     } on PlatformException catch (e) {
-      if (mounted) toast(context, e.message ?? 'خطأ');
+      final msg = e.message ?? 'خطأ';
+      // إصلاح ذاتي: بدل ما نعيد على سيرفر رافض، بندوّر على سيرفر شغال تاني ونبدّل عليه مرة واحدة.
+      // مش بنعمل كده لو المشكلة في الشبكة نفسها (ساعتها كل السيرفرات هتفشل).
+      final netProblem = msg.contains('مفيش وصول') || msg.contains('انتهت مهلة');
+      if (!repaired && !netProblem) {
+        stageTimer?.cancel();
+        if (mounted) setState(() => stage = 'بدوّر على سيرفر شغال...');
+        final p = await Servers.autoSelect(
+          fastest: false,
+          maxServers: 3,
+          maxAttempts: 4,
+          onStep: (s) { if (mounted) setState(() => stage = s); },
+        );
+        if (p.server != null && !p.none) {
+          final same = srv != null && p.server!.id == srv.id && p.mode == srv.mode;
+          if (!same) await Servers.applyPick(p);
+          if (!mounted) return;
+          setState(() { busy = false; stage = ''; });
+          // بنعيد مرة واحدة بس على السيرفر الشغال (بـ force عشان نتخطى انتظار الـ 30 ثانية)
+          return toggle(force: true, repaired: true);
+        }
+        if (mounted) toast(context, '$msg\n\nجرّبت السيرفرات التانية كمان وكلها فشلت.');
+      } else if (mounted) {
+        toast(context, msg);
+      }
     } catch (e) { if (mounted) toast(context, errText(e)); }
     stageTimer?.cancel();
     if (mounted) setState(() { busy = false; stage = ''; });
+    // بنقرا الحالة بعد الفشل فوراً، فالعدّاد وزرار «اتصل دلوقتي» يظهروا على طول
+    _sync();
   }
 
   void _set(bool v) {
@@ -689,6 +777,35 @@ class _ConnectPageState extends State<ConnectPage> {
           ]),
           CupertinoListSection.insetGrouped(children: [
             CupertinoListTile(
+              leading: const Icon(CupertinoIcons.link, color: kAccent),
+              title: Text(Servers.active == null ? tr('السيرفرات') : 'السيرفر: ${Servers.active!.name}'),
+              // العنوان بالاتجاه اللاتيني عشان الـ IP ما يتقلبش جوه النص العربي
+              subtitle: Servers.active == null
+                  ? const Text(
+                      'مفيش سيرفر محفوظ مختار — التطبيق بيمشي على ملفات السيرفر',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Directionality(
+                          textDirection: TextDirection.ltr,
+                          child: Text(Servers.active!.endpoint,
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                        Text(
+                            kServerModes[Servers.active!.mode] ??
+                                Servers.active!.mode,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+              trailing: const CupertinoListTileChevron(),
+              onTap: connected ? null : () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const ServersPage())),
+            ),
+          ]),
+          CupertinoListSection.insetGrouped(children: [
+            CupertinoListTile(
               leading: Icon(cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill, color: kAccent),
               title: Text('${cfg?['name'] ?? 'اختر'}'),
               subtitle: cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -731,9 +848,39 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
+          if (Servers.active != null && !busy)
+            Padding(padding: const EdgeInsets.only(top: 6), child: Center(child: Text('السيرفر: ${Servers.active!.name}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)))),
           Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
+          if (!connected && !busy && backoff > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(color: kRed.withOpacity(0.15), borderRadius: BorderRadius.circular(14)),
+                child: Column(children: [
+                  Text('السيرفر رفض الاتصال. المحاولة الجاية بعد $backoff ثانية.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  if (backoffKey.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(backoffKey,
+                            style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  CupertinoButton.filled(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                    onPressed: () => toggle(force: true),
+                    child: const Text('اتصل دلوقتي'),
+                  ),
+                ]),
+              ),
+            ),
           if (connected && diag.isNotEmpty)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -1199,6 +1346,22 @@ class _AdminPageState extends State<AdminPage> {
   }
 }
 
+// الإصلاح الذاتي: فحص على مراحل لكل سيرفر محفوظ واختيار الأسرع الشغال.
+// مفيش أي طلب للسيرفر الخلفي ولا صلاحية زيادة: كله على الجهاز.
+class SelfRepairCard extends StatelessWidget {
+  const SelfRepairCard({super.key});
+  @override
+  Widget build(BuildContext c) => CupertinoListSection.insetGrouped(margin: EdgeInsets.zero, header: const Text('الإصلاح الذاتي'), children: [
+        CupertinoListTile(
+          leading: const Icon(CupertinoIcons.wrench_fill, color: kAccent),
+          title: const Text('أصلح'),
+          subtitle: const Text('بيفحص كل سيرفر محفوظ على مراحل (DNS، الاتصال، TLS، Payload، تسجيل الدخول) ويختار الأسرع الشغال'),
+          trailing: const CupertinoListTileChevron(),
+          onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const RepairPage())),
+        ),
+      ]);
+}
+
 class StatsTab extends StatefulWidget { const StatsTab({super.key}); @override State<StatsTab> createState() => _StatsTabState(); }
 class _StatsTabState extends State<StatsTab> {
   Map s = {};
@@ -1225,6 +1388,8 @@ class _StatsTabState extends State<StatsTab> {
           ),
       ]),
       const SizedBox(height: 16),
+      const SelfRepairCard(),
+      const SizedBox(height: 12),
       const ApkCard(),
     ]);
   }
@@ -2360,21 +2525,43 @@ class CreditsPage extends StatelessWidget {
 
 // ---------- الإعدادات: اللغة + المظهر + الحساب ----------
 const kDnsOptions = <String, String>{
-  '1.1.1.1': 'Cloudflare  1.1.1.1',
-  '8.8.8.8': 'Google  8.8.8.8',
-  '9.9.9.9': 'Quad9  9.9.9.9',
-  '94.140.14.14': 'AdGuard  94.140.14.14',
+  '1.1.1.1': 'Cloudflare  1.1.1.1  (DoH: cloudflare-dns.com)',
+  '8.8.8.8': 'Google  8.8.8.8  (DoH: dns.google)',
+  '9.9.9.9': 'Quad9  9.9.9.9  (DoH: dns.quad9.net)',
+  '94.140.14.14': 'AdGuard  94.140.14.14  (DoH: dns.adguard-dns.com)',
+};
+
+// طريقة DNS عبر النفق: DoH بيمرّر الاستعلام على 443 (زي أي موقع)، فمش بيتحجب زي بورت 53
+const kDnsModes = <String, String>{
+  'tcp': 'TCP — DNS-over-TCP على 53 (الافتراضي)',
+  'doh': 'DoH — DNS-over-HTTPS على 443 (لو 53 محجوب على شبكتك)',
+};
+
+const kMtuOptions = <int, String>{
+  1200: '1200 — أأمن حاجة لو النت بيقطع كتير',
+  1300: '1300 — احتياطي',
+  1400: '1400 — الافتراضي (مناسب للموبايل)',
+  1500: '1500 — أعلى سرعة، بس بيتقطّع على شبكات كتير',
 };
 
 class PrefsExtras extends StatefulWidget { const PrefsExtras({super.key}); @override State<PrefsExtras> createState() => _PrefsExtrasState(); }
 class _PrefsExtrasState extends State<PrefsExtras> {
   bool auto = false, compress = true, tdns = true;
   String dns = '1.1.1.1';
+  String dnsMode = 'tcp';
+  int mtu = 1400;
   @override
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
     final a = await Api.prefGet('auto'), d = await Api.prefGet('dns'), cp = await Api.prefGet('compress'), td = await Api.prefGet('tdns');
-    if (mounted) setState(() { auto = a == '1'; compress = cp != '0'; tdns = td != '0'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
+    final dm = await Api.prefGet('dnsmode'), mt = await Api.prefGet('mtu');
+    final mtv = int.tryParse(mt ?? '');
+    if (mounted) setState(() {
+      auto = a == '1'; compress = cp != '0'; tdns = td != '0';
+      if (d != null && kDnsOptions.containsKey(d)) dns = d;
+      if (dm != null && kDnsModes.containsKey(dm)) dnsMode = dm;
+      if (mtv != null && kMtuOptions.containsKey(mtv)) mtu = mtv;
+    });
   }
   @override
   Widget build(BuildContext c) => Column(children: [
@@ -2388,7 +2575,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.globe, color: kAccent),
             title: const Text('DNS عبر النفق (زي NetMod)'),
-            subtitle: const Text('بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. بيحسّن الاتصال لو الطلبات بتتأخر.'),
+            subtitle: const Text('بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. لو قفلته، السيرفر هو اللي بيحل الأسماء.'),
             trailing: CupertinoSwitch(value: tdns, onChanged: (v) { setState(() => tdns = v); Api.prefSet('tdns', v ? '1' : '0'); }),
           ),
           CupertinoListTile(
@@ -2407,6 +2594,34 @@ class _PrefsExtrasState extends State<PrefsExtras> {
                 final ok = await const MethodChannel('shadow/vpn').invokeMethod('batteryOpt');
                 if (ok == true && mounted) toast(context, 'مفعّل بالفعل ✅');
               } catch (_) {}
+            },
+          ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.globe, color: kAccent),
+            title: const Text('طريقة DNS'),
+            subtitle: const Text('الافتراضي TCP زي النسخة اللي كان الاتصال فيها كويس. جرّب DoH لو بورت 53 محجوب على شبكتك.'),
+            additionalInfo: Text(dnsMode == 'tcp' ? 'TCP 53' : 'DoH 443'),
+            trailing: const CupertinoListTileChevron(),
+            onTap: () async {
+              final r = await sheet<String>(c, 'طريقة DNS', [for (final e in kDnsModes.entries) MapEntry(e.value, e.key)]);
+              if (r != null && mounted) {
+                setState(() => dnsMode = r);
+                Api.prefSet('dnsmode', r);
+                // اختيار صريح من المستخدم: الترحيل التلقائي مش بيلغيه
+                Api.prefSet('dnsmode_explicit', '1');
+                toast(context, 'هيتطبق في الاتصال الجاي');
+              }
+            },
+          ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.settings, color: kAccent),
+            title: const Text('حجم الباكيت (MTU)'),
+            subtitle: const Text('حجم الباكيت الواحد: 1400 مناسب للموبايل، ولو النت بيقطع جرّب 1300 أو 1200.'),
+            additionalInfo: Text('$mtu'),
+            trailing: const CupertinoListTileChevron(),
+            onTap: () async {
+              final r = await sheet<int>(c, 'حجم الباكيت (MTU)', [for (final e in kMtuOptions.entries) MapEntry(e.value, e.key)]);
+              if (r != null && mounted) { setState(() => mtu = r); Api.prefSet('mtu', '$r'); toast(context, 'هيتطبق في الاتصال الجاي'); }
             },
           ),
           CupertinoListTile(
@@ -2476,6 +2691,15 @@ class PrefsPage extends StatelessWidget {
             title: const Text('حقوق المطوّر'), additionalInfo: const Text('ahmedmobark'),
             trailing: const CupertinoListTileChevron(),
             onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
+          ),
+        ]),
+        CupertinoListSection.insetGrouped(header: const Text('الاتصال'), children: [
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.link, color: kAccent),
+            title: const Text('السيرفرات المحفوظة'),
+            subtitle: const Text('بدّل السيرفر، أو جدّد الحساب بسطر واحد أو بلينك ssh://'),
+            trailing: const CupertinoListTileChevron(),
+            onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const ServersPage())),
           ),
         ]),
         CupertinoListSection.insetGrouped(header: const Text('حسابي'), children: [
