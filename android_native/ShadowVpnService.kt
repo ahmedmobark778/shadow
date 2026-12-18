@@ -275,7 +275,8 @@ class ShadowVpnService : VpnService() {
             if (isSsh) supervisor()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
-            lastError = friendly(e)
+            // نص الخطأ الخام كمان، عشان يبان في تاب "أخطاء" ونعرف السبب الحقيقي مش التخمين
+            lastError = friendly(e) + "\n[raw] " + e.toString().take(300)
             stopAll()
         }
     }
@@ -288,7 +289,7 @@ class ShadowVpnService : VpnService() {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""
-            lastAttempt = friendly(e)
+            lastAttempt = friendly(e) + "\n[raw] " + e.toString().take(300)
             // باسورد غلط أو السيرفر رد HTTP على الـ Payload (400/403...): الإعادة مش هتغيّر حاجة،
             // فبنوقف على طول بدل 3 محاولات عبثية و6 ثواني انتظار.
             if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
