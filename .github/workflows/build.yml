@@ -138,6 +138,18 @@ jobs:
           done
           { echo "### فحص مكتبات بايثون للأندرويد"; echo ""; cat /tmp/wheels_report.md; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      # مساحة القرص: APK بحجم ~90 ميجا + Chaquopy + NDK. لو القرص قرب يخلص، الملف بيتكتب ناقص
+      # وبيطلع bad CRC وأندرويد بيرفضه برسالة «الحزمة تبدو غير صالحة».
+      - name: Check free disk space
+        run: |
+          df -h / /tmp || true
+          AVAIL=$(df -Pk / | awk 'NR==2 {print int($4/1024)}')
+          echo "free MB on /: $AVAIL"
+          if [ "$AVAIL" -lt 5000 ]; then
+            echo "::error::مساحة القرص أقل من 5 جيجا ($AVAIL ميجا). البناء ممكن يطلع ملف تالف."
+            exit 1
+          fi
+
       # بناء واحد، من غير أي fallback: يا بايثون المدمج جوه الـ APK، يا الـ run بيفشل بسبب واضح.
       - name: Build APK (embedded Python, no fallback)
         env:
@@ -243,6 +255,25 @@ jobs:
           echo "--- classes in dex ---"
           for f in /tmp/apk/classes*.dex; do strings -a "$f" | grep -E 'TProxyService' | sort -u; done
           echo "--- native libs ---"; ls -la /tmp/apk/lib/*/ | grep -i hev || true
+      # حاجز: APK تالف بيتنشر في Releases وأندرويد بيرفضه برسالة «الحزمة تبدو غير صالحة».
+      # unzip -t بيقرا كل ملف جوه الـ APK ويتحقق من الـ CRC، فأي تلف بيوقف الـ run قبل النشر.
+      - name: Verify APK archive integrity (unzip -t)
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          if ! unzip -t "$APK" > /tmp/ziptest.log 2>&1; then
+            {
+              echo "### ❌ ملف الـ APK تالف — مش هينشر"
+              echo ""
+              echo '```'
+              grep -iE "bad CRC|error|At least one" /tmp/ziptest.log | head -10
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::unzip -t لقى خطأ في الـ APK. الملف التالف ده اللي بيطلع رسالة «الحزمة تبدو غير صالحة» على الموبايل."
+            exit 1
+          fi
+          echo "### ✅ الـ APK سليم — unzip -t ملقاش أخطاء" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
       # الـ APK بيتنشر في Releases (مش بيستهلك حصة الـ artifacts اللي امتلت) تحت تاج ثابت اسمه latest
       - name: Publish APK to Release
         env:
@@ -261,6 +292,29 @@ jobs:
             echo ""
             echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # الفحص الحقيقي: ننزّل الملف اللي اتنشر فعلاً ونفحصه. لو الرفع قطّع الملف، هنا بنمسكه.
+      - name: Verify published release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          rm -rf /tmp/pubcheck && mkdir -p /tmp/pubcheck
+          gh release download latest -R "$GITHUB_REPOSITORY" -p shadow-tunnel.apk -D /tmp/pubcheck --clobber
+          SZ=$(stat -c%s /tmp/pubcheck/shadow-tunnel.apk)
+          echo "published asset size: $SZ bytes"
+          if ! unzip -t /tmp/pubcheck/shadow-tunnel.apk > /tmp/pubziptest.log 2>&1; then
+            {
+              echo "### ❌ الملف المنشور تالف"
+              echo ""
+              echo '```'
+              grep -iE "bad CRC|error|At least one" /tmp/pubziptest.log | head -10
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الملف اللي اتنشر في Releases تالف — أندرويد هيرفضه. امسح الـ release وأعد النشر."
+            exit 1
+          fi
+          echo "### ✅ الملف المنشور سليم — اتنزّل واتفحص ($SZ بايت)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
       # نسخة إضافية من الـ APK كـ artifact. مش هي المصدر الرسمي (ده Releases)،
       # فلو كوتة تخزين GitHub خلصت الخطوة دي بتفشل لوحدها والـ run بيفضل أخضر.
       # الحاجز الحقيقي إن الـ APK موجود هو خطوة Check APK exists فوق.
