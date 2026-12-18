@@ -17,7 +17,6 @@ class MainActivity : FlutterActivity() {
     private var pendingLink: String? = null
     private var pendingApps: Array<String>? = null
     private var pendingDns: String? = null
-    private var pendingMtu: Int = 1400
     private var pendingResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -25,26 +24,11 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "shadow/vpn").setMethodCallHandler { call, result ->
             when (call.method) {
                 "connect" -> connect(call, result)
-                // الإصلاح الذاتي: فحص على مراحل لسيرفر واحد. بيرجع المراحل وأزمنتها في خيط منفصل
-                "diagnose" -> {
-                    val link = call.argument<String>("link") ?: ""
-                    Thread {
-                        val out = try { Diagnose.run(link) } catch (e: Throwable) {
-                            mapOf("ok" to false, "stages" to emptyList<Map<String, Any>>(), "stage" to "الفحص",
-                                "ms" to 0L, "line" to "⛔ الفحص نفسه وقع (${e.javaClass.simpleName}) — السبب: ${e.message ?: "مفيش تفاصيل"}. الحل: جرّب تاني، ولو اتكرر ابعت الرسالة دي.")
-                        }
-                        runOnUiThread { result.success(out) }
-                    }.start()
-                }
                 "disconnect" -> {
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
                     result.success(true)
                 }
-                "status" -> result.success(mapOf(
-                    "running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError,
-                    "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag,
-                    // عدّاد الانتظار بعد رفض السيرفر: الشاشة بتعرضه مع زرار «اتصل دلوقتي»
-                    "backoff" to ShadowVpnService.backoffLeft(), "backoffKey" to ShadowVpnService.backoffKey))
+                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
                 "stats" -> result.success(readStats())
                 "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
                 // بايثون مدمج: تشغيل السكريبت جوه التطبيق نفسه
@@ -92,22 +76,17 @@ class MainActivity : FlutterActivity() {
         // تسريع الألعاب: لو فيه قايمة تطبيقات، النفق بيمرّر ترافيكها بس
         val apps = call.argument<List<String>>("apps")?.filter { it.isNotBlank() }?.toTypedArray()
         val dns = call.argument<String>("dns")
-        // طريقة DNS (doh / tcp) وحجم الـ MTU: بيتغيّروا من الإعدادات في التطبيق
-        ShadowVpnService.dnsMode = (call.argument<String>("dnsmode") ?: "tcp").lowercase()
-        // «اتصل دلوقتي»: بيتخطى انتظار الـ 30 ثانية بعد رفض السيرفر
-        ShadowVpnService.forceRetry = call.argument<Boolean>("force") ?: false
-        ShadowVpnService.mtu = (call.argument<Int>("mtu") ?: 1400).coerceIn(1200, 1500)
         ShadowVpnService.autoReconnect = call.argument<Boolean>("reconnect") ?: true
         ShadowVpnService.compress = call.argument<Boolean>("compress") ?: true
         ShadowVpnService.tunnelDns = call.argument<Boolean>("tdns") ?: true
         val prep = VpnService.prepare(this)
         if (prep != null) {
-            pendingLink = link; pendingApps = apps; pendingDns = dns; pendingMtu = ShadowVpnService.mtu; pendingResult = result
+            pendingLink = link; pendingApps = apps; pendingDns = dns; pendingResult = result
             startActivityForResult(prep, 100)
-        } else begin(link, apps, dns, ShadowVpnService.mtu, result)
+        } else begin(link, apps, dns, result)
     }
 
-    private fun begin(link: String, apps: Array<String>?, dns: String?, mtu: Int, result: MethodChannel.Result) {
+    private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {
         // لازم نصفّر الخطأ القديم هنا، وإلا الانتظار تحت بيقرأ خطأ المحاولة السابقة ويفشل فوراً
         ShadowVpnService.lastError = null
         ShadowVpnService.stage = ""
@@ -115,7 +94,6 @@ class MainActivity : FlutterActivity() {
             .putExtra(ShadowVpnService.EXTRA_LINK, link)
             .putExtra(ShadowVpnService.EXTRA_APPS, apps)
             .putExtra(ShadowVpnService.EXTRA_DNS, dns)
-            .putExtra(ShadowVpnService.EXTRA_MTU, mtu)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         // SSH ممكن ياخد لحد ~50 ثانية للمحاولة الواحدة، ومعاه إعادة محاولة تلقائية لحد 3 مرات، فالمهلة 180 ثانية
         Thread {
@@ -136,9 +114,8 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 100) {
-            val r = pendingResult; val l = pendingLink; val ap = pendingApps; val dn = pendingDns; val mt = pendingMtu
-            pendingResult = null; pendingLink = null; pendingApps = null; pendingDns = null
-            if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, ap, dn, mt, r)
+            val r = pendingResult; val l = pendingLink; val ap = pendingApps; val dn = pendingDns; pendingResult = null; pendingLink = null; pendingApps = null; pendingDns = null
+            if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, ap, dn, r)
             else r?.error("DENIED", "رفضت إذن VPN", null)
         }
     }

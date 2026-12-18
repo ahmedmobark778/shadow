@@ -3,44 +3,57 @@ import 'package:shadow_terminal_plus/servers.dart';
 
 /// بيانات تجريبية بس — مفيش أي باسورد حقيقي في الملف ده.
 void main() {
-  group('parseQuick: host:port@user:pass', () {
+  group('parseServerLine: host:port@user:pass', () {
     test('سطر كامل بمسافات حواليه', () {
-      final q = Servers.parseQuick(
+      final q = parseServerLine(
           '  198.51.100.7:443@provider.example-user:se*cr:et  ');
       expect(q.error, isNull);
-      final s = q.server!;
+      final s = q.line!;
       expect(s.host, '198.51.100.7');
       expect(s.port, 443);
       // اليوزر فيه نقط وشرطة زي أسماء المزوّدين
       expect(s.user, 'provider.example-user');
       // الباسورد فيه نجمة ونقطتين، والنقطتين بتفضل جزء منه
       expect(s.password, 'se*cr:et');
-      expect(s.mode, 'ssl');
+      expect(s.fromLink, isFalse);
+      // سطر عادي مش بيحدد وضع ولا SNI: كل ملف بيفضل على وضعه
+      expect(s.mode, '');
+      expect(s.sni, '');
     });
 
-    test('من غير بورت = 22 ووضع مباشر', () {
-      final q = Servers.parseQuick('host.example@user1:pw1');
+    test('من غير بورت = 22', () {
+      final q = parseServerLine('host.example@user1:pw1');
       expect(q.error, isNull);
-      expect(q.server!.port, 22);
-      expect(q.server!.mode, 'direct');
+      expect(q.line!.port, 22);
+      expect(q.line!.host, 'host.example');
     });
 
-    test('بورت 80 بيبقى مباشر ومش بيفترض 443', () {
-      final q = Servers.parseQuick('198.51.100.9:80@user1:pw1');
+    test('بورت 80 بيتقرا زي ما هو (مش بيفترض 443)', () {
+      final q = parseServerLine('198.51.100.9:80@user1:pw1');
       expect(q.error, isNull);
-      expect(q.server!.port, 80);
-      expect(q.server!.mode, 'direct');
+      expect(q.line!.port, 80);
     });
 
     test('لينك ssh:// بياخد الوضع والـ SNI والـ Payload', () {
-      final q = Servers.parseQuick(
+      final q = parseServerLine(
+          'ssh://u1:p1@host.example:443?mode=ssl&sni=api.hcaptcha.com');
+      expect(q.error, isNull);
+      final s = q.line!;
+      expect(s.mode, 'ssl');
+      expect(s.sni, 'api.hcaptcha.com');
+      expect(s.port, 443);
+      expect(s.fromLink, isTrue);
+      expect(s.user, 'u1');
+      expect(s.password, 'p1');
+    });
+
+    test('لينك ssh:// ببايلود', () {
+      final q = parseServerLine(
           'ssh://u1:p1@host.example:443?mode=ssl_payload&sni=a.example&payload=GET%20%2F%20HTTP%2F1.1');
       expect(q.error, isNull);
-      final s = q.server!;
+      final s = q.line!;
       expect(s.mode, 'ssl_payload');
-      expect(s.sni, 'a.example');
       expect(s.payload, 'GET / HTTP/1.1');
-      expect(s.port, 443);
     });
 
     test('أشكال غلط بترجع سبب وحل', () {
@@ -54,51 +67,38 @@ void main() {
         '1.2.3.4:99999@u:p',
         '1.2.3.4:443@user'
       ]) {
-        final q = Servers.parseQuick(bad);
-        expect(q.server, isNull, reason: bad);
+        final q = parseServerLine(bad);
+        expect(q.line, isNull, reason: bad);
         expect(q.error, isNotNull, reason: bad);
         expect(q.error!.contains('الحل'), isTrue, reason: '$bad -> ${q.error}');
       }
     });
 
     test('IPv6 بين قوسين', () {
-      final q = Servers.parseQuick('[2001:db8::1]:443@u:p');
+      final q = parseServerLine('[2001:db8::1]:443@u:p');
       expect(q.error, isNull);
-      expect(q.server!.host, '2001:db8::1');
-      expect(q.server!.port, 443);
+      expect(q.line!.host, '2001:db8::1');
+      expect(q.line!.port, 443);
+    });
+
+    test('الباسورد الفاضي بيتنبّه عليه ومش بيرمي', () {
+      final q = parseServerLine('1.2.3.4:443@u:');
+      expect(q.error, isNull);
+      expect(q.line!.password, '');
+      expect(q.note, isNotNull);
     });
   });
 
-  group('link() والتصدير', () {
-    test('websocket = SSL + بايلود جاهز، والحالة المتوقعة بتفضل', () {
-      final s = SavedServer(
-          id: 'x',
-          name: 'n',
-          host: 'h.example',
-          port: 443,
-          user: 'u',
-          mode: 'websocket',
-          expect: 101);
-      final l = s.link();
-      expect(l.startsWith('ssh://u:@h.example:443?'), isTrue);
-      expect(l.contains('mode=ssl_payload'), isTrue);
-      expect(l.contains('payload='), isTrue);
-      expect(l.contains('expect=101'), isTrue);
+  group('مساعدات العرض', () {
+    test('modeForPort', () {
+      expect(modeForPort(443), 'ssl');
+      expect(modeForPort(8443), 'ssl');
+      expect(modeForPort(80), 'direct');
+      expect(modeForPort(22), 'direct');
     });
 
-    test('الباسورد مش بيتصدّر ولا بيتخزن في الـ JSON', () {
-      final s = SavedServer(
-          id: 'x',
-          name: 'n',
-          host: 'h',
-          port: 22,
-          user: 'u',
-          password: 'secret1');
-      expect(s.toJson().containsKey('password'), isFalse);
-      Servers.items = [s];
-      expect(Servers.exportJson().contains('secret1'), isFalse);
-      expect(s.link().contains('secret1'),
-          isTrue); // اللينك الداخلي بيوصله للخدمة بس
+    test('ltr بيعزل النص اللاتيني', () {
+      expect(ltr('1.2.3.4:443'), '\u202A1.2.3.4:443\u202C');
     });
   });
 }

@@ -10,8 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
 import 'servers.dart';
-import 'servers_page.dart';
-import 'repair.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
@@ -28,24 +26,10 @@ const int kBuild = int.fromEnvironment('BUILD', defaultValue: 0);
 
 final GlobalKey<NavigatorState> rootNav = GlobalKey<NavigatorState>();
 
-/// ترحيل لمرة واحدة: final9 كان بيستخدم DoH كافتراضي للـ DNS، فجهاز المستخدم ممكن يكون
-/// محفوظ عليه 'doh' من غير ما هو يختاره. الافتراضي رجع TCP (زي النسخة اللي كان الاتصال فيها
-/// كويس)، فبنرجّع القيمة دي TCP مرة واحدة. اللي اختار DoH بنفسه من الإعدادات محفوظ عليه
-/// 'dnsmode_explicit' وبيفضل على اختياره.
-Future<void> _migrateDnsMode() async {
-  if (await Api.prefGet('dnsmode_v2') == '1') return;
-  final explicit = await Api.prefGet('dnsmode_explicit');
-  final cur = await Api.prefGet('dnsmode');
-  if (explicit != '1' && (cur == null || cur == 'doh')) await Api.prefSet('dnsmode', 'tcp');
-  await Api.prefSet('dnsmode_v2', '1');
-}
-
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Api.load();
   await Settings.load();
-  await Servers.load();
-  await _migrateDnsMode();
   // لو السيرفر رفض التوكن فعلاً (محظور / منتهي) نرجّع لشاشة الدخول. مفيش نت = مش سبب للخروج.
   Api.onAuthFail = () {
     if (Api.token == null) return;
@@ -68,12 +52,6 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
   void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
   @override
   void didChangePlatformBrightness() { if (Settings.mode == 'system') Settings.rev.value++; }
-
-  // رجوع من الخلفية: بنقرا ملف السيرفرات تاني، فلو عدّله بإيده بيتطبّق من غير build ولا إعادة تشغيل
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState st) {
-    if (st == AppLifecycleState.resumed) Servers.refresh();
-  }
 
   @override
   Widget build(BuildContext c) => ValueListenableBuilder<int>(
@@ -360,10 +338,6 @@ class _ConnectPageState extends State<ConnectPage> {
   bool connected = false, busy = false, fromCache = false, reconnect = true;
   int newBuild = 0;
   String stage = '', diag = '';
-  // الانتظار بعد رفض السيرفر: بنعدّه في الشاشة وبنعرض معاه زرار «اتصل دلوقتي»
-  int backoff = 0;
-  String backoffKey = '';
-  Timer? backoffTimer;
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
   Timer? netTimer;
@@ -375,7 +349,6 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
-    Servers.rev.addListener(_srvChanged);
     Api.prefGet('reconnect').then((v) { if (mounted) setState(() => reconnect = v != '0'); });
     load().then((_) => _autoConnect());
     _sync();
@@ -385,22 +358,14 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   @override
-  void dispose() {
-    Servers.rev.removeListener(_srvChanged);
-    tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel();
-    backoffTimer?.cancel();
-    super.dispose();
-  }
-
-  // السيرفر المختار اتغيّر (من شاشة السيرفرات أو من الملف): نحدّث الشاشة
-  void _srvChanged() { if (mounted) setState(() {}); }
+  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); super.dispose(); }
 
   // اتصال تلقائي عند فتح التطبيق (من الإعدادات) بآخر ملف استخدمته
   Future<void> _autoConnect() async {
     if ((await Api.prefGet('auto')) != '1') return;
     await Future.delayed(const Duration(milliseconds: 800));
     try { final r = await ch.invokeMethod('status'); if (r is Map && r['running'] == true) return; } catch (_) {}
-    if (mounted && !connected && !busy && (cfg != null || Servers.active != null)) toggle();
+    if (mounted && !connected && !busy && cfg != null) toggle();
   }
 
   List _normal(List l) => l;
@@ -537,13 +502,6 @@ class _ConnectPageState extends State<ConnectPage> {
       final running = r is Map && r['running'] == true;
       final d = (r is Map && running) ? '${r['diag'] ?? ''}' : '';
       if (mounted && d != diag) setState(() => diag = d);
-      // عدّاد الانتظار بعد رفض السيرفر (بيجي من الخدمة، والشاشة بتعدّه كل ثانية)
-      final bo = (r is Map && r['backoff'] is num) ? (r['backoff'] as num).toInt() : 0;
-      final bok = (r is Map ? '${r['backoffKey'] ?? ''}' : '');
-      if (mounted && (bo != backoff || bok != backoffKey)) {
-        setState(() { backoff = bo; backoffKey = bok; });
-        _tickBackoff();
-      }
       if (running != connected && mounted) {
         final err = (r is Map && r['error'] != null) ? '${r['error']}' : null;
         final wasConnected = connected;
@@ -553,27 +511,9 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
-  // العدّاد بينقص كل ثانية عشان الانتظار ما يبانش إن الشاشة واقفة
-  void _tickBackoff() {
-    backoffTimer?.cancel();
-    if (backoff <= 0) return;
-    backoffTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted || backoff <= 0) { t.cancel(); return; }
-      setState(() => backoff = backoff - 1);
-      if (backoff <= 0) t.cancel();
-    });
-  }
-
-  Future<void> toggle({bool force = false, bool repaired = false}) async {
-    // السيرفر المحفوظ المختار هو اللي بيتصل. مفيش سيرفر مختار = زي الأول: ملف السيرفر.
-    // وبنقرا ملف السيرفرات هنا كمان، فلو عدّله بإيده الاتصال الجاي بياخده.
-    await Servers.refresh();
-    final srv = Servers.active;
-    if (srv != null && srv.password.trim().isEmpty) {
-      return toast(context, 'باسورد السيرفر «${srv.name}» فاضي. افتح شاشة السيرفرات واكتبه الأول.');
-    }
-    if (srv == null && cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
-    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; if (force) backoff = 0; });
+  Future<void> toggle() async {
+    if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
+    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)
     stageTimer?.cancel();
     stageTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
@@ -586,45 +526,18 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       if (connected) { await ch.invokeMethod('disconnect'); _set(false); }
       else {
-        final link = srv != null ? srv.link() : cfg!['link'];
-        await ch.invokeMethod('connect', {'link': link, 'force': force, 'dns': await Api.prefGet('dns'), 'dnsmode': await Api.prefGet('dnsmode') ?? 'tcp', 'mtu': int.tryParse(await Api.prefGet('mtu') ?? '') ?? 1400, 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
-        if (srv == null) Api.cacheSet('last_cfg', cfg!['id']);
+        await ch.invokeMethod('connect', {'link': cfg!['link'], 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'}); _set(true);
+        Api.cacheSet('last_cfg', cfg!['id']);
         Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
       }
     } on MissingPluginException {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
     } on PlatformException catch (e) {
-      final msg = e.message ?? 'خطأ';
-      // إصلاح ذاتي: بدل ما نعيد على سيرفر رافض، بندوّر على سيرفر شغال تاني ونبدّل عليه مرة واحدة.
-      // مش بنعمل كده لو المشكلة في الشبكة نفسها (ساعتها كل السيرفرات هتفشل).
-      final netProblem = msg.contains('مفيش وصول') || msg.contains('انتهت مهلة');
-      if (!repaired && !netProblem) {
-        stageTimer?.cancel();
-        if (mounted) setState(() => stage = 'بدوّر على سيرفر شغال...');
-        final p = await Servers.autoSelect(
-          fastest: false,
-          maxServers: 3,
-          maxAttempts: 4,
-          onStep: (s) { if (mounted) setState(() => stage = s); },
-        );
-        if (p.server != null && !p.none) {
-          final same = srv != null && p.server!.id == srv.id && p.mode == srv.mode;
-          if (!same) await Servers.applyPick(p);
-          if (!mounted) return;
-          setState(() { busy = false; stage = ''; });
-          // بنعيد مرة واحدة بس على السيرفر الشغال (بـ force عشان نتخطى انتظار الـ 30 ثانية)
-          return toggle(force: true, repaired: true);
-        }
-        if (mounted) toast(context, '$msg\n\nجرّبت السيرفرات التانية كمان وكلها فشلت.');
-      } else if (mounted) {
-        toast(context, msg);
-      }
+      if (mounted) toast(context, e.message ?? 'خطأ');
     } catch (e) { if (mounted) toast(context, errText(e)); }
     stageTimer?.cancel();
     if (mounted) setState(() { busy = false; stage = ''; });
-    // بنقرا الحالة بعد الفشل فوراً، فالعدّاد وزرار «اتصل دلوقتي» يظهروا على طول
-    _sync();
   }
 
   void _set(bool v) {
@@ -777,35 +690,6 @@ class _ConnectPageState extends State<ConnectPage> {
           ]),
           CupertinoListSection.insetGrouped(children: [
             CupertinoListTile(
-              leading: const Icon(CupertinoIcons.link, color: kAccent),
-              title: Text(Servers.active == null ? tr('السيرفرات') : 'السيرفر: ${Servers.active!.name}'),
-              // العنوان بالاتجاه اللاتيني عشان الـ IP ما يتقلبش جوه النص العربي
-              subtitle: Servers.active == null
-                  ? const Text(
-                      'مفيش سيرفر محفوظ مختار — التطبيق بيمشي على ملفات السيرفر',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis)
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Directionality(
-                          textDirection: TextDirection.ltr,
-                          child: Text(Servers.active!.endpoint,
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                        ),
-                        Text(
-                            kServerModes[Servers.active!.mode] ??
-                                Servers.active!.mode,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis),
-                      ],
-                    ),
-              trailing: const CupertinoListTileChevron(),
-              onTap: connected ? null : () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const ServersPage())),
-            ),
-          ]),
-          CupertinoListSection.insetGrouped(children: [
-            CupertinoListTile(
               leading: Icon(cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill, color: kAccent),
               title: Text('${cfg?['name'] ?? 'اختر'}'),
               subtitle: cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -848,39 +732,9 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
-          if (Servers.active != null && !busy)
-            Padding(padding: const EdgeInsets.only(top: 6), child: Center(child: Text('السيرفر: ${Servers.active!.name}', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)))),
           Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          if (!connected && !busy && backoff > 0)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(color: kRed.withOpacity(0.15), borderRadius: BorderRadius.circular(14)),
-                child: Column(children: [
-                  Text('السيرفر رفض الاتصال. المحاولة الجاية بعد $backoff ثانية.',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                  if (backoffKey.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Directionality(
-                        textDirection: TextDirection.ltr,
-                        child: Text(backoffKey,
-                            style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
-                      ),
-                    ),
-                  const SizedBox(height: 10),
-                  CupertinoButton.filled(
-                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                    onPressed: () => toggle(force: true),
-                    child: const Text('اتصل دلوقتي'),
-                  ),
-                ]),
-              ),
-            ),
           if (connected && diag.isNotEmpty)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -1346,22 +1200,6 @@ class _AdminPageState extends State<AdminPage> {
   }
 }
 
-// الإصلاح الذاتي: فحص على مراحل لكل سيرفر محفوظ واختيار الأسرع الشغال.
-// مفيش أي طلب للسيرفر الخلفي ولا صلاحية زيادة: كله على الجهاز.
-class SelfRepairCard extends StatelessWidget {
-  const SelfRepairCard({super.key});
-  @override
-  Widget build(BuildContext c) => CupertinoListSection.insetGrouped(margin: EdgeInsets.zero, header: const Text('الإصلاح الذاتي'), children: [
-        CupertinoListTile(
-          leading: const Icon(CupertinoIcons.wrench_fill, color: kAccent),
-          title: const Text('أصلح'),
-          subtitle: const Text('بيفحص كل سيرفر محفوظ على مراحل (DNS، الاتصال، TLS، Payload، تسجيل الدخول) ويختار الأسرع الشغال'),
-          trailing: const CupertinoListTileChevron(),
-          onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const RepairPage())),
-        ),
-      ]);
-}
-
 class StatsTab extends StatefulWidget { const StatsTab({super.key}); @override State<StatsTab> createState() => _StatsTabState(); }
 class _StatsTabState extends State<StatsTab> {
   Map s = {};
@@ -1388,8 +1226,6 @@ class _StatsTabState extends State<StatsTab> {
           ),
       ]),
       const SizedBox(height: 16),
-      const SelfRepairCard(),
-      const SizedBox(height: 12),
       const ApkCard(),
     ]);
   }
@@ -1580,8 +1416,22 @@ class _CrudListState extends State<CrudList> {
 class ConfigsTab extends StatefulWidget { const ConfigsTab({super.key}); @override State<ConfigsTab> createState() => _ConfigsTabState(); }
 class _ConfigsTabState extends State<ConfigsTab> {
   List items = [];
+  // خانة السيرفر الواحد: بتستبدل السيرفر في الملفات اللي بتختارها
+  final _lineCtl = TextEditingController();
+  ServerLineParse? _parsed;
+  final Set<String> _picked = <String>{};
+  bool _applying = false;
+  bool _undoing = false;
+  String _progress = '';
+  // آخر استبدال، للرجوع عنه. في الذاكرة بس: الباسورد عمره ما بيتكتب في أي ملف على الجهاز.
+  final List<Map<String, dynamic>> _lastReplace = [];
+
   @override
   void initState() { super.initState(); load(); }
+
+  @override
+  void dispose() { _lineCtl.dispose(); super.dispose(); }
+
   Future<void> load() async { try { final r = await Api.get('/admin/configs'); if (mounted) setState(() => items = r); } catch (e) { if (mounted && !Api.isNetworkError(e)) toast(context, errText(e)); } }
 
   static const _labels = {
@@ -1603,17 +1453,182 @@ class _ConfigsTabState extends State<ConfigsTab> {
         if (mode == 'payload' || mode == 'ssl_payload') ...['payload', 'proxyHost', 'proxyPort'],
       ];
 
-  Future<void> form(String type, {Map<String, String> init = const {}, String note = ''}) async {
+  // كل الحقول اللي الباك اند بيعرفها في الكونفج. بنبعت الموجود منها مع أي تعديل،
+  // عشان لو الباك اند بيعمل استبدال بدل دمج ما نمسحش حقل مش ظاهر في الشاشة.
+  static const _configKeys = [
+    'name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security',
+    'headerType', 'serverId', 'sshUser', 'sshPass', 'payload', 'proxyHost', 'proxyPort',
+    'category', 'mode', 'enabled',
+  ];
+
+  Map<String, dynamic> _withChanges(Map it, Map<String, dynamic> changes) {
+    final body = <String, dynamic>{};
+    for (final k in _configKeys) {
+      if (it[k] != null) body[k] = it[k];
+    }
+    body.addAll(changes);
+    return body;
+  }
+
+  /// التغيير اللي بيتكتب في ملف واحد: السيرفر الجديد بدل القديم في نفس الملف.
+  /// الوضع والـ SNI والـ Payload بيفضلوا زي ما هما، إلا لو اللينك نفسه حددهم (شكل ssh://).
+  Map<String, dynamic> _changesFor(Map it, ServerLine line) {
+    final ssh = '${it['protocol']}' == 'ssh';
+    return <String, dynamic>{
+      'address': line.host,
+      'port': '${line.port}',
+      if (ssh) ...{
+        'sshUser': line.user,
+        if (line.password.isNotEmpty) 'sshPass': line.password,
+        if (line.fromLink && line.mode.isNotEmpty) 'mode': line.mode,
+        if (line.fromLink && line.sni.isNotEmpty) 'sni': line.sni,
+        if (line.fromLink && line.payload.isNotEmpty) 'payload': line.payload,
+      },
+    };
+  }
+
+  /// بيتأكد إن القيم الجديدة رجعت فعلاً من السيرفر بعد الحفظ. null = تمام.
+  String? _savedProblem(Map it, String address, String port, String? user, String? mode, String? sni) {
+    final now = items.firstWhere((x) => x is Map && '${x['id']}' == '${it['id']}', orElse: () => null);
+    if (now is! Map) return 'مش راجع في القايمة بعد الحفظ';
+    if ('${now['address']}' != address || '${now['port']}' != port) return 'العنوان/البورت ما اتغيّروش';
+    if (user != null && '${it['protocol']}' == 'ssh' && '${now['sshUser']}' != user) return 'اليوزر ما اتغيّرش';
+    if (mode != null && '${now['mode']}' != mode) return 'الوضع ما اتغيّرش';
+    if (sni != null && '${now['sni']}' != sni) return 'الـ SNI ما اتغيّرش';
+    return null;
+  }
+
+  static const _notSavedWhy =
+      'السبب: السيرفر الخلفي رد «تم» بس رجّع القيم القديمة، يعني نسخته مش بتقبل تعديل حقول الكونفج من التطبيق.\n'
+      'الحل: اتأكد من مسار /api/admin/configs/:id في index.js إنه بياخد الحقول من req.body، أو عدّل الملف من لوحة الاستضافة.';
+
+  /// بيكتب التغييرات في السيرفر، وبيرجّع اللي فشل واللي السيرفر ما حفظهوش.
+  /// [check] بيرجّع توقّع كل ملف للتحقق بعد الحفظ.
+  Future<({List<String> failed, List<String> notSaved})> _putAll(
+      List sel, Map<String, dynamic> Function(Map) body, String? Function(Map) check) async {
+    final failed = <String>[];
+    final sent = <Map>[];
+    var n = 0;
+    for (final it in sel) {
+      n++;
+      try {
+        await Api.put('/admin/configs/${it['id']}', body(it));
+        sent.add(it);
+      } catch (e) {
+        failed.add('${it['name']}: ${errText(e)}');
+      }
+      if (mounted) setState(() => _progress = '$n/${sel.length}');
+    }
+    await load();
+    final notSaved = <String>[];
+    for (final it in sent) {
+      final p = check(it);
+      if (p != null) notSaved.add('${it['name']} ($p)');
+    }
+    return (failed: failed, notSaved: notSaved);
+  }
+
+  /// بيستبدل السيرفر القديم بالجديد في الملفات المختارة، بعد ما يعرض اللي هيتغيّر
+  Future<void> _applyLine() async {
+    final line = _parsed?.line;
+    if (line == null) return;
+    final sel = [for (final it in items) if (it is Map && _picked.contains('${it['id']}')) it];
+    if (sel.isEmpty) { toast(context, 'اختار ملف واحد على الأقل من قايمة الملفات تحت الخانة.'); return; }
+
+    // قبل أي كتابة: بنعرض بالظبط اللي هيتغيّر في كل ملف
+    final preview = StringBuffer();
+    for (final it in sel) {
+      final ssh = '${it['protocol']}' == 'ssh';
+      preview.write('• ${it['name']}\n   ${it['address']}:${it['port']} ← ${line.host}:${line.port}');
+      if (ssh) preview.write('\n   اليوزر: ${it['sshUser'] ?? '-'} ← ${line.user}');
+      if (ssh && line.fromLink && line.mode.isNotEmpty) preview.write('\n   الوضع: ${it['mode'] ?? '-'} ← ${line.mode}');
+      if (ssh && line.fromLink && line.sni.isNotEmpty) preview.write('\n   الـ SNI: ${it['sni'] ?? '-'} ← ${line.sni}');
+      preview.write('\n');
+    }
+    final go = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: Text('استبدال السيرفر في ${sel.length} ملف'),
+      content: SizedBox(height: 300, child: SingleChildScrollView(child: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Directionality(textDirection: TextDirection.rtl, child: Text(preview.toString(), style: const TextStyle(fontSize: 12))),
+      ))),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('استبدل')),
+      ],
+    ));
+    if (go != true) return;
+
+    // بنحفظ القيم القديمة في الذاكرة عشان الرجوع
+    _lastReplace
+      ..clear()
+      ..addAll([for (final it in sel) {'id': '${it['id']}', 'name': '${it['name']}', 'body': _withChanges(it, const {})}]);
+    setState(() { _applying = true; _progress = '0/${sel.length}'; });
+    final r = await _putAll(
+      sel,
+      (it) => _withChanges(it, _changesFor(it, line)),
+      (it) => _savedProblem(it, line.host, '${line.port}', line.user,
+          line.fromLink && line.mode.isNotEmpty ? line.mode : null,
+          line.fromLink && line.sni.isNotEmpty ? line.sni : null),
+    );
+    // لو كل الطلبات فشلت مفيش حاجة اتغيّرت، فالرجوع مالوش معنى
+    if (r.failed.length == sel.length) _lastReplace.clear();
+    if (!mounted) return;
+    setState(() { _applying = false; _progress = ''; });
+    final done = sel.length - r.failed.length - r.notSaved.length;
+    final out = StringBuffer();
+    if (done > 0) out.write('استبدلت السيرفر في $done ملف، واتأكدت من الرد إن العنوان والبورت اتحدّثوا. الرجوع متاح تحت الخانة.');
+    if (r.failed.isNotEmpty) {
+      if (out.isNotEmpty) out.write('\n\n');
+      out.write('${r.failed.length} ملف الطلب نفسه فشل:\n${r.failed.join('\n')}\nالسبب: السيرفر رفض الطلب. الحل: اتأكد إنك داخل بحساب أدمن والنت شغال، وجرّب تاني.');
+    }
+    if (r.notSaved.isNotEmpty) {
+      if (out.isNotEmpty) out.write('\n\n');
+      out.write('${r.notSaved.length} ملف السيرفر ما حفظش فيه:\n${r.notSaved.join('\n')}\n$_notSavedWhy');
+    }
+    if (out.isEmpty) out.write('مفيش حاجة اتغيّرت.');
+    toast(context, out.toString());
+  }
+
+  /// بيرجّع القيم اللي كانت قبل آخر استبدال
+  Future<void> _undoLast() async {
+    if (_lastReplace.isEmpty) return;
+    final jobs = [for (final e in _lastReplace) e];
+    setState(() { _undoing = true; _progress = '0/${jobs.length}'; });
+    final failed = <String>[];
+    var n = 0;
+    for (final e in jobs) {
+      n++;
+      try { await Api.put('/admin/configs/${e['id']}', e['body']); }
+      catch (err) { failed.add('${e['name']}: ${errText(err)}'); }
+      if (mounted) setState(() => _progress = '$n/${jobs.length}');
+    }
+    await load();
+    if (!mounted) return;
+    setState(() { _undoing = false; _progress = ''; if (failed.isEmpty) _lastReplace.clear(); });
+    toast(context, failed.isEmpty
+        ? 'رجعت القيم اللي كانت قبل الاستبدال.'
+        : 'الرجوع ما كمّلش في ${failed.length} ملف:\n${failed.join('\n')}\nالسبب: السيرفر رفض الطلب. الحل: جرّب تاني.');
+  }
+
+  Future<void> form(String type, {Map<String, String> init = const {}, String note = '', Map? edit}) async {
     final ssh = type == 'ssh';
     final allKeys = ssh
         ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort']
         : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType'];
     final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '80'};
+    // القيم اللي الخانات بتبدأ بيها: من اللينك المستورد، أو من الملف اللي بنعدّله
+    final cur = <String, String>{...init};
+    if (edit != null) {
+      for (final k in allKeys) { cur[k] = '${edit[k] ?? ''}'; }
+      cur['category'] = '${edit['category'] ?? ''}';
+      cur['mode'] = '${edit['mode'] ?? ''}';
+    }
     final keys = allKeys;
-    final ctl = {for (final k in keys) k: TextEditingController(text: init[k] ?? defs[k] ?? '')};
-    String cat = (init['category'] == 'company') ? 'company' : 'net', mode = init['mode'] ?? 'ssl';
+    final ctl = {for (final k in keys) k: TextEditingController(text: cur[k] ?? defs[k] ?? '')};
+    String cat = (cur['category'] == 'company') ? 'company' : 'net';
+    String mode = (cur['mode'] ?? '').isEmpty ? 'ssl' : cur['mode']!;
     final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => StatefulBuilder(builder: (_, set) => CupertinoAlertDialog(
-      title: Text(ssh ? 'كونفج SSH جديد' : 'كونفج V2Ray جديد'),
+      title: Text(edit != null ? 'تعديل: ${cur['name'] ?? ''}' : (ssh ? 'كونفج SSH جديد' : 'كونفج V2Ray جديد')),
       content: SizedBox(height: 380, child: SingleChildScrollView(child: Column(children: [
         if (note.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(note, style: const TextStyle(color: kRed, fontSize: 12))),
         const SizedBox(height: 8),
@@ -1636,15 +1651,36 @@ class _ConfigsTabState extends State<ConfigsTab> {
     )));
     if (ok != true) return;
     final shown = ssh ? _sshKeys(mode) : keys;
-    final body = <String, dynamic>{
-      for (final k in keys) k: shown.contains(k) ? ctl[k]!.text.trim() : '',
+    final changes = <String, dynamic>{
+      for (final k in keys)
+        k: shown.contains(k)
+            ? ctl[k]!.text.trim()
+            // حقل مش ظاهر في الشاشة: في التعديل بيفضل زي ما هو (ما نمسحوش بالغلط)
+            : (edit != null ? '${edit[k] ?? ''}' : ''),
       'category': cat,
       'protocol': ssh ? 'ssh' : ctl['protocol']!.text.trim().toLowerCase(),
     };
-    if (ssh) body['mode'] = mode;
-    if (init['rawLink'] != null) body['rawLink'] = init['rawLink']!;
-    if (body['name'] == '') body['name'] = '${body['protocol']} ${body['address']}';
-    try { await Api.post('/admin/configs', body); load(); } catch (e) { if (mounted) toast(context, errText(e)); }
+    if (ssh) changes['mode'] = mode;
+    if (edit == null && init['rawLink'] != null) changes['rawLink'] = init['rawLink']!;
+    if ('${changes['name']}'.trim().isEmpty) changes['name'] = '${changes['protocol']} ${changes['address']}';
+    // باسورد فاضي في التعديل ومفيش باسورد أصلاً: ما نبعتهوش عشان ما نمسحش حقل محفوظ في السيرفر
+    if (edit != null && '${changes['sshPass']}'.isEmpty && '${edit['sshPass'] ?? ''}'.isEmpty) changes.remove('sshPass');
+    try {
+      if (edit == null) {
+        await Api.post('/admin/configs', changes);
+        await load();
+      } else {
+        await Api.put('/admin/configs/${edit['id']}', _withChanges(edit, changes));
+        await load();
+        final bad = _savedProblem(edit, '${changes['address']}', '${changes['port']}',
+            ssh ? '${changes['sshUser']}' : null, ssh ? mode : null, null);
+        if (mounted) {
+          toast(context, bad == null
+              ? 'اتحفظ التعديل، واتأكدت من الرد إن القيم الجديدة وصلت.'
+              : 'التعديل ما اتحفظش في «${edit['name']}» ($bad).\n$_notSavedWhy');
+        }
+      }
+    } catch (e) { if (mounted) toast(context, errText(e)); }
   }
 
   Future<void> importLink() async {
@@ -1665,6 +1701,124 @@ class _ConfigsTabState extends State<ConfigsTab> {
     form(r['protocol'] == 'ssh' ? 'ssh' : 'v2ray', init: r, note: miss.isEmpty ? '' : '${tr('ناقص')}: ${miss.join('، ')}');
   }
 
+  // ---------- خانة السيرفر الواحد ----------
+  Widget _pickRow(Map it) {
+    final id = '${it['id']}';
+    final on = _picked.contains(id);
+    final busy = _applying || _undoing;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: busy ? null : () => setState(() => on ? _picked.remove(id) : _picked.add(id)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(children: [
+          Icon(on ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle, size: 20,
+              color: on ? kAccent : CupertinoColors.systemGrey),
+          const SizedBox(width: 8),
+          Expanded(child: Text('${it['name']} (${it['protocol']})',
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))),
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Text('${it['address']}:${it['port']}',
+                style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _lineCard() {
+    final parsed = _parsed;
+    final line = parsed?.line;
+    final all = items.whereType<Map>().toList();
+    final picked = all.where((it) => _picked.contains('${it['id']}')).toList();
+    final sshPicked = picked.where((it) => '${it['protocol']}' == 'ssh').length;
+    final busy = _applying || _undoing;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('تجديد السيرفر', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+        const Padding(padding: EdgeInsets.only(top: 4), child: Text(
+            'الزق السطر كامل: host:port@user:pass — أو لينك ssh:// لو عايز تحدد الوضع والـ SNI كمان. بعدها اختار الملفات، والسيرفر القديم بيتشال والجديد بيتحط مكانه فيهم.',
+            style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+        const SizedBox(height: 10),
+        CupertinoTextField(
+          controller: _lineCtl,
+          placeholder: '51.210.183.106:443@user:pass',
+          placeholderStyle: const TextStyle(fontSize: 12),
+          padding: const EdgeInsets.all(10),
+          style: const TextStyle(fontSize: 13),
+          minLines: 1, maxLines: 3,
+          autocorrect: false, enableSuggestions: false,
+          onChanged: (v) => setState(() => _parsed = v.trim().isEmpty ? null : parseServerLine(v)),
+        ),
+        if (parsed?.error != null)
+          Padding(padding: const EdgeInsets.only(top: 8), child: Text(parsed!.error!, style: const TextStyle(fontSize: 12, color: kRed))),
+        if (line != null) ...[
+          const SizedBox(height: 10),
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(line.summary, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+          ),
+          const Padding(padding: EdgeInsets.only(top: 6), child: Text(
+              'بيتغيّر في الملفات المختارة: العنوان والبورت، واليوزر والباسورد في ملفات SSH. الاسم والـ Payload وأي حقل تاني بيفضل زي ما هو.',
+              style: TextStyle(fontSize: 11.5, color: CupertinoColors.systemGrey))),
+          if (line.fromLink)
+            const Padding(padding: EdgeInsets.only(top: 2), child: Text(
+                'واللينك ده بيحدد الوضع والـ SNI، فالاتنين هيتغيّروا كمان.',
+                style: TextStyle(fontSize: 11.5, color: CupertinoColors.systemGrey))),
+          if (parsed?.note != null)
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text(parsed!.note!, style: const TextStyle(fontSize: 11.5, color: kRed))),
+        ],
+        if (all.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            const Expanded(child: Text('الملفات اللي السيرفر هيتغيّر فيها', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 28),
+              onPressed: busy ? null : () => setState(() { _picked.clear(); for (final it in all) { _picked.add('${it['id']}'); } }),
+              child: const Text('الكل', style: TextStyle(fontSize: 12)),
+            ),
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: const Size(0, 28),
+              onPressed: busy ? null : () => setState(_picked.clear),
+              child: const Text('مفيش', style: TextStyle(fontSize: 12)),
+            ),
+          ]),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: SingleChildScrollView(child: Column(children: [for (final it in all) _pickRow(it)])),
+          ),
+        ],
+        const SizedBox(height: 10),
+        CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          onPressed: (line == null || picked.isEmpty || busy) ? null : _applyLine,
+          child: Text(
+              _applying
+                  ? 'بيتغيّر... $_progress'
+                  : 'استبدل السيرفر في ${picked.length} ملف${sshPicked > 0 ? ' (منهم $sshPicked SSH)' : ''}',
+              style: const TextStyle(fontSize: 13)),
+        ),
+        if (_lastReplace.isNotEmpty) Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            color: kField,
+            onPressed: busy ? null : _undoLast,
+            child: Text(_undoing ? 'بيرجّع... $_progress' : 'رجوع عن آخر استبدال (${_lastReplace.length} ملف)',
+                style: const TextStyle(fontSize: 13)),
+          ),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext c) => ListView(children: [
         Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Row(children: [
@@ -1674,9 +1828,10 @@ class _ConfigsTabState extends State<ConfigsTab> {
           const SizedBox(width: 6),
           Expanded(child: CupertinoButton(color: kField, padding: const EdgeInsets.symmetric(vertical: 10), onPressed: importLink, child: const Text('استيراد لينك', style: TextStyle(fontSize: 13)))),
         ])),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
+        _lineCard(),
         if (items.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('لا يوجد عناصر', style: TextStyle(color: CupertinoColors.systemGrey)))),
-        CupertinoListSection.insetGrouped(children: [
+        CupertinoListSection.insetGrouped(header: const Text('الملفات'), children: [
           for (final it in items)
             Dismissible(
               key: ValueKey(it['id']), direction: DismissDirection.endToStart,
@@ -1686,7 +1841,16 @@ class _ConfigsTabState extends State<ConfigsTab> {
                 title: Text('${it['name']} (${it['protocol']})'),
                 subtitle: Text('${it['category']} • ${it['address']}:${it['port']}${it['protocol'] == 'ssh' ? ' • ${it['mode'] ?? ''}' : ''} • ${tr('اضغط للنسخ')}', maxLines: 1, overflow: TextOverflow.ellipsis),
                 onTap: () { Clipboard.setData(ClipboardData(text: '${it['link']}')); toast(context, 'تم نسخ لينك الكونفج'); },
-                trailing: CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async { await Api.put('/admin/configs/${it['id']}', {'enabled': v}); load(); }),
+                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                  // قلم التعديل: بيفتح نفس الملف بكل قيمه وبيحفظ فوقه
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(28, 28),
+                    onPressed: () => form('${it['protocol']}' == 'ssh' ? 'ssh' : 'v2ray', edit: it is Map ? it : null),
+                    child: const Icon(CupertinoIcons.pencil, size: 20, color: kAccent),
+                  ),
+                  CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async { await Api.put('/admin/configs/${it['id']}', {'enabled': v}); load(); }),
+                ]),
               ),
             ),
         ]),
@@ -2525,43 +2689,21 @@ class CreditsPage extends StatelessWidget {
 
 // ---------- الإعدادات: اللغة + المظهر + الحساب ----------
 const kDnsOptions = <String, String>{
-  '1.1.1.1': 'Cloudflare  1.1.1.1  (DoH: cloudflare-dns.com)',
-  '8.8.8.8': 'Google  8.8.8.8  (DoH: dns.google)',
-  '9.9.9.9': 'Quad9  9.9.9.9  (DoH: dns.quad9.net)',
-  '94.140.14.14': 'AdGuard  94.140.14.14  (DoH: dns.adguard-dns.com)',
-};
-
-// طريقة DNS عبر النفق: DoH بيمرّر الاستعلام على 443 (زي أي موقع)، فمش بيتحجب زي بورت 53
-const kDnsModes = <String, String>{
-  'tcp': 'TCP — DNS-over-TCP على 53 (الافتراضي)',
-  'doh': 'DoH — DNS-over-HTTPS على 443 (لو 53 محجوب على شبكتك)',
-};
-
-const kMtuOptions = <int, String>{
-  1200: '1200 — أأمن حاجة لو النت بيقطع كتير',
-  1300: '1300 — احتياطي',
-  1400: '1400 — الافتراضي (مناسب للموبايل)',
-  1500: '1500 — أعلى سرعة، بس بيتقطّع على شبكات كتير',
+  '1.1.1.1': 'Cloudflare  1.1.1.1',
+  '8.8.8.8': 'Google  8.8.8.8',
+  '9.9.9.9': 'Quad9  9.9.9.9',
+  '94.140.14.14': 'AdGuard  94.140.14.14',
 };
 
 class PrefsExtras extends StatefulWidget { const PrefsExtras({super.key}); @override State<PrefsExtras> createState() => _PrefsExtrasState(); }
 class _PrefsExtrasState extends State<PrefsExtras> {
   bool auto = false, compress = true, tdns = true;
   String dns = '1.1.1.1';
-  String dnsMode = 'tcp';
-  int mtu = 1400;
   @override
   void initState() { super.initState(); _init(); }
   Future<void> _init() async {
     final a = await Api.prefGet('auto'), d = await Api.prefGet('dns'), cp = await Api.prefGet('compress'), td = await Api.prefGet('tdns');
-    final dm = await Api.prefGet('dnsmode'), mt = await Api.prefGet('mtu');
-    final mtv = int.tryParse(mt ?? '');
-    if (mounted) setState(() {
-      auto = a == '1'; compress = cp != '0'; tdns = td != '0';
-      if (d != null && kDnsOptions.containsKey(d)) dns = d;
-      if (dm != null && kDnsModes.containsKey(dm)) dnsMode = dm;
-      if (mtv != null && kMtuOptions.containsKey(mtv)) mtu = mtv;
-    });
+    if (mounted) setState(() { auto = a == '1'; compress = cp != '0'; tdns = td != '0'; if (d != null && kDnsOptions.containsKey(d)) dns = d; });
   }
   @override
   Widget build(BuildContext c) => Column(children: [
@@ -2575,7 +2717,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.globe, color: kAccent),
             title: const Text('DNS عبر النفق (زي NetMod)'),
-            subtitle: const Text('بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. لو قفلته، السيرفر هو اللي بيحل الأسماء.'),
+            subtitle: const Text('بيحل الأسماء من خلال النفق بالـ DNS اللي اخترته بدل DNS السيرفر البطيء. بيحسّن الاتصال لو الطلبات بتتأخر.'),
             trailing: CupertinoSwitch(value: tdns, onChanged: (v) { setState(() => tdns = v); Api.prefSet('tdns', v ? '1' : '0'); }),
           ),
           CupertinoListTile(
@@ -2594,34 +2736,6 @@ class _PrefsExtrasState extends State<PrefsExtras> {
                 final ok = await const MethodChannel('shadow/vpn').invokeMethod('batteryOpt');
                 if (ok == true && mounted) toast(context, 'مفعّل بالفعل ✅');
               } catch (_) {}
-            },
-          ),
-          CupertinoListTile(
-            leading: const Icon(CupertinoIcons.globe, color: kAccent),
-            title: const Text('طريقة DNS'),
-            subtitle: const Text('الافتراضي TCP زي النسخة اللي كان الاتصال فيها كويس. جرّب DoH لو بورت 53 محجوب على شبكتك.'),
-            additionalInfo: Text(dnsMode == 'tcp' ? 'TCP 53' : 'DoH 443'),
-            trailing: const CupertinoListTileChevron(),
-            onTap: () async {
-              final r = await sheet<String>(c, 'طريقة DNS', [for (final e in kDnsModes.entries) MapEntry(e.value, e.key)]);
-              if (r != null && mounted) {
-                setState(() => dnsMode = r);
-                Api.prefSet('dnsmode', r);
-                // اختيار صريح من المستخدم: الترحيل التلقائي مش بيلغيه
-                Api.prefSet('dnsmode_explicit', '1');
-                toast(context, 'هيتطبق في الاتصال الجاي');
-              }
-            },
-          ),
-          CupertinoListTile(
-            leading: const Icon(CupertinoIcons.settings, color: kAccent),
-            title: const Text('حجم الباكيت (MTU)'),
-            subtitle: const Text('حجم الباكيت الواحد: 1400 مناسب للموبايل، ولو النت بيقطع جرّب 1300 أو 1200.'),
-            additionalInfo: Text('$mtu'),
-            trailing: const CupertinoListTileChevron(),
-            onTap: () async {
-              final r = await sheet<int>(c, 'حجم الباكيت (MTU)', [for (final e in kMtuOptions.entries) MapEntry(e.value, e.key)]);
-              if (r != null && mounted) { setState(() => mtu = r); Api.prefSet('mtu', '$r'); toast(context, 'هيتطبق في الاتصال الجاي'); }
             },
           ),
           CupertinoListTile(
@@ -2691,15 +2805,6 @@ class PrefsPage extends StatelessWidget {
             title: const Text('حقوق المطوّر'), additionalInfo: const Text('ahmedmobark'),
             trailing: const CupertinoListTileChevron(),
             onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
-          ),
-        ]),
-        CupertinoListSection.insetGrouped(header: const Text('الاتصال'), children: [
-          CupertinoListTile(
-            leading: const Icon(CupertinoIcons.link, color: kAccent),
-            title: const Text('السيرفرات المحفوظة'),
-            subtitle: const Text('بدّل السيرفر، أو جدّد الحساب بسطر واحد أو بلينك ssh://'),
-            trailing: const CupertinoListTileChevron(),
-            onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const ServersPage())),
           ),
         ]),
         CupertinoListSection.insetGrouped(header: const Text('حسابي'), children: [

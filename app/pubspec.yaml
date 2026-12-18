@@ -25,5 +25,4 @@ flutter:
   assets:
     - assets/images/
     - assets/server.json
-    - assets/ssh_servers.json
 
