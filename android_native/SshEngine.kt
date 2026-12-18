@@ -393,6 +393,7 @@ class SshEngine(
             .replace("[ws]", "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]Sec-WebSocket-Key: $wsKey[crlf]Sec-WebSocket-Version: 13[crlf][crlf]")
             .replace("[crlf]", "\r\n").replace("[cr]", "\r").replace("[lf]", "\n")
             .replace("[host_port]", "$host:$port").replace("[netData]", "$host:$port").replace("[ssh]", "$host:$port")
+            .replace("[app_host]", host).replace("[hostname]", host).replace("[app_port]", port.toString())
             .replace("[host]", host).replace("[port]", port.toString())
             // [sni] = الدومين اللي بنعمل عليه TLS. لما السيرفر ورا CDN (Cloudflare) الهيدر Host
             // لازم يكون نفس الدومين ده، وإلا الـ CDN بيرد 400.

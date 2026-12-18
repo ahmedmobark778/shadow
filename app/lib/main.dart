@@ -511,6 +511,29 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  // الخطأ الكامل بيتسجل هنا للأدمن بس. المستخدم بيشوف رسالة قصيرة.
+  Future<void> _logError(String msg) async {
+    try {
+      final old = await Api.cacheGet('connect_errors');
+      final list = old is List ? List.from(old) : [];
+      list.insert(0, {'at': DateTime.now().millisecondsSinceEpoch, 'cfg': '${cfg?['name'] ?? ''}', 'msg': msg});
+      await Api.cacheSet('connect_errors', list.take(40).toList());
+    } catch (_) {}
+  }
+
+  // نفس السيرفر بالظبط، بس من غير بروكسي ولا payload: أحسن طريق متاح لنفس الهوست.
+  String _cleanLink(String link, String port) {
+    try {
+      final u = Uri.parse(link);
+      final q = Map<String, String>.from(u.queryParameters);
+      if (!q.containsKey('mode') && q.isEmpty) return link;
+      q.remove('payload');
+      q.remove('proxy');
+      q['mode'] = port == '443' ? 'ssl' : 'direct';
+      return u.replace(queryParameters: q).toString();
+    } catch (_) { return link; }
+  }
+
   Future<void> toggle() async {
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
     setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
@@ -534,8 +557,28 @@ class _ConnectPageState extends State<ConnectPage> {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
     } on PlatformException catch (e) {
-      if (mounted) toast(context, e.message ?? 'خطأ');
-    } catch (e) { if (mounted) toast(context, errText(e)); }
+      await _logError(e.message ?? 'خطأ');
+      var ok = false;
+      final orig = '${cfg!['link'] ?? ''}';
+      final alt = _cleanLink(orig, '${cfg!['port'] ?? ''}');
+      if (alt != orig) {
+        try {
+          await ch.invokeMethod('connect', {'link': alt, 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'});
+          _set(true);
+          ok = true;
+          Api.cacheSet('last_cfg', cfg!['id']);
+          await _logError('اتصل تلقائي من غير بروكسي/بايلود');
+        } on PlatformException catch (e2) {
+          await _logError(e2.message ?? 'خطأ');
+        } catch (e2) {
+          await _logError(errText(e2));
+        }
+      }
+      if (!ok && mounted) toast(context, 'مقدرتش أتصل. جرّب تاني بعد شوية.');
+    } catch (e) {
+      await _logError(errText(e));
+      if (mounted) toast(context, 'مقدرتش أتصل. جرّب تاني بعد شوية.');
+    }
     stageTimer?.cancel();
     if (mounted) setState(() { busy = false; stage = ''; });
   }
@@ -735,7 +778,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          if (connected && diag.isNotEmpty)
+          if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
@@ -1183,6 +1226,7 @@ class _AdminPageState extends State<AdminPage> {
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
       'بايثون': const ScriptsTab(),
+      'أخطاء': const ErrorLogTab(),
       'إعدادات': const SettingsTab(),
     };
     final names = tabs.keys.toList();
@@ -2825,3 +2869,66 @@ class PrefsPage extends StatelessWidget {
   }
 }
 
+
+// سجل أخطاء الاتصال — للأدمن بس. المستخدم بيشوف حالة بسيطة بدل نص الخطأ.
+class ErrorLogTab extends StatefulWidget {
+  const ErrorLogTab({super.key});
+  @override
+  State<ErrorLogTab> createState() => _ErrorLogTabState();
+}
+
+class _ErrorLogTabState extends State<ErrorLogTab> {
+  List items = [];
+  bool loading = true;
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  Future<void> load() async {
+    final old = await Api.cacheGet('connect_errors');
+    if (mounted) setState(() { items = old is List ? old : []; loading = false; });
+  }
+
+  Future<void> clear() async {
+    await Api.cacheSet('connect_errors', []);
+    await load();
+  }
+
+  String _when(dynamic t) {
+    final n = t is int ? t : int.tryParse('$t') ?? 0;
+    if (n == 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(n);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    if (loading) return const Center(child: CupertinoActivityIndicator());
+    return ListView(padding: const EdgeInsets.all(14), children: [
+      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        Text('${items.length} خطأ', style: const TextStyle(color: CupertinoColors.systemGrey)),
+        CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: items.isEmpty ? null : clear,
+            child: const Text('مسح السجل')),
+      ]),
+      if (items.isEmpty)
+        const Padding(
+            padding: EdgeInsets.only(top: 40),
+            child: Center(child: Text('مفيش أخطاء متسجلة', style: TextStyle(color: CupertinoColors.systemGrey)))),
+      for (final e in items)
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${e['cfg'] ?? ''}  •  ${_when(e['at'])}',
+                style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+            const SizedBox(height: 6),
+            Text('${e['msg'] ?? ''}', style: const TextStyle(fontSize: 12)),
+          ]),
+        ),
+    ]);
+  }
+}
