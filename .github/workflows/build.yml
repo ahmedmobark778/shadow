@@ -340,3 +340,28 @@ jobs:
           retention-days: 1
 
 
+
+      # لو البناء وقع: اللوج بيتحفظ في فرع ci-logs عشان يبقى مقروء من غير فتح Actions.
+      # continue-on-error عشان الخطوة دي نفسها ما تفشّلش حاجة.
+      - name: Save failure log
+        if: failure()
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
+        run: |
+          mkdir -p /tmp/ci
+          {
+            echo "run=$RUN"; echo "sha=$GITHUB_SHA"; echo
+            echo "--- build.log (tail) ---"; tail -n 400 /tmp/build.log 2>/dev/null
+            echo; echo "--- setup.log (tail) ---"; tail -n 200 /tmp/setup.log 2>/dev/null
+          } > /tmp/ci/last-failure.txt
+          rm -rf /tmp/ciout
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${REPO}.git" /tmp/ciout || exit 0
+          cd /tmp/ciout
+          git checkout -q --orphan ci-logs 2>/dev/null || git checkout -q ci-logs
+          cp /tmp/ci/last-failure.txt ./last-failure.txt
+          git add last-failure.txt
+          git -c user.name=ci -c user.email=ci@local commit -q -m "failure log run ${RUN}" || exit 0
+          git push -q -f origin ci-logs || exit 0
