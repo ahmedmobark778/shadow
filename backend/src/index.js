@@ -67,7 +67,7 @@ setInterval(() => { const n = Date.now(); for (const k of Object.keys(pending)) 
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
-const BACKEND_VERSION = '2026-12-16.2';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
+const BACKEND_VERSION = '2026-12-18.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
 const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 // رؤوس أمان + تحديد معدل الطلبات (حماية من التخمين والإغراق)
 app.use((req, res, next) => {

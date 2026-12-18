@@ -183,12 +183,24 @@ class ShadowVpnService : VpnService() {
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
+        // زي NetMod: نفس الإعداد بالظبط بيتجرّب كذا مرة قبل ما نغيّر الطريق.
+        // السيرفر بيرفض أول محاولة كتير وبعدين بيقبل، فتبديل الطريق من أول مرة بيضيّع الفرصة.
+        val firstTries = 3
         for ((i, at) in plan.withIndex()) {
-            stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            if (trySsh(at.link)) {
-                rememberGood(at.label)
-                if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
-                return true
+            val tries = if (i == 0) firstTries else 1
+            for (t in 1..tries) {
+                stage = when {
+                    i == 0 && t == 1 -> "جاري الاتصال بالسيرفر..."
+                    i == 0 -> "محاولة $t من $tries بنفس الإعداد..."
+                    else -> "محاولة تانية: ${at.label}..."
+                }
+                if (trySsh(at.link)) {
+                    rememberGood(at.label)
+                    if (i > 0 || t > 1) { lastError = null; stage = "متصل (بعد: ${at.label})" }
+                    return true
+                }
+                if (fatalMsg != null) break
+                if (t < tries) { try { Thread.sleep(1500) } catch (_: InterruptedException) {} }
             }
             tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
             if (fatalMsg != null) break
