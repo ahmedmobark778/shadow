@@ -73,7 +73,8 @@ const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(exp
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('Cache-Control', 'no-store');
-  if (req.secure || req.headers['x-forwarded-proto'] === 'https') res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  const https = req.secure || (process.env.TRUST_PROXY === '1' && String(req.headers['x-forwarded-proto'] || '') === 'https');
+  if (https) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
 const _hits = new Map();
@@ -88,6 +89,7 @@ const clientIp = req => {
 };
 const limiter = (max, windowMs) => (req, res, next) => {
   const k = req.path + '|' + clientIp(req), n = Date.now(), e = _hits.get(k);
+  if (!e && _hits.size > 20000) _hits.clear();
   if (!e || n > e.t) { _hits.set(k, { t: n + windowMs, c: 1 }); return next(); }
   if (++e.c > max) return res.status(429).json({ error: 'too_many_requests' });
   next();
@@ -228,7 +230,7 @@ app.get('/return', (req, res) => res.send('<!doctype html><meta charset="utf-8">
 const auth = (req, res, next) => {
   try {
     const t = (req.headers.authorization || '').replace('Bearer ', '');
-    const payload = jwt.verify(t, JWT_SECRET);
+    const payload = jwt.verify(t, JWT_SECRET, { algorithms: ['HS256'] });
     let u = db.users.find(x => x.id === payload.id);
     // السيرفر اتعمله restart والداتا ضاعت؟ التوكن سليم، نرجّع المستخدم من بياناته بدل ما نطلب تحقق تاني
     if (!u && payload.tg) {
@@ -283,7 +285,11 @@ app.get('/api/chat', auth, (req, res) => res.json(db.messages.slice(-100)));
 // إشعارات للجميع (الأحدث أولاً)
 app.get('/api/notices', auth, (req, res) => res.json((db.notices || []).slice(-50).reverse()));
 // ملفات بايثون (للمستخدمين والأدمن) — كان ناقص وده سبب رسالة "الميزة مش موجودة على السيرفر"
-app.get('/api/scripts', auth, (req, res) => res.json((db.scripts || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0))));
+app.get('/api/scripts', auth, (req, res) => {
+  const list = (db.scripts || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+  // كود السكريبت فيه توكنات وأسماء سيرفرات داخلية — للأدمن بس. الباقي بيشوف الاسم والوصف.
+  res.json(req.user.role === 'admin' ? list : list.map(({ code, ...rest }) => rest));
+});
 
 // ---------- تشغيل سكريبت بايثون على السيرفر ----------
 // بديل لبايثون المدمج في التطبيق (Chaquopy) لما البناء يطلع من غيره.
@@ -314,9 +320,16 @@ const busyUser = new Set();      // تشغيل واحد لكل مستخدم في
 // بنعمل بيئة افتراضية خاصة بالسيرفر مرة واحدة، والسكريبتات بتشتغل جواها.
 let venvInfo = { py: PY_BIN, degraded: false, err: '' };
 let venvP = null;
+// env نضيف لأي عملية pip/venv: التوكنات وأسرار السيرفر ما بتوصلش لحاجات بتتنزّل من النت
+const SAFE_ENV = {
+  PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+  HOME: process.env.HOME || '/tmp', TMPDIR: os.tmpdir(),
+  LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+  PIP_ROOT_USER_ACTION: 'ignore', PIP_DISABLE_PIP_VERSION_CHECK: '1', PIP_NO_INPUT: '1',
+};
 const runCmd = (bin, args, timeout) => new Promise(resolve => {
   let out = '', ch;
-  try { ch = spawn(bin, args, { env: { ...process.env, PIP_ROOT_USER_ACTION: 'ignore' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  try { ch = spawn(bin, args, { env: SAFE_ENV, stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch (e) { return resolve({ code: -1, out: e.message }); }
   const t = setTimeout(() => { try { ch.kill('SIGKILL'); } catch (_) {} }, timeout);
   const add = b => { if (out.length < 4000) out += b.toString('utf8'); };
@@ -353,7 +366,8 @@ async function buildVenv() {
 // بيinstall جوه الـ venv، ولو الـ venv مش متاح بيحاول في مساحة المستخدم مع --break-system-packages
 async function pipInstall(pkgs) {
   const v = await ensureVenv();
-  const base = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-input'];
+  // --only-binary:all: = مفيش بناء من السورس، يعني مفيش كود بيتنفّذ وقت التثبيت
+  const base = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-input', '--no-cache-dir', '--only-binary=:all:'];
   const args = v.degraded ? [...base, '--user', '--break-system-packages', ...pkgs] : [...base, ...pkgs];
   const r = await runCmd(v.py, args, PY_PIP_TIMEOUT);
   return { ok: r.code === 0, out: String(r.out || '').split('\n').slice(-3).join(' | '), py: v.py };
@@ -387,6 +401,14 @@ app.post('/api/scripts/:id/run', auth, (req, res) => {
   const id = uid();
   try { fs.writeFileSync(file, String(sc.code || '')); }
   catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} return res.status(500).json({ error: 'write: ' + e.message }); }
+  // السكريبت بيشتغل كـ nobody لما السيرفر root: ما يقدرش يقرا .env ولا يعدّل كود السيرفر
+  let dropTo = null;
+  try {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      fs.chmodSync(dir, 0o777); fs.chmodSync(file, 0o644);
+      dropTo = { uid: 65534, gid: 65534 };
+    }
+  } catch (_) {}
   // باينف نضيف: من غير JWT_SECRET ولا توكن البوت ولا أي سر تاني
   const env = {
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: dir, TMPDIR: dir,
@@ -419,7 +441,7 @@ app.post('/api/scripts/:id/run', auth, (req, res) => {
     attempt++;
     const mark = r.text.length;   // عشان ندوّر على خطأ المكتبة في محاولة الحالية بس
     let ch;
-    try { ch = spawn(py, ['-u', file], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { ch = spawn(py, ['-u', file], { cwd: dir, env, ...(dropTo || {}), stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { r.text += '\n[فشل تشغيل بايثون: ' + e.message + ']\n'; finish(-1); return; }
     r.proc = ch;
     ch.stdout.on('data', push);
@@ -526,8 +548,13 @@ async function storeFile(id, buf, fileName, mime) {
   fs.writeFileSync(path.join(UP_DIR, id), buf);
   return { store: 'disk' };
 }
-app.post('/api/chat/upload', auth, express.raw({ type: () => true, limit: '16mb' }), async (req, res) => {
+const upQuota = new Map();   // userId -> { t, c }  ساعة، 40 ملف
+app.post('/api/chat/upload', limiter(30, 60e3), auth, express.raw({ type: () => true, limit: '16mb' }), async (req, res) => {
   if (chatBlocked(req)) return res.status(403).json({ error: 'chat_closed' });
+  // سقف لكل مستخدم: من غير كده أي حساب يقدر يملّي القرص في دقايق
+  const nowUp = Date.now(), q = upQuota.get(req.user.id);
+  if (!q || nowUp > q.t) upQuota.set(req.user.id, { t: nowUp + 3600e3, c: 1 });
+  else if (++q.c > 40) return res.status(429).json({ error: 'upload_quota' });
   try {
     const buf = req.body;
     if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: 'الملف فاضي' });
@@ -545,8 +572,9 @@ app.get('/api/files/:id', auth, async (req, res) => {
   const m = db.messages.find(x => x.att && x.att.id === req.params.id);
   if (!m) return res.status(404).end();
   const a = m.att;
-  res.setHeader('Content-Type', a.mime || 'application/octet-stream');
-  res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(a.name)}`);
+  const inlineOk = a.kind === 'image' || a.kind === 'audio';
+  res.setHeader('Content-Type', inlineOk ? (a.mime || 'application/octet-stream') : 'application/octet-stream');
+  res.setHeader('Content-Disposition', `${inlineOk ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(a.name)}`);
   try {
     if (a.store === 'tg') {
       const gf = await fetch(`https://api.telegram.org/bot${BOT}/getFile?file_id=${encodeURIComponent(a.tgFileId || '')}`).then(x => x.json());
