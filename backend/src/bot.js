@@ -52,9 +52,11 @@ function startBot(pending, persist = () => {}) {
       if (!p || p.exp < Date.now()) return api('answerCallbackQuery', { callback_query_id: cq.id, text: 'منتهي' });
       if (Number(val) !== p.answer) return api('answerCallbackQuery', { callback_query_id: cq.id, text: 'إجابة غلط ❌', show_alert: true });
       p.verified = true; p.tgId = String(cq.from.id); p.name = cq.from.first_name || cq.from.username || 'user';
+      // كود الدخول: بيتبعت هنا في الشات بس، فمحدش يقدر يكمّل دخول بحسابك من غير ما يشوف الشات
+      p.confirm = String(Math.floor(100000 + Math.random() * 900000));
       persist(); console.log('[bot] تم التحقق للـ ID', p.tgId);
       await api('answerCallbackQuery', { callback_query_id: cq.id, text: 'تم ✅' });
-      await api('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text: '✅ تم التحقق، ارجع للتطبيق.', reply_markup: PUB ? { inline_keyboard: [[{ text: 'رجوع للتطبيق', url: PUB + '/return' }]] } : undefined });
+      await api('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text: '✅ تم التحقق.\n\nكود الدخول: ' + p.confirm + '\n\nاكتبه في التطبيق عشان تكمّل.', reply_markup: PUB ? { inline_keyboard: [[{ text: 'رجوع للتطبيق', url: PUB + '/return' }]] } : undefined });
     }
   };
   console.log('[bot] شغال'); loop();

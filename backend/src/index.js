@@ -220,6 +220,12 @@ app.get('/api/auth/status/:code', (req, res) => {
   const p = pending[req.params.code];
   if (!p || p.exp < Date.now()) return res.status(410).json({ error: 'expired' });
   if (!p.verified) return res.json({ verified: false });
+  // كود التأكيد بيوصل في شات تليجرام بس. من غيره، اللي معاه اللينك يقدر ياخد التوكن بتاع
+  // اللي جاوب السؤال — فبنطلبه قبل ما نرجّع أي توكن.
+  if (p.confirm) {
+    const got = String(req.query.confirm || '').trim();
+    if (got !== String(p.confirm)) return res.json({ verified: false, needCode: true, bad: got.length > 0 });
+  }
   const u = upsertUser(p.tgId, p.name); delete pending[req.params.code];
   if (isBanned(u)) return res.status(403).json({ error: 'banned' });
   res.json({ verified: true, token: sign(u), user: u });

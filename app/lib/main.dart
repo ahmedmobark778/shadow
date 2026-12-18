@@ -181,6 +181,8 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   bool busy = false, done = false, checking = false;
+  bool needCode = false;                       // السيرفر طلب كود الدخول اللي في شات البوت
+  final codeCtrl = TextEditingController();
   String? code;
   Timer? timer;
 
@@ -188,7 +190,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); codeCtrl.dispose(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -200,7 +202,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     if (code == null || done || checking) return;
     checking = true;
     try {
-      final r = await Api.get('/auth/status/$code');
+      final q = needCode && codeCtrl.text.trim().isNotEmpty ? '?confirm=${Uri.encodeComponent(codeCtrl.text.trim())}' : '';
+      final r = await Api.get('/auth/status/$code$q');
+      if (r['needCode'] == true && !needCode && mounted) setState(() => needCode = true);
       if (r['verified'] == true && !done) {
         done = true; timer?.cancel();
         Api.token = r['token'];
@@ -256,6 +260,20 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
               if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              if (needCode) ...[
+                const SizedBox(height: 18),
+                const Text('وصلك كود ٦ أرقام في شات البوت على تليجرام. اكتبه هنا:',
+                    textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                const SizedBox(height: 8),
+                CupertinoTextField(
+                  controller: codeCtrl,
+                  placeholder: 'كود الدخول',
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  maxLength: 6,
+                  onChanged: (_) => _check(),
+                ),
+              ],
               const SizedBox(height: 40),
               const SizedBox(height: 26),
               const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),

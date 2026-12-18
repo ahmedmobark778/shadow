@@ -111,7 +111,14 @@ class Api {
     final p = await SharedPreferences.getInstance();
     final cfg = await _bundled();
     final cands = <String>[];
+    // عنوان جاي من ملف إعدادات على النت = أي حد على الشبكة يقدر يغيّره.
+    // فبنقبل منه https بس، عشان محدش يقدر يوجّه التطبيق لسيرفره وياخد التوكن.
     void add(dynamic u) {
+      final s = '$u'.trim().replaceAll(RegExp(r'/+$'), '');
+      if (s.startsWith('https://') && !cands.contains(s)) cands.add(s);
+    }
+    // العناوين المدمجة في التطبيق وعنوان آخر مرة شغّلت = بتوعنا، فبنقبل http كمان
+    void addOwn(dynamic u) {
       final s = '$u'.trim().replaceAll(RegExp(r'/+$'), '');
       if (s.startsWith('http') && !cands.contains(s)) cands.add(s);
     }
@@ -126,9 +133,9 @@ class Api {
         }
       } catch (_) {}
     }
-    add(p.getString('lastGood'));
-    for (final u in cfg.servers) { add(u); }
-    add(base);
+    addOwn(p.getString('lastGood'));
+    for (final u in cfg.servers) { addOwn(u); }
+    addOwn(base);
 
     final ok = await Future.wait(cands.map(_healthy));
     for (var i = 0; i < cands.length; i++) {
