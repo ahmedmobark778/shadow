@@ -11,6 +11,7 @@ import 'l10n.dart';
 import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
+import 'site.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
@@ -713,6 +714,22 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _log(String level, String msg) => Logbook.add(level, 'connect', msg);
 
+  /// فتح الموقع جوه التطبيق وسحب حساب منه، وبعدها اتصال مباشر بيه.
+  Future<void> _pullFromSite() async {
+    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SitePage()));
+    if (acc == null || !mounted) return;
+    await _log('info', 'حساب من الموقع: ${acc.host} / ${acc.user}');
+    setState(() => stage = 'الاتصال بالسيرفر من الموقع...');
+    final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع');
+    if (!mounted) return;
+    if (err == null || err == '__SIM__') {
+      await _onConnected();
+    } else {
+      setState(() => stage = '');
+      toast(context, err);
+    }
+  }
+
   /// محاولة اتصال واحدة. null = نجحت، '__SIM__' = وضع محاكاة، غير كده نص الخطأ.
   Future<String?> _tryConnect(Map c, String link, String label) async {
     if (mounted) setState(() => stage = label);
@@ -944,6 +961,13 @@ class _ConnectPageState extends State<ConnectPage> {
               subtitle: const Text('بيقيس سرعة التنزيل (من خلال النفق لو متصل)'),
               trailing: const CupertinoListTileChevron(),
               onTap: _speedTest,
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
+              title: const Text('سحب سيرفر من الموقع'),
+              subtitle: const Text('تفتح الموقع جوه التطبيق وتاخد الحساب بزرار'),
+              trailing: const CupertinoListTileChevron(),
+              onTap: _pullFromSite,
             ),
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_2_circlepath, color: kAccent),
