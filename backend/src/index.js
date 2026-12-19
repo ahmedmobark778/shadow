@@ -142,16 +142,14 @@ async function syncApkFromGithub() {
   }
   const a = ghCheck.asset; if (!a) throw new Error('no apk in latest release');
   const meta = readMeta();
-  if (meta.id === a.id && _fs.existsSync(APK_FILE)) {                // آخر نسخة موجودة عندنا
+  if (meta.id === a.id && meta.source === 'github') {
     if ((meta.build || 0) !== (ghCheck.build || 0)) { meta.build = ghCheck.build || 0; writeMeta(meta); }
     return;
   }
+  // مش بننزّل الـ APK على ديسك السيرفر: مساحته 82 ميجا والكونتينر مساحته محدودة،
+  // وكانت بتفشل بـ ENOSPC فصفحة التحميل تفضل 404. بنحفظ بيانات الإصدار بس،
+  // والملف بيتبعت للعميل مباشرة من جيت هاب وقت ما يطلبه.
   _fs.mkdirSync(PUB_DIR, { recursive: true });
-  const r = await fetch(a.url, { headers: { ...H, Accept: 'application/octet-stream' }, redirect: 'follow' });
-  if (!r.ok) throw new Error('download ' + r.status);
-  const tmp = APK_FILE + '.part';
-  await new Promise((ok, no) => { const w = _fs.createWriteStream(tmp); Readable.fromWeb(r.body).pipe(w); w.on('finish', ok); w.on('error', no); });
-  _fs.renameSync(tmp, APK_FILE);
   writeMeta({ id: a.id, size: a.size, updated: a.updated_at, build: ghCheck.build || 0, source: 'github' });
 }
 const ensureApk = () => (ghBusy ||= syncApkFromGithub().finally(() => { ghBusy = null; }));
@@ -160,7 +158,7 @@ const apkInfo = () => {
   const m = readMeta();
   let build = +m.build || 0;
   if (!build) { try { build = +JSON.parse(_fs.readFileSync(_p.join(PUB_DIR, 'version.json'), 'utf8')).build || 0; } catch {} }
-  let size = 0; try { size = _fs.statSync(APK_FILE).size; } catch {}
+  let size = 0; try { size = _fs.statSync(APK_FILE).size; } catch {} if (!size) size = +m.size || 0;
   return {
     build, version: m.version || '', size, sha256: m.sha256 || '', package: m.package || '',
     source: m.source || (size ? 'file' : ''), updated: m.at || m.updated || 0,
@@ -174,9 +172,29 @@ app.get('/api/app-version', async (req, res) => {
 
 app.get('/download', async (req, res) => {
   try { await ensureApk(); } catch (e) { console.log('[apk]', e.message); }
-  if (!_fs.existsSync(APK_FILE)) return res.status(404).type('text').send('ملف التطبيق لسه مش مرفوع على السيرفر.');
-  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-  res.download(APK_FILE, 'Shadow-Tunnel.apk');
+  if (_fs.existsSync(APK_FILE)) {
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    return res.download(APK_FILE, 'Shadow-Tunnel.apk');
+  }
+  const m = readMeta();
+  if (m.source !== 'github' || !ghCheck.asset || !process.env.GH_TOKEN) {
+    return res.status(404).type('text').send('ملف التطبيق لسه مش مرفوع على السيرفر.');
+  }
+  try {
+    const r = await fetch(ghCheck.asset.url, {
+      headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, 'User-Agent': 'shadow-tunnel', Accept: 'application/octet-stream' },
+      redirect: 'follow',
+    });
+    if (!r.ok) throw new Error('github ' + r.status);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="Shadow-Tunnel.apk"');
+    const len = r.headers.get('content-length') || m.size;
+    if (len) res.setHeader('Content-Length', String(len));
+    Readable.fromWeb(r.body).pipe(res);
+  } catch (e) {
+    console.log('[apk] تنزيل مباشر فشل:', e.message);
+    res.status(502).type('text').send('مقدرتش أجيب الملف من جيت هاب دلوقتي.');
+  }
 });
 
 app.get('/get', (req, res) => {
