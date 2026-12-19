@@ -1660,7 +1660,7 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'متصلين': const OnlineTab(),
+      'إحصاء': const StatsTab(), 'نشاط': const OnlineTab(),
       'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
@@ -1682,7 +1682,7 @@ class _AdminPageState extends State<AdminPage> {
   }
 }
 
-// المتصلين دلوقتي: مين فاتح التطبيق في آخر 10 دقايق، بآخر ظهور لكل واحد
+// النشاط: مين فاتح التطبيق في آخر 10 دقايق. الاسم واليوزر ووقت آخر ظهور بس — من غير رقم موبايل
 class OnlineTab extends StatefulWidget { const OnlineTab({super.key}); @override State<OnlineTab> createState() => _OnlineTabState(); }
 class _OnlineTabState extends State<OnlineTab> {
   List rows = [];
@@ -1719,12 +1719,12 @@ class _OnlineTabState extends State<OnlineTab> {
         padding: const EdgeInsets.all(14),
         sliver: SliverList(
             delegate: SliverChildListDelegate([
-        Text('${rows.length} متصل دلوقتي', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        Text('${rows.length} فتحوا التطبيق في آخر 10 دقايق', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
         const SizedBox(height: 4),
-        const Text('اللي فاتحين التطبيق في آخر 10 دقايق', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+        const Text('آخر نشاط مسجّل لكل واحد', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
         const SizedBox(height: 12),
         if (rows.isEmpty)
-          const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش حد متصل دلوقتي', style: TextStyle(color: CupertinoColors.systemGrey))))
+          const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش نشاط في آخر 10 دقايق', style: TextStyle(color: CupertinoColors.systemGrey))))
         else
           for (final u in rows)
             Container(
@@ -1739,11 +1739,8 @@ class _OnlineTabState extends State<OnlineTab> {
                     Text('${u['name'] ?? u['username'] ?? 'مستخدم'}',
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                     const SizedBox(height: 2),
-                    Text(
-                      [if (u['username'] != null) '@${u['username']}', if (u['phone'] != null && '${u['phone']}'.isNotEmpty) '${u['phone']}']
-                          .join(' · '),
-                      style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
-                    ),
+                    if (u['username'] != null)
+                      Text('@${u['username']}', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
                   ]),
                 ),
                 Text(_ago(u['lastSeen'] as int), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
