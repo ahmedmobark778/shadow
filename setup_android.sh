@@ -7,10 +7,7 @@ PKG="com.omarvpn.tunnel"
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
-# بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
-# PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
-# و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
-# النسخة دي بتتبني من غير بايثون مدمج: بناخد الـ stub بدل الجسر الحقيقي، ومن غير Chaquopy.
+# النسخة دي بتتبني من غير بايثون مدمج خالص: الـ stub بدل الجسر الحقيقي، ومن غير Chaquopy.
 rm -f "$KDIR/PyBridge.kt"
 sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridgeStub.kt" > "$KDIR/PyBridge.kt"
 # اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا التحميل بيفشل.

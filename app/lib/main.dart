@@ -331,7 +331,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               ],
               const SizedBox(height: 40),
               const SizedBox(height: 26),
-              const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+              const Center(child: Text('© Omar VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
             ]),
           )),
         ]),
@@ -970,7 +970,7 @@ class _ConnectPageState extends State<ConnectPage> {
               title: Text(tr('شارك التطبيق')),
               subtitle: const Text('انسخ رابط التحميل وابعته لأي حد'),
               onTap: () async {
-                final link = 'https://shadow.spcfy.eu/get';
+                final link = '';
                 await Clipboard.setData(ClipboardData(text: link));
                 if (mounted) toast(context, 'اتنسخ الرابط: $link');
               },
@@ -1044,7 +1044,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
-            child: const Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+            child: const Text('© Omar VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
           )),
         ])),
       ]))]),
@@ -2851,7 +2851,7 @@ class CreditsPage extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 12),
-          const Center(child: Text('© ahmedmobark — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+          const Center(child: Text('© Omar VPN — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
         ])),
       );
 }
@@ -2931,7 +2931,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
             subtitle: const Text('انسخ رابط التحميل وابعته لأي حد'),
             trailing: const CupertinoListTileChevron(),
             onTap: () async {
-              final link = 'https://shadow.spcfy.eu/get';
+              final link = '';
               await Clipboard.setData(ClipboardData(text: link));
               if (mounted) toast(context, 'اتنسخ الرابط: $link');
             },
@@ -2971,7 +2971,7 @@ class PrefsPage extends StatelessWidget {
         CupertinoListSection.insetGrouped(children: [
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.heart_fill, color: kRed),
-            title: const Text('حقوق المطوّر'), additionalInfo: const Text('ahmedmobark'),
+            title: const Text('حقوق المطوّر'), additionalInfo: const Text('Omar VPN'),
             trailing: const CupertinoListTileChevron(),
             onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
           ),

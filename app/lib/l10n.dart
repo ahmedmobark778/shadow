@@ -71,7 +71,7 @@ const Map<String, String> _en = {
   'رفع': "Upload",
   'تنزيل': "Download",
   'الإشارة': "Signal",
-  '© ahmedmobark — جميع الحقوق محفوظة': "© ahmedmobark — All rights reserved",
+  '© Omar VPN — جميع الحقوق محفوظة': "© Omar VPN — All rights reserved",
   'قناة تليجرام': "Telegram channel",
   'تابع قناة ShadowExploit في واتساب': "Follow the ShadowExploit channel on WhatsApp",
   'تابعنا': "Follow us",
