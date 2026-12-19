@@ -19,6 +19,7 @@ const wrap76 = s => s.replace(/(.{76})/g, '$1\r\n');
 
 function conn(socket) {
   let buf = '';
+  let err = null;
   const ready = [];
   const waiters = [];
   const pump = () => {
@@ -26,15 +27,25 @@ function conn(socket) {
     while ((i = buf.indexOf('\r\n')) !== -1) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 2);
-      if (line.length > 3 && line[3] === '-') continue; // سطر متعدد
+      if (line.length > 3 && line[3] === '-') continue; // رد متعدد السطور
       const w = waiters.shift();
-      if (w) w(line); else ready.push(line);
+      if (w) w.res(line); else ready.push(line);
     }
   };
+  const die = e => {
+    err = err || e;
+    while (waiters.length) waiters.shift().rej(err);
+  };
   socket.on('data', d => { buf += d.toString('utf8'); pump(); });
+  socket.on('error', die);
+  socket.on('close', () => die(new Error('smtp_closed')));
   return {
     write: s => socket.write(s + '\r\n'),
-    next: () => (ready.length ? Promise.resolve(ready.shift()) : new Promise(r => waiters.push(r))),
+    next: () => (ready.length
+      ? Promise.resolve(ready.shift())
+      : err
+        ? Promise.reject(err)
+        : new Promise((res, rej) => waiters.push({ res, rej }))),
   };
 }
 
@@ -60,12 +71,15 @@ async function send({ to, subject, text }) {
 
   if (!SECURE) {
     C.write('STARTTLS');
-    await expect('2', 'starttls');
-    socket = tls.connect({ socket, servername: HOST });
-    await once(socket, 'secureConnect');
-    C = conn(socket);
-    C.write('EHLO ' + helo);
-    await expect('2', 'ehlo2');
+    const r = await C.next();
+    // لو السيرفر مش بيدعم STARTTLS نكمل عادي (بيحصل في سيرفرات محلية/تجريبية بس)
+    if (String(r).startsWith('220')) {
+      socket = tls.connect({ socket, servername: HOST });
+      await once(socket, 'secureConnect');
+      C = conn(socket);
+      C.write('EHLO ' + helo);
+      await expect('2', 'ehlo2');
+    }
   }
 
   if (USER) {
