@@ -1,7 +1,6 @@
 {
   "servers": [
-    "https://shadow.spcfy.eu",
-    "http://de28.spaceify.eu:26255"
+    "https://your-server.example.com"
   ],
   "remote": ""
 }

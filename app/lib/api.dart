@@ -33,7 +33,7 @@ class Api {
   // ده اللي بيخلي نسخة صاحبك تروح على سيرفره هو، مش على سيرفري.
   static const String _fixedBase = String.fromEnvironment('API_BASE');
   static bool get isFixed => _fixedBase.isNotEmpty;
-  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'http://de28.spaceify.eu:26255';
+  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'https://your-server.example.com';
   static String? token;
   static Map<String, dynamic>? user;
   static bool get isAdmin => user?['role'] == 'admin';
