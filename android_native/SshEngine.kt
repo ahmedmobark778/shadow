@@ -92,7 +92,7 @@ class SshEngine(
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
             sock.keepAlive = true
-            try { sock.receiveBufferSize = 4 * 1024 * 1024; sock.sendBufferSize = 4 * 1024 * 1024 } catch (_: Throwable) {}
+            try { sock.receiveBufferSize = 8 * 1024 * 1024; sock.sendBufferSize = 8 * 1024 * 1024 } catch (_: Throwable) {}
             sock.connect(InetSocketAddress(tHost, tPort), CONNECT_TIMEOUT_MS)
 
             // 2) TLS بالـ SNI المطلوب
@@ -324,7 +324,7 @@ class SshEngine(
     private fun tuneChannelWindow(ch: Any) {
         try {
             val cls = Class.forName("com.jcraft.jsch.Channel")
-            val pairs = listOf("setLocalWindowSizeMax" to 32 * 1024 * 1024, "setLocalWindowSize" to 32 * 1024 * 1024, "setLocalPacketSize" to 64 * 1024)
+            val pairs = listOf("setLocalWindowSizeMax" to 64 * 1024 * 1024, "setLocalWindowSize" to 64 * 1024 * 1024, "setLocalPacketSize" to 128 * 1024)
             for ((name, value) in pairs) {
                 try {
                     val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
@@ -759,7 +759,7 @@ class SshEngine(
             // وبدونه الطلبات الصغيرة (TLS ClientHello / HTTP GET) بتفضل واقفة ومفيش رد بيرجع.
             val t = Thread {
                 try {
-                    val buf = ByteArray(64 * 1024)
+                    val buf = ByteArray(128 * 1024)
                     while (true) {
                         val n = ci.read(buf)
                         if (n < 0) break
@@ -774,7 +774,7 @@ class SshEngine(
             t.start()
             // اتجاه السيرفر ← التطبيق
             try {
-                val buf = ByteArray(64 * 1024)
+                val buf = ByteArray(128 * 1024)
                 while (true) {
                     val n = rin.read(buf)
                     if (n < 0) break
