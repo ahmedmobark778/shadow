@@ -289,7 +289,7 @@ jobs:
           TAG=latest
           case "${{ github.ref_name }}" in friend*) TAG=friend-latest ;; esac
           gh release delete "$TAG" --cleanup-tag --yes || true
-          gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
+          gh release create "$TAG" shadow-tunnel.apk --title "Omar VPN APK (build ${{ github.run_number }})" \
             --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
           {
             echo "## ✅ الـ APK جاهز"
