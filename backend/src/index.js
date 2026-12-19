@@ -224,7 +224,13 @@ app.get('/get', (req, res) => {
 const OWNER = String(process.env.OWNER_TELEGRAM_ID || ADMINS[0] || '').trim();
 const isOwnerId = tg => !!OWNER && String(tg) === OWNER;
 const roleOf = tg => (isOwnerId(tg) || db.adminIds.includes(String(tg))) ? 'admin' : 'user';
-const refresh = u => { u.role = roleOf(u.telegramId); u.isOwner = isOwnerId(u.telegramId); return u; };
+const OWNER_USERNAME = String(process.env.OWNER_USERNAME || '').trim().toLowerCase();
+const isOwnerUsername = n => !!n && !!OWNER_USERNAME && String(n).toLowerCase() === OWNER_USERNAME;
+const refresh = u => {
+  u.role = (isOwnerId(u.telegramId) || isOwnerUsername(u.username) || db.adminIds.includes(String(u.telegramId))) ? 'admin' : 'user';
+  u.isOwner = isOwnerId(u.telegramId) || isOwnerUsername(u.username);
+  return u;
+};
 function upsertUser(tgId, name) {
   tgId = String(tgId);
   let u = db.users.find(x => x.telegramId === tgId);
@@ -255,6 +261,52 @@ app.get('/api/auth/status/:code', (req, res) => {
 });
 // صفحة بترجّع المستخدم للتطبيق بعد التحقق من تليجرام
 app.get('/return', (req, res) => res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#000;color:#fff;font-family:sans-serif;text-align:center;padding-top:30vh"><p style="font-size:22px">تم التحقق</p><a style="color:#0a84ff;font-size:18px" href="shadowterminal://done">فتح التطبيق</a><script>location.href="shadowterminal://done"</script></body>'));
+
+// ---------- تسجيل دخول بيوزر وباسورد (للي مش معاه تليجرام) ----------
+const pub = u => { const { passHash, salt, ...rest } = u; return rest; };
+const normUser = v => String(v || '').trim().toLowerCase();
+const userOk = v => /^[a-z0-9._-]{3,24}$/.test(v);
+const hashPass = (pass, salt) => crypto.scryptSync(String(pass), salt, 64).toString('hex');
+const signupOpen = () => db.settings.signupOpen !== false;
+
+app.get('/api/auth/methods', (req, res) => res.json({
+  telegram: !!botUsername(),
+  username: true,
+  signup: signupOpen(),
+  invite: !!String(db.settings.signupCode || '').trim(),
+}));
+
+app.post('/api/auth/register', (req, res) => {
+  if (!signupOpen()) return res.status(403).json({ error: 'signup_closed' });
+  const needCode = String(db.settings.signupCode || '').trim();
+  if (needCode && String(req.body.code || '').trim() !== needCode) return res.status(403).json({ error: 'bad_invite' });
+  const username = normUser(req.body.username);
+  const pass = String(req.body.password || '');
+  const name = String(req.body.name || '').trim();
+  if (!userOk(username)) return res.status(400).json({ error: 'bad_username' });
+  if (pass.length < 6) return res.status(400).json({ error: 'weak_password' });
+  if (db.users.find(u => u.username && u.username === username)) return res.status(409).json({ error: 'username_taken' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  const u = {
+    id: uid(), telegramId: null, username, salt, passHash: hashPass(pass, salt),
+    name: name || username, banUntil: null, createdAt: Date.now(), verified: true,
+  };
+  db.users.push(u); refresh(u); u.lastSeen = Date.now(); save();
+  res.json({ token: sign(u), user: pub(u) });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const username = normUser(req.body.username);
+  const pass = String(req.body.password || '');
+  const u = db.users.find(x => x.username && x.username === username);
+  if (!u || !u.passHash || !u.salt) return res.status(401).json({ error: 'bad_login' });
+  const h = hashPass(pass, u.salt);
+  const same = h.length === u.passHash.length && crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(u.passHash, 'hex'));
+  if (!same) return res.status(401).json({ error: 'bad_login' });
+  if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
+  refresh(u); u.lastSeen = Date.now(); save();
+  res.json({ token: sign(u), user: pub(u) });
+});
 
 const auth = (req, res, next) => {
   try {
@@ -306,7 +358,7 @@ function buildLink(c) {
 }
 
 // ---------- مستخدم ----------
-app.get('/api/me', auth, (req, res) => res.json({ user: req.user, settings: db.settings }));
+app.get('/api/me', auth, (req, res) => res.json({ user: pub(req.user), settings: db.settings }));
 app.get('/api/configs', auth, (req, res) => res.json(db.configs.filter(c => c.enabled !== false)));
 app.get('/api/servers', auth, (req, res) => res.json(db.servers.filter(s => s.enabled !== false)));
 app.get('/api/announcement', auth, (req, res) => res.json(db.settings));
@@ -656,7 +708,7 @@ A.get('/stats', (req, res) => res.json({
   users: db.users.length, admins: db.users.filter(u => roleOf(u.telegramId) === 'admin').length,
   banned: db.users.filter(isBanned).length, configs: db.configs.length, servers: db.servers.length, hosts: db.hosts.length,
   online: db.users.filter(u => Date.now() - (u.lastSeen || 0) < 5 * 60e3).length }));
-A.get('/users', (req, res) => res.json(db.users.map(u => ({ ...u, role: roleOf(u.telegramId), isOwner: isOwnerId(u.telegramId) }))));
+A.get('/users', (req, res) => res.json(db.users.map(u => ({ ...pub(u), role: roleOf(u.telegramId), isOwner: isOwnerId(u.telegramId) }))));
 const ownerOnly = (req, res, next) => req.user.isOwner ? next() : res.status(403).json({ error: 'للأدمن الأساسي فقط' });
 A.get('/admins', ownerOnly, (req, res) => res.json({ owner: OWNER, admins: db.adminIds.map(id => { const u = db.users.find(x => x.telegramId === id); return { telegramId: id, name: u ? u.name : null }; }) }));
 A.post('/admins', ownerOnly, (req, res) => {

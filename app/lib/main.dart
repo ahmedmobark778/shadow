@@ -192,12 +192,24 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   String? code, botLink;
   Timer? timer;
   final _codeCtl = TextEditingController();
+  // تسجيل دخول بيوزر وباسورد — للناس اللي مش معاها تليجرام
+  bool useUser = false, signup = false, inviteNeeded = false;
+  final _userCtl = TextEditingController(), _passCtl = TextEditingController(),
+      _nameCtl = TextEditingController(), _inviteCtl = TextEditingController();
 
   @override
-  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); _loadMethods(); }
+
+  // السيرفر بيقولنا هل كود الدعوة مطلوب ولا التسجيل عادي
+  Future<void> _loadMethods() async {
+    try {
+      final m = await Api.get('/auth/methods');
+      if (m is Map && mounted) setState(() => inviteNeeded = m['invite'] == true);
+    } catch (_) {}
+  }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _userCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); _inviteCtl.dispose(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -261,6 +273,89 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _loginOk(dynamic r, String note) async {
+    Api.token = r['token'];
+    Api.user = Map<String, dynamic>.from(r['user'] as Map);
+    await Api.save();
+    await Logbook.add('info', 'login', note, push: false);
+    if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => const HomePage()));
+  }
+
+  Future<void> userAuth() async {
+    final user = _userCtl.text.trim();
+    final pass = _passCtl.text;
+    if (user.length < 3) { toast(context, 'اليوزر 3 حروف على الأقل'); return; }
+    if (pass.length < 6) { toast(context, 'الباسورد 6 حروف على الأقل'); return; }
+    setState(() => busy = true);
+    try {
+      await Api.resolve(force: true);
+      final r = await Api.post(signup ? '/auth/register' : '/auth/login', {
+        'username': user,
+        'password': pass,
+        if (signup) 'name': _nameCtl.text.trim(),
+        if (signup && _inviteCtl.text.trim().isNotEmpty) 'code': _inviteCtl.text.trim(),
+      });
+      await _loginOk(r, signup ? 'تم إنشاء حساب جديد' : 'تم تسجيل الدخول باليوزر');
+    } catch (e) {
+      if (mounted) setState(() => busy = false);
+      final m = '$e';
+      await Logbook.add('error', 'login', 'فشل الدخول باليوزر: $m');
+      if (!mounted) return;
+      if (m.contains('username_taken')) toast(context, 'اليوزر ده محجوز — جرّب واحد تاني');
+      else if (m.contains('bad_login')) toast(context, 'اليوزر أو الباسورد غلط');
+      else if (m.contains('bad_username')) toast(context, 'اليوزر 3 لـ 24 حرف، حروف إنجليزي وأرقام و _ . - بس');
+      else if (m.contains('weak_password')) toast(context, 'الباسورد 6 حروف على الأقل');
+      else if (m.contains('bad_invite')) toast(context, 'كود الدعوة غلط');
+      else if (m.contains('signup_closed')) toast(context, 'التسجيل مقفول دلوقتي — كلم الأدمن يعملك حساب');
+      else if (m.contains('banned')) toast(context, 'حسابك محظور');
+      else toast(context, Api.isNetworkError(e) ? 'مفيش اتصال بالسيرفر دلوقتي. جرّب لما النت يرجع.' : 'مقدرتش أدخل: $m');
+    }
+  }
+
+  Widget _field(TextEditingController ctl, String hint, {bool pass = false, TextInputType? kb, ValueChanged<String>? onSub}) =>
+      CupertinoTextField(
+        controller: ctl,
+        placeholder: hint,
+        obscureText: pass,
+        keyboardType: kb,
+        autocorrect: false,
+        textCapitalization: TextCapitalization.none,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+        onSubmitted: onSub,
+      );
+
+  Widget _userForm(BuildContext c) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (signup) ...[
+          _field(_nameCtl, 'الاسم (اختياري)'),
+          const SizedBox(height: 10),
+        ],
+        _field(_userCtl, 'اليوزر'),
+        const SizedBox(height: 10),
+        _field(_passCtl, 'الباسورد', pass: true, onSub: (_) { if (!busy) userAuth(); }),
+        if (signup && inviteNeeded) ...[
+          const SizedBox(height: 10),
+          _field(_inviteCtl, 'كود الدعوة'),
+        ],
+        const SizedBox(height: 16),
+        CupertinoButton.filled(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            onPressed: busy ? null : userAuth,
+            child: busy
+                ? const CupertinoActivityIndicator()
+                : Text(signup ? 'إنشاء حساب' : 'تسجيل الدخول', style: const TextStyle(fontWeight: FontWeight.w600))),
+        CupertinoButton(
+            padding: const EdgeInsets.only(top: 2),
+            onPressed: busy ? null : () => setState(() => signup = !signup),
+            child: Text(signup ? 'عندي حساب بالفعل' : 'معنديش حساب — أعمل واحد', style: const TextStyle(fontSize: 13))),
+        if (!signup)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('نسيت الباسورد؟ كلم الأدمن يغيّره لك.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+          ),
+      ]);
+
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
         backgroundColor: CupertinoColors.black,
@@ -276,14 +371,26 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
               const SizedBox(height: 4),
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
-              const SizedBox(height: 90),
-              CupertinoButton.filled(
+              const SizedBox(height: 60),
+              CupertinoSlidingSegmentedControl<int>(
+                groupValue: useUser ? 1 : 0,
+                thumbColor: kAccent.withOpacity(.85),
+                backgroundColor: kCard,
+                children: const {
+                  0: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('تليجرام')),
+                  1: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('يوزر')),
+                },
+                onValueChanged: (v) { if (busy) return; setState(() { useUser = v == 1; needCode = false; badCode = false; }); },
+              ),
+              const SizedBox(height: 18),
+              if (useUser) _userForm(c),
+              if (!useUser) CupertinoButton.filled(
                   onPressed: busy ? null : telegram,
                   child: busy
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
-              if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
-              if (needCode) ...[
+              if (busy && !useUser) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              if (!useUser && needCode) ...[
                 const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(14),
