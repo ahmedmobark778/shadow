@@ -191,15 +191,15 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   String? code, botLink;
   Timer? timer;
   final _codeCtl = TextEditingController();
-  // تسجيل دخول بالإيميل — للناس اللي مش معاها تليجرام
-  bool useEmail = false, signup = false;
-  final _emailCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController();
+  // تسجيل دخول بيوزر وباسورد — للناس اللي مش معاها تليجرام
+  bool useUser = false, signup = false;
+  final _userCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController(), _phoneCtl = TextEditingController();
 
   @override
   void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _emailCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _userCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); _phoneCtl.dispose(); _smsCtl.dispose(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -263,11 +263,11 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     }
   }
 
-  // ---------- الدخول بالإيميل: تفعيل الحساب + استرجاع الباسورد ----------
-  String? codeStep; // null | verify | reset
-  final _mailCtl = TextEditingController(), _newPassCtl = TextEditingController();
+  // ---------- الدخول بيوزر وباسورد (للي مش معاه تليجرام) ----------
+  bool verifying = false; // شاشة كود التحقق اللي جاي في SMS
+  final _smsCtl = TextEditingController();
 
-  Future<void> _finish(dynamic r, String note) async {
+  Future<void> _loginOk(dynamic r, String note) async {
     Api.token = r['token'];
     Api.user = Map<String, dynamic>.from(r['user'] as Map);
     await Api.save();
@@ -275,49 +275,53 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => const HomePage()));
   }
 
-  Future<void> emailAuth() async {
-    final email = _emailCtl.text.trim();
+  Future<void> userAuth() async {
+    final user = _userCtl.text.trim();
     final pass = _passCtl.text;
-    if (!email.contains('@') || !email.contains('.')) { toast(context, 'اكتب إيميل صح'); return; }
+    if (user.length < 3) { toast(context, 'اليوزر 3 حروف على الأقل'); return; }
     if (pass.length < 6) { toast(context, 'الباسورد 6 حروف على الأقل'); return; }
+    if (signup && _phoneCtl.text.trim().isEmpty) { toast(context, 'اكتب رقم الموبايل عشان يوصلك كود التحقق'); return; }
     setState(() => busy = true);
     try {
       await Api.resolve(force: true);
       final r = await Api.post(signup ? '/auth/register' : '/auth/login', {
-        'email': email,
+        'username': user,
         'password': pass,
         if (signup) 'name': _nameCtl.text.trim(),
+        if (signup) 'phone': _phoneCtl.text.trim(),
       });
       if (r is Map && r['verify'] == true) {
-        _mailCtl.clear();
-        setState(() { busy = false; codeStep = 'verify'; });
-        toast(context, 'بعتنالك كود على إيميلك، اكتبه هنا عشان نفعّل الحساب');
+        _smsCtl.clear();
+        setState(() { busy = false; verifying = true; });
+        toast(context, 'بعتنالك كود في رسالة SMS، اكتبه هنا');
         return;
       }
-      await _finish(r, signup ? 'تم إنشاء حساب جديد بالإيميل' : 'تم تسجيل الدخول بالإيميل');
+      await _loginOk(r, signup ? 'تم إنشاء حساب جديد' : 'تم تسجيل الدخول باليوزر');
     } catch (e) {
       if (mounted) setState(() => busy = false);
       final m = '$e';
-      await Logbook.add('error', 'login', 'فشل الدخول بالإيميل: $m');
+      await Logbook.add('error', 'login', 'فشل الدخول باليوزر: $m');
       if (!mounted) return;
-      if (m.contains('verify_required')) { _mailCtl.clear(); setState(() => codeStep = 'verify'); toast(context, 'لازم تفعّل حسابك الأول — بعتنالك كود على إيميلك'); }
-      else if (m.contains('email_taken')) toast(context, 'الإيميل ده متسجل قبل كده — جرّب تسجيل الدخول');
-      else if (m.contains('bad_login')) toast(context, 'الإيميل أو الباسورد غلط');
-      else if (m.contains('bad_email')) toast(context, 'اكتب إيميل صح');
+      if (m.contains('verify_required')) { _smsCtl.clear(); setState(() => verifying = true); toast(context, 'لازم تفعّل حسابك الأول — الكود بيوصلك في SMS'); }
+      else if (m.contains('username_taken')) toast(context, 'اليوزر ده محجوز — جرّب واحد تاني');
+      else if (m.contains('bad_login')) toast(context, 'اليوزر أو الباسورد غلط');
+      else if (m.contains('bad_username')) toast(context, 'اليوزر 3 لـ 24 حرف، حروف إنجليزي وأرقام و _ . - بس');
+      else if (m.contains('bad_phone')) toast(context, 'رقم الموبايل مش صح');
       else if (m.contains('weak_password')) toast(context, 'الباسورد 6 حروف على الأقل');
-      else if (m.contains('mail_failed')) toast(context, 'السيرفر مش قادر يبعت إيميل دلوقتي — جرّب تاني بعد شوية');
+      else if (m.contains('signup_closed')) toast(context, 'التسجيل مقفول دلوقتي — كلم الأدمن يعملك حساب');
+      else if (m.contains('sms_failed')) toast(context, 'مقدرتش أبعت الرسالة دلوقتي — جرّب تاني بعد شوية');
       else if (m.contains('banned')) toast(context, 'حسابك محظور');
       else toast(context, Api.isNetworkError(e) ? 'مفيش اتصال بالسيرفر دلوقتي. جرّب لما النت يرجع.' : 'مقدرتش أدخل: $m');
     }
   }
 
-  Future<void> _verify() async {
-    final code = _mailCtl.text.trim();
-    if (code.length < 4) { toast(context, 'اكتب الكود اللي في الإيميل'); return; }
+  Future<void> _verifyCode() async {
+    final code = _smsCtl.text.trim();
+    if (code.length < 4) { toast(context, 'اكتب الكود اللي في الرسالة'); return; }
     setState(() => busy = true);
     try {
-      final r = await Api.post('/auth/verify', {'email': _emailCtl.text.trim(), 'code': code});
-      await _finish(r, 'تم تفعيل الحساب بالإيميل');
+      final r = await Api.post('/auth/verify', {'username': _userCtl.text.trim(), 'code': code});
+      await _loginOk(r, 'تم تفعيل الحساب بكود SMS');
     } catch (e) {
       if (mounted) setState(() => busy = false);
       final m = '$e';
@@ -327,49 +331,15 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _resend() async {
+  Future<void> _resendCode() async {
     setState(() => busy = true);
     try {
-      await Api.post('/auth/resend', {'email': _emailCtl.text.trim()});
-      if (mounted) toast(context, 'بعتنالك كود جديد');
+      await Api.post('/auth/resend', {'username': _userCtl.text.trim()});
+      if (mounted) toast(context, 'بعتنا كود جديد');
     } catch (e) {
       if (mounted) toast(context, 'مقدرتش أبعت تاني: $e');
     } finally {
       if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> _forgot() async {
-    final email = _emailCtl.text.trim();
-    if (!email.contains('@')) { toast(context, 'اكتب إيميلك فوق الأول'); return; }
-    setState(() => busy = true);
-    try {
-      await Api.post('/auth/forgot', {'email': email});
-      _mailCtl.clear();
-      _newPassCtl.clear();
-      if (mounted) setState(() { busy = false; codeStep = 'reset'; });
-      if (mounted) toast(context, 'لو الإيميل ده مسجل، هيوصله كود دلوقتي');
-    } catch (e) {
-      if (mounted) setState(() => busy = false);
-      if (mounted) toast(context, 'مقدرتش أبعت الكود: $e');
-    }
-  }
-
-  Future<void> _reset() async {
-    final code = _mailCtl.text.trim();
-    final np = _newPassCtl.text;
-    if (code.length < 4) { toast(context, 'اكتب الكود اللي في الإيميل'); return; }
-    if (np.length < 6) { toast(context, 'الباسورد الجديد 6 حروف على الأقل'); return; }
-    setState(() => busy = true);
-    try {
-      final r = await Api.post('/auth/reset', {'email': _emailCtl.text.trim(), 'code': code, 'password': np});
-      await _finish(r, 'تم تغيير الباسورد');
-    } catch (e) {
-      if (mounted) setState(() => busy = false);
-      final m = '$e';
-      if (!mounted) return;
-      if (m.contains('bad_code')) toast(context, 'الكود غلط أو انتهت مدته — اطلب كود جديد');
-      else toast(context, 'مقدرتش أغير الباسورد: $m');
     }
   }
 
@@ -381,79 +351,76 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         obscureText: pass,
         keyboardType: kb,
         autocorrect: false,
+        textCapitalization: TextCapitalization.none,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
         onSubmitted: onSub,
       );
 
-  Widget _codePanel(BuildContext c) {
-    final reset = codeStep == 'reset';
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            const Icon(CupertinoIcons.mail_solid, color: kAccent, size: 18),
-            const SizedBox(width: 8),
-            Expanded(child: Text(reset ? 'استرجاع الباسورد' : 'تفعيل الحساب', style: const TextStyle(fontWeight: FontWeight.w600))),
+  Widget _verifyPanel(BuildContext c) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Row(children: [
+              Icon(CupertinoIcons.chat_bubble_text_fill, color: kAccent, size: 18),
+              SizedBox(width: 8),
+              Expanded(child: Text('كود التحقق في رسالة SMS', style: TextStyle(fontWeight: FontWeight.w600))),
+            ]),
+            const SizedBox(height: 8),
+            Text('بعتنا كود على ${_phoneCtl.text.trim().isEmpty ? 'رقمك' : _phoneCtl.text.trim()}. اكتبه هنا عشان نفعّل الحساب.',
+                style: const TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+            const SizedBox(height: 12),
+            _field(_smsCtl, 'الكود', kb: TextInputType.number, onSub: (_) { if (!busy) _verifyCode(); }),
+            const SizedBox(height: 14),
+            CupertinoButton.filled(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              onPressed: busy ? null : _verifyCode,
+              child: busy ? const CupertinoActivityIndicator() : const Text('تأكيد الحساب'),
+            ),
+            CupertinoButton(
+              padding: const EdgeInsets.only(top: 2),
+              onPressed: busy ? null : _resendCode,
+              child: const Text('ابعته تاني', style: TextStyle(fontSize: 13)),
+            ),
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: busy ? null : () => setState(() => verifying = false),
+              child: const Text('رجوع', style: TextStyle(fontSize: 13)),
+            ),
           ]),
-          const SizedBox(height: 8),
-          Text('بعتنالك كود على ${_emailCtl.text.trim()}. لو مش لاقيه بص في السبام.',
-              style: const TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
-          const SizedBox(height: 12),
-          _field(_mailCtl, 'الكود (6 أرقام)', kb: TextInputType.number),
-          if (reset) ...[
-            const SizedBox(height: 10),
-            _field(_newPassCtl, 'الباسورد الجديد', pass: true),
-          ],
-          const SizedBox(height: 14),
-          CupertinoButton.filled(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            onPressed: busy ? null : (reset ? _reset : _verify),
-            child: busy ? const CupertinoActivityIndicator() : Text(reset ? 'تغيير الباسورد' : 'تأكيد الحساب'),
-          ),
-          CupertinoButton(
-            padding: const EdgeInsets.only(top: 2),
-            onPressed: busy ? null : (reset ? _forgot : _resend),
-            child: const Text('ابعته تاني', style: TextStyle(fontSize: 13)),
-          ),
-          CupertinoButton(
-            padding: EdgeInsets.zero,
-            onPressed: busy ? null : () => setState(() => codeStep = null),
-            child: const Text('رجوع', style: TextStyle(fontSize: 13)),
-          ),
-        ]),
-      ),
-    ]);
-  }
+        ),
+      ]);
 
-  Widget _emailForm(BuildContext c) {
-    if (codeStep != null) return _codePanel(c);
+  Widget _userForm(BuildContext c) {
+    if (verifying) return _verifyPanel(c);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (signup) ...[
-        _field(_nameCtl, 'الاسم'),
+        _field(_nameCtl, 'الاسم (اختياري)'),
+        const SizedBox(height: 10),
+        _field(_phoneCtl, 'رقم الموبايل (للتحقق)', kb: TextInputType.phone),
         const SizedBox(height: 10),
       ],
-      _field(_emailCtl, 'الإيميل', kb: TextInputType.emailAddress),
+      _field(_userCtl, 'اليوزر', kb: TextInputType.text),
       const SizedBox(height: 10),
-      _field(_passCtl, 'الباسورد', pass: true, onSub: (_) => busy ? null : emailAuth()),
+      _field(_passCtl, 'الباسورد', pass: true, onSub: (_) { if (!busy) userAuth(); }),
       const SizedBox(height: 16),
       CupertinoButton.filled(
           padding: const EdgeInsets.symmetric(vertical: 14),
-          onPressed: busy ? null : emailAuth,
+          onPressed: busy ? null : userAuth,
           child: busy
               ? const CupertinoActivityIndicator()
               : Text(signup ? 'إنشاء حساب' : 'تسجيل الدخول', style: const TextStyle(fontWeight: FontWeight.w600))),
-      if (!signup)
-        CupertinoButton(
-            padding: const EdgeInsets.only(top: 2),
-            onPressed: busy ? null : _forgot,
-            child: const Text('نسيت الباسورد؟', style: TextStyle(fontSize: 13))),
       CupertinoButton(
           padding: const EdgeInsets.only(top: 2),
-          onPressed: busy ? null : () => setState(() { signup = !signup; codeStep = null; }),
+          onPressed: busy ? null : () => setState(() { signup = !signup; verifying = false; }),
           child: Text(signup ? 'عندي حساب بالفعل' : 'معنديش حساب — أعمل واحد', style: const TextStyle(fontSize: 13))),
+      if (!signup)
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text('نسيت الباسورد؟ كلم الأدمن يغيّره لك.',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+        ),
     ]);
   }
 
@@ -474,24 +441,24 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
               const SizedBox(height: 90),
               CupertinoSlidingSegmentedControl<int>(
-                groupValue: useEmail ? 1 : 0,
+                groupValue: useUser ? 1 : 0,
                 thumbColor: kAccent.withOpacity(.85),
                 backgroundColor: kCard,
                 children: const {
                   0: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('تليجرام')),
-                  1: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('إيميل')),
+                  1: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('يوزر')),
                 },
-                onValueChanged: (v) { if (busy) return; setState(() { useEmail = v == 1; needCode = false; badCode = false; }); },
+                onValueChanged: (v) { if (busy) return; setState(() { useUser = v == 1; needCode = false; badCode = false; }); },
               ),
               const SizedBox(height: 18),
-              if (useEmail) _emailForm(c),
-              if (!useEmail) CupertinoButton.filled(
+              if (useUser) _userForm(c),
+              if (!useUser) CupertinoButton.filled(
                   onPressed: busy ? null : telegram,
                   child: busy
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
-              if (busy && !useEmail) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
-              if (!useEmail && needCode) ...[
+              if (busy && !useUser) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              if (!useUser && needCode) ...[
                 const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(14),

@@ -14,10 +14,11 @@
 
 ## تسجيل الدخول
 - تليجرام: `/api/auth/start` ثم البوت يبعت كود، والتطبيق يتابع `/api/auth/status/:code`.
-- إيميل وباسورد: `POST /api/auth/register` و `POST /api/auth/login`. الباسورد متخزن scrypt مع salt، والتوكن JWT زي مسار تليجرام.
-- تفعيل الحساب: بعد التسجيل بيوصله كود 6 أرقام على إيميله (`POST /api/auth/verify`)، و`POST /api/auth/resend` لإعادة الإرسال. الحساب مش بيدخل قبل التفعيل.
-- استرجاع الباسورد: `POST /api/auth/forgot` يبعت كود، و`POST /api/auth/reset` يغيّر الباسورد بالكود.
-- الإيميلات بتتبعت من SMTP مباشرة من غير أي مكتبة خارجية. املأ `SMTP_HOST/PORT/USER/PASS/FROM` في `.env`. لو مش متظبط، التسجيل بيفتح من غير تفعيل ومفيش استرجاع باسورد.
+- يوزر وباسورد: `POST /api/auth/register` و `POST /api/auth/login`. الباسورد متخزن scrypt مع salt، والتوكن JWT زي مسار تليجرام.
+- كود التحقق بيتبعت SMS: `POST /api/auth/verify` و `POST /api/auth/resend`. الحساب مش بيدخل قبل التفعيل.
+- SMS: إما Twilio (`SMS_PROVIDER=twilio` + `TWILIO_SID/TOKEN/FROM`) أو أي بوابة برابط HTTP (`SMS_URL` فيه `{to}` و `{text}`). لو مش متظبط، التسجيل بيفتح من غير كود.
+- استرجاع الباسورد: مفيش. الأدمن بيغيّر الباسورد من لوحة التحكم.
+- يوزر الأدمن: حط `OWNER_USERNAME` في `.env` عشان الحساب ده يبقى أدمن.
 
 ## ملاحظات
 - التطبيق مستقل بهويته: `com.omarvpn.tunnel`.
