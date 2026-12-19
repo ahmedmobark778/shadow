@@ -193,13 +193,13 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   final _codeCtl = TextEditingController();
   // تسجيل دخول بيوزر وباسورد — للناس اللي مش معاها تليجرام
   bool useUser = false, signup = false;
-  final _userCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController(), _phoneCtl = TextEditingController();
+  final _userCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController(), _phoneCtl = TextEditingController(), _inviteCtl = TextEditingController();
 
   @override
   void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _userCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); _phoneCtl.dispose(); _smsCtl.dispose(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _userCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); _phoneCtl.dispose(); _inviteCtl.dispose(); _smsCtl.dispose(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -289,6 +289,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         'password': pass,
         if (signup) 'name': _nameCtl.text.trim(),
         if (signup) 'phone': _phoneCtl.text.trim(),
+        if (signup && _inviteCtl.text.trim().isNotEmpty) 'code': _inviteCtl.text.trim(),
       });
       if (r is Map && r['verify'] == true) {
         _smsCtl.clear();
@@ -307,6 +308,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       else if (m.contains('bad_login')) toast(context, 'اليوزر أو الباسورد غلط');
       else if (m.contains('bad_username')) toast(context, 'اليوزر 3 لـ 24 حرف، حروف إنجليزي وأرقام و _ . - بس');
       else if (m.contains('bad_phone')) toast(context, 'رقم الموبايل مش صح');
+      else if (m.contains('bad_invite')) toast(context, 'كود الدعوة غلط — اطلبه من اللي دلك على التطبيق');
       else if (m.contains('weak_password')) toast(context, 'الباسورد 6 حروف على الأقل');
       else if (m.contains('signup_closed')) toast(context, 'التسجيل مقفول دلوقتي — كلم الأدمن يعملك حساب');
       else if (m.contains('sms_failed')) toast(context, 'مقدرتش أبعت الرسالة دلوقتي — جرّب تاني بعد شوية');
@@ -398,7 +400,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       if (signup) ...[
         _field(_nameCtl, 'الاسم (اختياري)'),
         const SizedBox(height: 10),
-        _field(_phoneCtl, 'رقم الموبايل (للتحقق)', kb: TextInputType.phone),
+        _field(_phoneCtl, 'رقم الموبايل (اختياري)', kb: TextInputType.phone),
+        const SizedBox(height: 10),
+        _field(_inviteCtl, 'كود الدعوة (لو مطلوب)', kb: TextInputType.text),
         const SizedBox(height: 10),
       ],
       _field(_userCtl, 'اليوزر', kb: TextInputType.text),

@@ -212,6 +212,13 @@ const isBanned = u => u.banUntil === 'perm' || (u.banUntil && u.banUntil > Date.
 const sign = u => jwt.sign({ id: u.id, tg: u.telegramId, n: u.name }, JWT_SECRET, { expiresIn: '365d' });
 
 // ---------- Auth ----------
+app.get('/api/auth/methods', (req, res) => res.json({
+  telegram: !!botUsername(),
+  username: true,
+  signup: signupOpen(),
+  invite: !!String(db.settings.signupCode || '').trim(),
+  sms: sms.enabled(),
+}));
 app.post('/api/auth/start', (req, res) => {
   // لو اسم البوت لسه مش معروف اللينك بيطلع https://t.me/?start=... ومش بيفتح حاجة، فبنقولها صريحة
   const botName = botUsername();
@@ -252,6 +259,9 @@ async function sendCode(u) {
 
 app.post('/api/auth/register', async (req, res) => {
   if (!signupOpen()) return res.status(403).json({ error: 'signup_closed' });
+  // كود الدعوة: مجاني وبيوقف الحسابات الوهمية من غير أي رسايل بفلوس
+  const needCode = String(db.settings.signupCode || '').trim();
+  if (needCode && String(req.body.code || '').trim() !== needCode) return res.status(403).json({ error: 'bad_invite' });
   const username = normUser(req.body.username);
   const pass = String(req.body.password || '');
   const name = String(req.body.name || '').trim();
@@ -765,6 +775,8 @@ A.post('/notices', (req, res) => {
 A.delete('/notices/:id', (req, res) => { db.notices = (db.notices || []).filter(x => x.id !== req.params.id); save(); res.json({ ok: true }); });
 A.put('/settings', (req, res) => {
   if ('chatOpen' in req.body) db.settings.chatOpen = req.body.chatOpen !== false && req.body.chatOpen !== 'false';
+  if ('signupOpen' in req.body) db.settings.signupOpen = req.body.signupOpen !== false && req.body.signupOpen !== 'false';
+  if ('signupCode' in req.body) db.settings.signupCode = String(req.body.signupCode || '').trim();
   for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
   save(); res.json(db.settings); });
 
