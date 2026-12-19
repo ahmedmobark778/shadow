@@ -4,6 +4,7 @@ for (const f of [_p.join(__dirname, '..', '.env'), _p.join(__dirname, '..', '..'
   if (_fs.existsSync(f)) { require('dotenv').config({ path: f }); break; }
 }
 const express = require('express'), cors = require('cors'), jwt = require('jsonwebtoken');
+const mail = require('./mail');
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { startBot, botUsername } = require('./bot');
 const { PORT = 3000, ADMIN_TELEGRAM_IDS = '' } = process.env;
@@ -226,22 +227,67 @@ app.get('/api/auth/status/:code', (req, res) => {
 app.get('/return', (req, res) => res.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#000;color:#fff;font-family:sans-serif;text-align:center;padding-top:30vh"><p style="font-size:22px">تم التحقق</p><a style="color:#e5243b;font-size:18px" href="marotunnel://done">فتح التطبيق</a><script>location.href="marotunnel://done"</script></body>'));
 
 // ---------- تسجيل دخول بالإيميل (للي مش معاه تليجرام) ----------
-const pub = u => { const { passHash, salt, ...rest } = u; return rest; };
+const pub = u => { const { passHash, salt, vCode, vExp, rCode, rExp, ...rest } = u; return rest; };
 const normEmail = e => String(e || '').trim().toLowerCase();
 const emailOk = e => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
 const hashPass = (pass, salt) => crypto.scryptSync(String(pass), salt, 64).toString('hex');
+const six = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+const CODE_MS = 15 * 60e3;
 
-app.post('/api/auth/register', (req, res) => {
+async function sendCode(u, kind) {
+  const code = six();
+  if (kind === 'verify') { u.vCode = code; u.vExp = Date.now() + CODE_MS; }
+  else { u.rCode = code; u.rExp = Date.now() + CODE_MS; }
+  save();
+  const subject = kind === 'verify' ? 'كود تفعيل حسابك - Maro Tunnel VPN' : 'كود استرجاع الباسورد - Maro Tunnel VPN';
+  const text = kind === 'verify'
+    ? `كود تفعيل حسابك في Maro Tunnel VPN:\n\n${code}\n\nالكود صالح 15 دقيقة. لو مش انت اللي عملت الحساب، اتجاهل الرسالة.`
+    : `كود استرجاع الباسورد في Maro Tunnel VPN:\n\n${code}\n\nالكود صالح 15 دقيقة. لو مش انت اللي طلبت، اتجاهل الرسالة.`;
+  await mail.send({ to: u.email, subject, text });
+  return code;
+}
+
+app.post('/api/auth/register', async (req, res) => {
   const email = normEmail(req.body.email);
   const pass = String(req.body.password || '');
   const name = String(req.body.name || '').trim();
   if (!emailOk(email)) return res.status(400).json({ error: 'bad_email' });
   if (pass.length < 6) return res.status(400).json({ error: 'weak_password' });
-  if (db.users.find(u => u.email === email)) return res.status(409).json({ error: 'email_taken' });
+  const old = db.users.find(u => u.email === email);
+  if (old && old.verified !== false) return res.status(409).json({ error: 'email_taken' });
   const salt = crypto.randomBytes(16).toString('hex');
-  const u = { id: uid(), telegramId: null, email, salt, passHash: hashPass(pass, salt), name: name || email.split('@')[0], banUntil: null, createdAt: Date.now() };
-  db.users.push(u); refresh(u); u.lastSeen = Date.now(); save();
+  let u = old;
+  if (u) { u.salt = salt; u.passHash = hashPass(pass, salt); if (name) u.name = name; }
+  else {
+    u = { id: uid(), telegramId: null, email, salt, passHash: hashPass(pass, salt), name: name || email.split('@')[0], banUntil: null, createdAt: Date.now() };
+    db.users.push(u);
+  }
+  u.verified = !mail.enabled();
+  refresh(u); u.lastSeen = Date.now(); save();
+  if (!mail.enabled()) return res.json({ token: sign(u), user: pub(u) });
+  try { await sendCode(u, 'verify'); }
+  catch (e) { console.log('[mail] فشل إرسال كود التفعيل:', e.message); return res.status(502).json({ error: 'mail_failed' }); }
+  res.json({ verify: true, email: u.email });
+});
+
+app.post('/api/auth/verify', (req, res) => {
+  const email = normEmail(req.body.email);
+  const code = String(req.body.code || '').trim();
+  const u = db.users.find(x => x.email && x.email === email);
+  if (!u) return res.status(401).json({ error: 'bad_login' });
+  if (!u.vCode || !(u.vExp > Date.now()) || code !== u.vCode) return res.status(400).json({ error: 'bad_code' });
+  u.verified = true; u.vCode = null; u.vExp = null;
+  refresh(u); u.lastSeen = Date.now(); save();
   res.json({ token: sign(u), user: pub(u) });
+});
+
+app.post('/api/auth/resend', async (req, res) => {
+  const email = normEmail(req.body.email);
+  const u = db.users.find(x => x.email && x.email === email);
+  if (!u) return res.json({ ok: true });
+  if (u.verified !== false) return res.status(409).json({ error: 'already_verified' });
+  try { await sendCode(u, 'verify'); res.json({ ok: true }); }
+  catch (e) { console.log('[mail] فشل إعادة الإرسال:', e.message); res.status(502).json({ error: 'mail_failed' }); }
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -253,6 +299,32 @@ app.post('/api/auth/login', (req, res) => {
   const same = h.length === u.passHash.length && crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(u.passHash, 'hex'));
   if (!same) return res.status(401).json({ error: 'bad_login' });
   if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
+  if (u.verified === false) return res.status(403).json({ error: 'verify_required', email: u.email });
+  refresh(u); u.lastSeen = Date.now(); save();
+  res.json({ token: sign(u), user: pub(u) });
+});
+
+// نسيت الباسورد: بنرد دايماً بنفس الرد عشان محدش يعرف مين مسجل
+app.post('/api/auth/forgot', async (req, res) => {
+  const email = normEmail(req.body.email);
+  const u = db.users.find(x => x.email && x.email === email);
+  if (u && mail.enabled()) {
+    try { await sendCode(u, 'reset'); } catch (e) { console.log('[mail] فشل إرسال كود الاسترجاع:', e.message); }
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/reset', (req, res) => {
+  const email = normEmail(req.body.email);
+  const code = String(req.body.code || '').trim();
+  const pass = String(req.body.password || '');
+  if (pass.length < 6) return res.status(400).json({ error: 'weak_password' });
+  const u = db.users.find(x => x.email && x.email === email);
+  if (!u) return res.status(400).json({ error: 'bad_code' });
+  if (!u.rCode || !(u.rExp > Date.now()) || code !== u.rCode) return res.status(400).json({ error: 'bad_code' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  u.salt = salt; u.passHash = hashPass(pass, salt);
+  u.rCode = null; u.rExp = null; u.verified = true;
   refresh(u); u.lastSeen = Date.now(); save();
   res.json({ token: sign(u), user: pub(u) });
 });
