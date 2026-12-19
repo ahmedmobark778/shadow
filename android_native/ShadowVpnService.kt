@@ -120,7 +120,8 @@ class ShadowVpnService : VpnService() {
     private fun payloadReqs(p: String): List<String> =
         p.split(Regex("(?i)\\[crlf\\]\\s*\\[crlf\\]")).map { it.trim() }.filter { it.isNotEmpty() }
 
-    private fun mkLink(u: Uri, mode: String, payload: String, port: Int): String {
+    // [withProxy=false] = اتصال مباشر بالسيرفر من غير نفق البروكسي (التبديل التلقائي)
+    private fun mkLink(u: Uri, mode: String, payload: String, port: Int, withProxy: Boolean = true): String {
         val sb = StringBuilder("ssh://")
         if (!u.encodedUserInfo.isNullOrEmpty()) sb.append(u.encodedUserInfo).append('@')
         sb.append(u.host).append(':').append(port)
@@ -129,7 +130,7 @@ class ShadowVpnService : VpnService() {
         if (sni.isNotBlank()) sb.append("&sni=").append(Uri.encode(sni))
         if (payload.isNotBlank()) sb.append("&payload=").append(Uri.encode(payload))
         val proxy = u.getQueryParameter("proxy") ?: ""
-        if (proxy.contains(":")) sb.append("&proxy=").append(Uri.encode(proxy))
+        if (withProxy && proxy.contains(":")) sb.append("&proxy=").append(Uri.encode(proxy))
         return sb.toString()
     }
 
@@ -147,6 +148,13 @@ class ShadowVpnService : VpnService() {
         val sslMode = if (keep.isBlank()) "ssl" else "ssl_payload"
         val isSsl = mode.contains("ssl")
         fun add(label: String, l: String) { if (out.none { it.link == l }) out.add(Attempt(label, l)) }
+        // 0) التبديل التلقائي من غير بروكسي: كتير من السيرفرات بتقبل اتصال مباشر على نفس البورت،
+        //    ونفق البروكسي ساعتها بيكون هو سبب البطء أو الفشل. بنجرّب المباشر الأول قبل أي بديل تاني.
+        val hasProxy = (u.getQueryParameter("proxy") ?: "").contains(":")
+        if (hasProxy) {
+            add("من غير بروكسي (مباشر على $port)", mkLink(u, if (isSsl) "ssl" else "direct", "", port, withProxy = false))
+            add("من غير بروكسي + بايلود", mkLink(u, if (isSsl) "ssl_payload" else "payload", keep, port, withProxy = false))
+        }
         // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) — نفس البورت ونفس الوضع
         if (reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
         // 2) نفس البورت بالوضع التاني — بس لو البورت ينفع للوضع ده فعلاً
@@ -178,11 +186,11 @@ class ShadowVpnService : VpnService() {
     }
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
-    // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
+        val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
             if (trySsh(at.link)) {
@@ -192,7 +200,11 @@ class ShadowVpnService : VpnService() {
             }
             tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
             if (fatalMsg != null) break
-            if (i < plan.size - 1) { try { Thread.sleep(900) } catch (_: InterruptedException) {} }
+            // ميزانية كلية للخطة: بدل ما التطبيق يفضل دقيقة وهو بيجرّب، بنقف ونقول الحقيقة
+            if (System.currentTimeMillis() - started > 75_000) break
+            // 900 مللي كانت بتضيّع ~4 ثواني في الخطة كلها. الثلاث محاولات بتفشل بسرعة أصلاً
+            // (كل واحدة ليها مهلة TCP/TLS/SSH خاصة بيها)، فالتأخير بينهم ماله لازمة.
+            if (i < plan.size - 1) { try { Thread.sleep(250) } catch (_: InterruptedException) {} }
         }
         if (tried.size > 1) {
             val block = "جرّبت بالترتيب:\n" + tried.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n")
