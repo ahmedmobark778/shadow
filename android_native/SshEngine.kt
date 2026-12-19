@@ -324,7 +324,7 @@ class SshEngine(
     private fun tuneChannelWindow(ch: Any) {
         try {
             val cls = Class.forName("com.jcraft.jsch.Channel")
-            val pairs = listOf("setLocalWindowSizeMax" to 1024 * 1024, "setLocalWindowSize" to 1024 * 1024, "setLocalPacketSize" to 32 * 1024)
+            val pairs = listOf("setLocalWindowSizeMax" to 16 * 1024 * 1024, "setLocalWindowSize" to 16 * 1024 * 1024, "setLocalPacketSize" to 64 * 1024)
             for ((name, value) in pairs) {
                 try {
                     val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
