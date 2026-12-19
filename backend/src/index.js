@@ -95,7 +95,7 @@ const limiter = (max, windowMs) => (req, res, next) => {
 setInterval(() => { const n = Date.now(); for (const [k, v] of _hits) if (n > v.t) _hits.delete(k); }, 60e3).unref();
 app.use('/api/auth', limiter(20, 60e3));
 app.use('/api', limiter(600, 60e3));
-app.get('/', (req, res) => res.send('Shadow Tunnel Plus API OK'));
+app.get('/', (req, res) => res.send('Omar VPN API OK'));
 app.get('/api/health', (req, res) => res.json({ ok: true, v: BACKEND_VERSION, features: ['notices', 'chatLock', 'scripts', 'scriptRun', 'apk', 'appVersion'] }));
 // ---------- صفحة تحميل التطبيق + رابط مباشر للـ APK ----------
 // الرابط اللي تبعته لأي حد:  <عنوان السيرفر>/get
@@ -171,7 +171,7 @@ app.get('/get', (req, res) => {
   const ai = apkInfo(); const ver = ai.build; const vname = ai.version;
   try { const st = _fs.statSync(APK_FILE); size = (st.size / 1048576).toFixed(0) + ' MB'; date = st.mtime.toISOString().slice(0, 10); } catch {}
   res.type('html').send(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Shadow Tunnel</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Omar VPN</title>
 <style>
  :root{color-scheme:dark}*{box-sizing:border-box}
  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#05070d;color:#e8ecf5;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
@@ -180,7 +180,7 @@ app.get('/get', (req, res) => {
  .b{display:block;margin:22px 0 10px;padding:16px;border-radius:14px;background:#1f6bff;color:#fff;font-weight:700;font-size:18px;text-decoration:none}
  .m{font-size:13px;color:#7d8aa8}ol{text-align:right;color:#b7c2dc;font-size:14px;line-height:1.9;padding-inline-start:20px;margin-top:18px}
 </style></head><body><div class="c">
-<div style="font-size:54px">🛡️</div><h1>Shadow Tunnel</h1>
+<div style="font-size:54px">🛡️</div><h1>Omar VPN</h1>
 <p>نفق SSH و V2Ray وتسريع ألعاب، بيشتغل من غير نت بعد أول تحميل للملفات.</p>
 <a class="b" href="/download">⬇️ تحميل التطبيق (APK)</a>
 <div class="m">${size ? `${(vname || ver) ? 'الإصدار ' + (vname || ('1.0.' + ver)) + ' • ' : ''}الحجم ${size} • آخر تحديث ${date}` : 'أندرويد 7 أو أحدث'}</div>

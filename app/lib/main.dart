@@ -61,7 +61,7 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
         builder: (_, rev, __) => CupertinoApp(
           key: ValueKey(rev),
           navigatorKey: rootNav,
-          title: 'Shadow Tunnel Plus',
+          title: 'Omar VPN',
           debugShowCheckedModeBanner: false,
           theme: CupertinoThemeData(
               brightness: Settings.mode == 'system' ? null : (Settings.mode == 'dark' ? Brightness.dark : Brightness.light),
@@ -272,7 +272,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const SizedBox(height: 50),
               Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 104, height: 104))),
               const SizedBox(height: 16),
-              const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
+              const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
               const SizedBox(height: 4),
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
               const SizedBox(height: 90),
@@ -903,7 +903,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final col = connected ? kGreen : kAccent;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        middle: const Text('Shadow Tunnel'),
+        middle: const Text('Omar VPN'),
         leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
@@ -1467,7 +1467,7 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'مزوّدين': const ProvidersTab(), 'سيرفرات': const ServersTab(),
+      'إحصاء': const StatsTab(), 'سيرفرات': const ServersTab(),
       'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
@@ -1486,247 +1486,6 @@ class _AdminPageState extends State<AdminPage> {
         Expanded(child: KeyedSubtree(key: ValueKey(tab), child: tabs.values.elementAt(tab))),
       ])),
     );
-  }
-}
-
-// ---------- مزوّدو السيرفرات (sshs8 / sshmax / غيرهم) ----------
-// الخانة دي بتسحب السيرفرات من صفحات المزوّدين بأنواعها (SSH / SSH+SSL / SSH+Payload / VMess / VLESS / Trojan / SS)
-// وتفحصها وترتّبها بالأسرع، وبعدين تستوردها ككونفجات عادية بتظهر في تاب «كونفج».
-class ProvidersTab extends StatefulWidget { const ProvidersTab({super.key}); @override State<ProvidersTab> createState() => _ProvidersTabState(); }
-
-class _ProvidersTabState extends State<ProvidersTab> {
-  Map st = {};
-  bool loading = true, busy = false;
-  final Set<String> picked = {};
-
-  @override
-  void initState() { super.initState(); load(); }
-
-  Future<void> load({bool silent = false}) async {
-    try {
-      final r = await Api.get('/admin/providers', timeout: const Duration(seconds: 25));
-      if (mounted) setState(() { st = r is Map ? Map.from(r) : {}; loading = false; });
-    } catch (e) {
-      if (mounted) setState(() => loading = false);
-      if (mounted && !silent && !Api.isNetworkError(e)) toast(context, errText(e));
-    }
-  }
-
-  List get _providers => (st['providers'] as List? ?? []).whereType<Map>().toList();
-  List get _servers => (st['configs'] as List? ?? []).whereType<Map>().toList();
-  Map get _kinds => (st['kindsLabel'] as Map? ?? const {});
-
-  String _kindLabel(Map c) {
-    final k = '${c['kind'] ?? c['protocol'] ?? ''}';
-    return '${_kinds[k] ?? k.toUpperCase()}';
-  }
-
-  // السحب والفحص بياخدوا وقت: بنسأل السيرفر كل ثانيتين لحد ما يخلص
-  Future<void> refresh() async {
-    if (busy) return;
-    setState(() => busy = true);
-    try {
-      await Api.post('/admin/providers/refresh', {});
-      for (var i = 0; i < 40; i++) {
-        await load(silent: true);
-        if (!mounted) return;
-        if (st['busy'] != true && (st['at'] ?? 0) != 0) break;
-        await Future.delayed(const Duration(seconds: 2));
-      }
-      if (mounted) {
-        final errors = _providers.where((p) => p['ok'] != true).map((p) => '${p['name']}: ${p['error']}').toList();
-        toast(context, 'خلص الفحص: ${st['alive'] ?? 0} شغال من ${st['total'] ?? 0}'
-            '${errors.isEmpty ? '' : '\n\nفشل: ${errors.join('\n')}'}');
-      }
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> addProvider() async {
-    final c = TextEditingController();
-    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
-      title: const Text('إضافة مزوّد'),
-      content: Padding(padding: const EdgeInsets.only(top: 10), child: CupertinoTextField(
-        controller: c, keyboardType: TextInputType.url, placeholder: 'https://sshs8.com',
-        textDirection: TextDirection.ltr, autocorrect: false)),
-      actions: [
-        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
-        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('إضافة')),
-      ],
-    ));
-    if (ok != true) return;
-    final url = c.text.trim();
-    if (url.isEmpty) return;
-    try {
-      await Api.post('/admin/providers', {'url': url});
-      if (mounted) { toast(context, 'اتضاف. بيفحص السيرفرات دلوقتي...'); refresh(); }
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    }
-  }
-
-  Future<void> removeProvider(Map p) async {
-    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
-      title: const Text('شيل المزوّد'),
-      content: Text('${p['url']}\n\nهيتشال من القايمة (الكونفجات المستوردة بتفضل زي ما هي).'),
-      actions: [
-        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
-        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('شيل')),
-      ],
-    ));
-    if (ok != true) return;
-    try {
-      await Api.del('/admin/providers/${p['id']}');
-      if (mounted) { picked.clear(); load(); }
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    }
-  }
-
-  Future<void> importSelected() async {
-    if (busy) return;
-    setState(() => busy = true);
-    try {
-      final r = await Api.post('/admin/providers/import', {'ids': picked.toList()});
-      if (!mounted) return;
-      picked.clear();
-      await load(silent: true);
-      if (mounted) toast(context, 'اتضاف ${r['added'] ?? 0} سيرفر${(r['skipped'] ?? 0) != 0 ? ' • ${r['skipped']} موجودين قبل كده' : ''}');
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  // "من كام دقيقة" — أسهل في القراءة من تاريخ كامل على شاشة إدارة
-  String _ago(int ms) {
-    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
-    if (d.inMinutes < 1) return 'دلوقتي';
-    if (d.inMinutes < 60) return 'من ${d.inMinutes} دقيقة';
-    if (d.inHours < 24) return 'من ${d.inHours} ساعة';
-    return 'من ${d.inDays} يوم';
-  }
-
-  Widget _stat(String v, String t, Color col) => Expanded(child: Column(children: [
-        Text(v, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: col)),
-        Text(t, style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-      ]));
-
-  @override
-  Widget build(BuildContext c) {
-    if (loading) return const Center(child: CupertinoActivityIndicator(radius: 16));
-    final servers = _servers;
-    return ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 30), children: [
-      Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
-        child: Column(children: [
-          Row(children: [
-            _stat('${st['alive'] ?? 0}', 'شغال', kGreen),
-            _stat('${st['total'] ?? 0}', 'اتفحص', kAccent),
-            _stat('${st['dead'] ?? 0}', 'واقف', kRed),
-          ]),
-          const SizedBox(height: 10),
-          Text(st['at'] == 0 ? 'لسه ما اتعملش فحص' : 'آخر فحص: ${_ago((st['at'] ?? 0) as int)}',
-              style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(child: CupertinoButton(
-              padding: const EdgeInsets.symmetric(vertical: 8), color: kAccent, borderRadius: BorderRadius.circular(10),
-              onPressed: busy ? null : refresh,
-              child: busy
-                  ? const CupertinoActivityIndicator(radius: 8, color: CupertinoColors.white)
-                  : const Text('تحديث وفحص', style: TextStyle(fontSize: 13, color: CupertinoColors.white)),
-            )),
-            const SizedBox(width: 8),
-            Expanded(child: CupertinoButton(
-              padding: const EdgeInsets.symmetric(vertical: 8), color: kField, borderRadius: BorderRadius.circular(10),
-              onPressed: busy || servers.isEmpty ? null : importSelected,
-              child: Text(picked.isEmpty ? 'استيراد الكل' : 'استيراد (${picked.length})', style: const TextStyle(fontSize: 13)),
-            )),
-          ]),
-        ]),
-      ),
-      if ((st['failures'] as List? ?? []).isNotEmpty) ...[
-        const SizedBox(height: 10),
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('سيرفرات مش رادة (${(st['failures'] as List).length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            for (final f in (st['failures'] as List).take(8))
-              Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('• $f', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
-          ]),
-        ),
-      ],
-      const SizedBox(height: 14),
-      CupertinoListSection.insetGrouped(
-        header: const Text('المزوّدين'),
-        footer: const Text('بيسحب كل أنواع السيرفرات اللي الصفحة بتعرضها: SSH / SSL / Payload / VMess / VLESS / Trojan / Shadowsocks.'),
-        children: [
-          for (final p in _providers)
-            CupertinoListTile(
-              leading: Icon(p['ok'] == true ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.exclamationmark_triangle_fill,
-                  color: p['ok'] == true ? kGreen : kRed),
-              title: Text('${p['name'] ?? p['url']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(p['ok'] == true ? '${p['count'] ?? 0} سيرفر' : '${p['error'] ?? 'فشل'}',
-                  maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-              trailing: CupertinoButton(
-                padding: EdgeInsets.zero,
-                child: const Icon(CupertinoIcons.trash, size: 18, color: kRed),
-                onPressed: busy ? null : () => removeProvider(p),
-              ),
-            ),
-          CupertinoListTile(
-            leading: const Icon(CupertinoIcons.add_circled, color: kAccent),
-            title: const Text('إضافة مزوّد'),
-            subtitle: const Text('حط عنوان الصفحة اللي بتدي حسابات (زي https://sshs8.com)'),
-            onTap: busy ? null : addProvider,
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      CupertinoListSection.insetGrouped(
-        header: Text('السيرفرات (${servers.length})'),
-        footer: const Text('الاستيراد بينسخهم لتاب «كونفج» ككونفجات عادية — تقدر تعدّلهم أو تشيلهم من هناك.'),
-        children: [
-          if (servers.isEmpty) const CupertinoListTile(title: Text('اضغط «تحديث وفحص» عشان تجيب السيرفرات', style: TextStyle(fontSize: 12))),
-          for (final s in servers)
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => picked.contains('${s['id']}') ? picked.remove('${s['id']}') : picked.add('${s['id']}')),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Row(children: [
-                  Icon(picked.contains('${s['id']}') ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle,
-                      size: 20, color: picked.contains('${s['id']}') ? kAccent : CupertinoColors.systemGrey),
-                  const SizedBox(width: 10),
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${s['name'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                    Text('${_kindLabel(s)}${(s['sni'] ?? '') != '' ? ' • SNI ${s['sni']}' : ''}',
-                        maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 10, color: CupertinoColors.systemGrey)),
-                  ])),
-                  Directionality(
-                    textDirection: TextDirection.ltr,
-                    child: Text('${s['address']}:${s['port']}',
-                        style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-                  ),
-                  if ((s['ping'] ?? 0) != 0) ...[
-                    const SizedBox(width: 6),
-                    Text('${s['ping']}ms', style: TextStyle(fontSize: 10, color: (s['ping'] as int) < 200 ? kGreen : CupertinoColors.systemOrange)),
-                  ],
-                ]),
-              ),
-            ),
-        ],
-      ),
-    ]);
   }
 }
 
@@ -2823,8 +2582,6 @@ class _NoticesTabState extends State<NoticesTab> {
 // ---------- حقوق المطوّر ----------
 class CreditsPage extends StatelessWidget {
   const CreditsPage({super.key});
-  static const wa = 'https://whatsapp.com/channel/0029Vb7Tdre8qJ01I3DioT01';
-  static const tg = 'https://t.me/SE_EH0';
   Future<void> _open(String u) => launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
 
   @override
@@ -2834,22 +2591,10 @@ class CreditsPage extends StatelessWidget {
           const SizedBox(height: 10),
           Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 96, height: 96))),
           const SizedBox(height: 12),
-          const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+          const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
           const SizedBox(height: 6),
           const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
           const SizedBox(height: 18),
-          CupertinoListSection.insetGrouped(header: const Text('تابعنا'), children: [
-            CupertinoListTile(
-              leading: const Icon(CupertinoIcons.chat_bubble_text_fill, color: kGreen),
-              title: const Text('تابع قناة ShadowExploit في واتساب'),
-              trailing: const CupertinoListTileChevron(), onTap: () => _open(wa),
-            ),
-            CupertinoListTile(
-              leading: const Icon(CupertinoIcons.paperplane_fill, color: kAccent),
-              title: const Text('قناة تليجرام'), subtitle: const Text('t.me/SE_EH0'),
-              trailing: const CupertinoListTileChevron(), onTap: () => _open(tg),
-            ),
-          ]),
           const SizedBox(height: 12),
           const Center(child: Text('© Omar VPN — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
         ])),
