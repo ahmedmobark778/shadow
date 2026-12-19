@@ -357,8 +357,6 @@ class SshEngine(
     // وساعتها الـ DNS بتاع الجهاز بيبقى جوه نفق لسه مش شغال، فاسم السيرفر مبيتحلّش
     // وكل المحاولات تفشل بـ "مش قادر يوصل لعنوان السيرفر (DNS)".
     // الحل: نسأل سيرفر DNS معروف على سوكيت مستثنى من النفق (protect) قبل أي اتصال.
-    private fun isIpLiteral(h: String) = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(h)
-
     private fun dnsOverTcp(host: String, server: String): String? {
         val q = buildDnsQuery(host) ?: return null
         val s = Socket()
