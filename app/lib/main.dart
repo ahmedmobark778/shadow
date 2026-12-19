@@ -18,7 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:share_plus/share_plus.dart';
 
-const kAccent = Color(0xFF0A84FF);
+const kAccent = Color(0xFFE5243B);
 const kGreen = Color(0xFF30D158);
 const kRed = Color(0xFFFF453A);
 
@@ -61,7 +61,7 @@ class _ShadowAppState extends State<ShadowApp> with WidgetsBindingObserver {
         builder: (_, rev, __) => CupertinoApp(
           key: ValueKey(rev),
           navigatorKey: rootNav,
-          title: 'Omar VPN',
+          title: 'Maro Tunnel VPN',
           debugShowCheckedModeBanner: false,
           theme: CupertinoThemeData(
               brightness: Settings.mode == 'system' ? null : (Settings.mode == 'dark' ? Brightness.dark : Brightness.light),
@@ -272,7 +272,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const SizedBox(height: 50),
               Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 104, height: 104))),
               const SizedBox(height: 16),
-              const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
+              const Center(child: Text('Maro Tunnel VPN', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
               const SizedBox(height: 4),
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
               const SizedBox(height: 90),
@@ -331,7 +331,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               ],
               const SizedBox(height: 40),
               const SizedBox(height: 26),
-              const Center(child: Text('© Omar VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+              const Center(child: Text('© Maro Tunnel VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
             ]),
           )),
         ]),
@@ -903,7 +903,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final col = connected ? kGreen : kAccent;
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        middle: const Text('Omar VPN'),
+        middle: const Text('Maro Tunnel VPN'),
         leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
@@ -1044,7 +1044,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
-            child: const Text('© Omar VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+            child: const Text('© Maro Tunnel VPN', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
           )),
         ])),
       ]))]),
@@ -2591,12 +2591,12 @@ class CreditsPage extends StatelessWidget {
           const SizedBox(height: 10),
           Center(child: ClipRRect(borderRadius: BorderRadius.circular(26), child: Image.asset('assets/images/logo.png', width: 96, height: 96))),
           const SizedBox(height: 12),
-          const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+          const Center(child: Text('Maro Tunnel VPN', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
           const SizedBox(height: 6),
-          const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
+          const Center(child: Text('Maro Tunnel VPN', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
           const SizedBox(height: 18),
           const SizedBox(height: 12),
-          const Center(child: Text('© Omar VPN — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+          const Center(child: Text('© Maro Tunnel VPN — جميع الحقوق محفوظة', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
         ])),
       );
 }
@@ -2716,7 +2716,7 @@ class PrefsPage extends StatelessWidget {
         CupertinoListSection.insetGrouped(children: [
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.heart_fill, color: kRed),
-            title: const Text('حقوق المطوّر'), additionalInfo: const Text('Omar VPN'),
+            title: const Text('حقوق المطوّر'), additionalInfo: const Text('Maro Tunnel VPN'),
             trailing: const CupertinoListTileChevron(),
             onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const CreditsPage())),
           ),

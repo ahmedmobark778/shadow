@@ -4,7 +4,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'l10n.dart';
 import 'servers.dart';
 
-const Color _accent = Color(0xFF0A84FF);
+const Color _accent = Color(0xFFE5243B);
 const Color _red = Color(0xFFFF453A);
 Color get _field =>
     Settings.isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA);

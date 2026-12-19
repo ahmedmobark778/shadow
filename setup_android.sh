@@ -97,8 +97,8 @@ if 'ShadowVpnService' not in m:
     m=m.replace('</application>',svc+'</application>')
     open('android/app/src/main/AndroidManifest.xml','w').write(m)
 m=open('android/app/src/main/AndroidManifest.xml').read()
-if 'shadowterminal' not in m:
-    link='''<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="shadowterminal" android:host="done"/></intent-filter>
+if 'marotunnel' not in m:
+    link='''<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="marotunnel" android:host="done"/></intent-filter>
             <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
         '''
     m=m.replace('</activity>',link+'</activity>',1)
@@ -134,7 +134,7 @@ for rg,patch in (('android/build.gradle.kts',KTS_PATCH),('android/build.gradle',
         t=open(rg).read()
         if 'shadow-compilesdk' not in t: open(rg,'w').write(patch+t)
 m=open('android/app/src/main/AndroidManifest.xml').read()
-m=re.sub(r'(<application[^>]*?android:label=")[^"]*(")', lambda x: x.group(1)+'Omar VPN'+x.group(2), m, 1)
+m=re.sub(r'(<application[^>]*?android:label=")[^"]*(")', lambda x: x.group(1)+'Maro Tunnel VPN'+x.group(2), m, 1)
 open('android/app/src/main/AndroidManifest.xml','w').write(m)
 for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()

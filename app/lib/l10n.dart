@@ -71,7 +71,7 @@ const Map<String, String> _en = {
   'رفع': "Upload",
   'تنزيل': "Download",
   'الإشارة': "Signal",
-  '© Omar VPN — جميع الحقوق محفوظة': "© Omar VPN — All rights reserved",
+  '© Maro Tunnel VPN — جميع الحقوق محفوظة': "© Maro Tunnel VPN — All rights reserved",
   'قناة تليجرام': "Telegram channel",
   'تابعنا': "Follow us",
   'حقوق المطوّر': "Credits",

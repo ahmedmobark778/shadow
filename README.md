@@ -1,4 +1,4 @@
-# Omar VPN
+# Maro Tunnel VPN
 
 تطبيق أندرويد لبناء نفق SSH مع دعم V2Ray/Xray.
 
