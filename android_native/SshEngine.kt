@@ -89,6 +89,9 @@ class SshEngine(
             val outs: OutputStream = sock.getOutputStream()
             if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, sni) }
 
+            // 3.5) نشوف السيرفر بيبعت إيه على السوكت قبل JSch — ده الفرق الحقيقي بيننا وبين أي عميل شغّال
+            ins = peekServer(sock, ins)
+
             // 4) SSH فوق السوكيت الجاهز
             onStage("مصادقة SSH ...")
             val finalIn = ins
@@ -101,6 +104,8 @@ class SshEngine(
                 override fun getOutputStream(so: Socket?): OutputStream = outs
             })
             s.setPassword(pass)
+            // سيرفرات كتير بترفض عميل JSch بالاسم وبتقفل السوكت فورًا. بنقدّم نفسنا كـ OpenSSH.
+            try { s.setClientVersion("SSH-2.0-OpenSSH_8.9p1") } catch (_: Throwable) {}
             s.setConfig("StrictHostKeyChecking", "no")
             s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
             // سيرفرات SSH القديمة (شائعة في حسابات النت المجاني)
@@ -123,7 +128,11 @@ class SshEngine(
             try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
             // السيرفر قفل بعد الـ Payload: نرفق اللي رد بيه عشان نعرف السبب (صفحة ويب؟ رسالة حظر؟)
             if ((e.message ?: "").contains("closed by foreign host", true) && (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())) {
-                throw java.io.IOException("connection is closed by foreign host | HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }}")
+                throw java.io.IOException("connection is closed by foreign host | HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }} | $serverPeek")
+            }
+            // أي فشل تاني: نرفق اللي السيرفر بعته فعلاً، ده أهم دليل عندنا
+            if (serverPeek.isNotBlank()) {
+                throw java.io.IOException("${e.message ?: e.javaClass.simpleName} | $serverPeek")
             }
             throw e
         }
@@ -530,6 +539,38 @@ class SshEngine(
 
     private fun reply(o: OutputStream, code: Int) {
         o.write(byteArrayOf(5, code.toByte(), 0, 1, 0, 0, 0, 0, 0, 0)); o.flush()
+    }
+
+    // أول بايتات بتيجي من السيرفر بعد TCP/TLS/Payload. بنقراها ونرجّعها للستريم زي ما هي،
+    // عشان نعرف: السيرفر بيبعت بانر SSH؟ بيبعت صفحة HTML؟ ولا بيقفل من غير أي حاجة؟
+    @Volatile var serverPeek: String = ""
+
+    private fun peekServer(so: Socket, inp: InputStream): InputStream {
+        serverPeek = ""
+        return try {
+            val pb = if (inp is java.io.PushbackInputStream) inp
+                     else java.io.PushbackInputStream(inp, 8192)
+            val oldTo = try { so.soTimeout } catch (_: Throwable) { 0 }
+            try { so.soTimeout = 2500 } catch (_: Throwable) {}
+            val buf = ByteArray(256)
+            val r = try { pb.read(buf, 0, buf.size) } catch (_: java.net.SocketTimeoutException) { -2 } catch (_: Throwable) { -3 }
+            try { so.soTimeout = oldTo } catch (_: Throwable) {}
+            when {
+                r > 0 -> {
+                    pb.unread(buf, 0, r)
+                    val hex = buf.take(r).joinToString(" ") { "%02x".format(it) }
+                    val txt = String(buf, 0, r, Charsets.ISO_8859_1).replace("\r", "\\r").replace("\n", "\\n")
+                    serverPeek = "السيرفر بعت $r بايت: $txt\n[hex] $hex"
+                }
+                r == -1 -> serverPeek = "السيرفر قفل الاتصال من غير ما يبعت أي بايت"
+                r == -2 -> serverPeek = "مفيش أي بايت من السيرفر خلال 2.5 ثانية"
+                else -> serverPeek = "قراءة الرد فشلت (${r})"
+            }
+            pb
+        } catch (e: Throwable) {
+            serverPeek = "تعذّر فحص الرد: ${e.javaClass.simpleName}"
+            inp
+        }
     }
 
     // ---------------- DNS عبر النفق (DNS-over-TCP جوه قناة SSH) ----------------
