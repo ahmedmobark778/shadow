@@ -279,7 +279,7 @@ class ShadowVpnService : VpnService() {
             // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
             // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
             // بافر أكبر بكتير: على شبكة بخطوة 300-600ms البافر الصغير هو اللي بيحدد السرعة، مش البروتوكول.
-            yml.append("misc:\n  tcp-buffer-size: 4194304\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
+            yml.append("misc:\n  tcp-buffer-size: 8388608\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             stage = "متصل"
