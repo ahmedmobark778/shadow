@@ -24,7 +24,8 @@ const FILE = path.join(__dirname, '..', 'data.json');
 const { UPSTASH_REDIS_REST_URL: UURL, UPSTASH_REDIS_REST_TOKEN: UTOK } = process.env;
 const DEFAULT_DB = { users: [], configs: [], hosts: [], servers: [], messages: [], notices: [], scripts: [], settings: { logo: '', chatModerator: '', announcement: '', chatOpen: true }, adminIds: [] };
 let db = JSON.parse(JSON.stringify(DEFAULT_DB));
-if (!UURL && fs.existsSync(FILE)) {
+// بنقرا النسخة المحلية الأول دايماً (لو موجودة) كشبكة أمان، وبعدها Upstash بيغطي عليها لو رد
+if (fs.existsSync(FILE)) {
   try { db = { ...db, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; }
   catch (e) { console.log('[db] data.json تالف، هبدأ بنسخة فاضية وأحتفظ بالقديم:', e.message); try { fs.copyFileSync(FILE, FILE + '.bad'); } catch {} }
 }
@@ -41,6 +42,18 @@ const flush = () => {
 };
 let saveTimer = null;
 const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 800); };
+let retryTimer = null;
+function retryRemote() {
+  if (retryTimer) return;
+  retryTimer = setInterval(async () => {
+    try {
+      await loadRemote();
+      clearInterval(retryTimer); retryTimer = null;
+      console.log('[db] اتصلت بقاعدة البيانات، البيانات اتحملت والكتابة رجعت شغالة');
+    } catch (_) {}
+  }, 30e3);
+  try { retryTimer.unref(); } catch (_) {}
+}
 async function loadRemote() {
   if (!UURL) { dbLoaded = true; return console.log('[db] ملف محلي data.json'); }
   let lastErr;
@@ -690,10 +703,11 @@ A.put('/settings', (req, res) => {
   try {
     await loadRemote();
   } catch (e) {
-    // الأهم: منقفش بذاكرة فاضية، لأن أول save() كان بيمسح بيانات المستخدمين والكونفجات من Upstash
+    // مش بنقف: بنشتغل بالنسخة المحلية وبنحاول تاني كل 30 ثانية.
+    // الكتابة على Upstash ممنوعة لحد ما التحميل ينجح (dbLoaded لسه false)، فمفيش خطر إننا نمسح بيانات حد.
     console.log('[db] فشل التحميل:', e.message);
-    console.log('[db] مش هبدأ. اتأكد من UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN وبعدها اعمل Restart.');
-    process.exit(1);
+    console.log('[db] هشتغل بالنسخة المحلية وبحاول تاني كل 30 ثانية.');
+    retryRemote();
   }
   Object.assign(pending, db.pending || {}); db.pending = pending;
   // HTTPS اختياري: ضع مسار الشهادة والمفتاح في SSL_CERT و SSL_KEY (أو شغّل خلف Cloudflare/Nginx)
