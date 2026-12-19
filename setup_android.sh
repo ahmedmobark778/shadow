@@ -52,7 +52,14 @@ done <<< "$TP_LIST"
 for f in MainActivity ShadowVpnService; do
   sed -i "s#^import com.v2ray.ang.service.TProxyService\$#import $TP_FIRST as TProxyService#" "$KDIR/$f.kt"
 done
-[ -f "$ROOT/native/libv2ray.aar" ] && cp "$ROOT/native/libv2ray.aar" android/app/libs/ || echo "⚠️ حط libv2ray.aar في native/"
+if [ -f "$ROOT/native/libv2ray.aar" ]; then
+  cp "$ROOT/native/libv2ray.aar" android/app/libs/
+  # geoip.dat (16MB) + geosite.dat (12MB) جايين جوه الـ AAR، وبنشيلهم منه قبل ما Gradle يدمجهم.
+  # إعدادات Xray بتاعتنا مش بتستخدم أي قاعدة geo، فمفيش أي وظيفة بتتأثر — بس الـ APK بيصغر 28 ميجا.
+  ( cd android/app/libs && zip -q -d libv2ray.aar "assets/geoip.dat" "assets/geosite.dat" 2>/dev/null || true )
+else
+  echo "⚠️ حط libv2ray.aar في native/"
+fi
 if [ -d "$ROOT/native/jniLibs" ]; then mkdir -p android/app/src/main/jniLibs && cp -r "$ROOT/native/jniLibs/." android/app/src/main/jniLibs/; fi
 cat > android/app/proguard-rules.pro <<'RULES'
 -keep class com.jcraft.jsch.** { *; }
