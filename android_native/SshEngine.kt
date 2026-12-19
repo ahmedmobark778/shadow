@@ -92,7 +92,7 @@ class SshEngine(
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
             sock.tcpNoDelay = true
             sock.keepAlive = true
-            try { sock.receiveBufferSize = 512 * 1024; sock.sendBufferSize = 512 * 1024 } catch (_: Throwable) {}
+            try { sock.receiveBufferSize = 4 * 1024 * 1024; sock.sendBufferSize = 4 * 1024 * 1024 } catch (_: Throwable) {}
             sock.connect(InetSocketAddress(tHost, tPort), 15000)
 
             // 2) TLS بالـ SNI المطلوب
@@ -313,7 +313,7 @@ class SshEngine(
     private fun tuneChannelWindow(ch: Any) {
         try {
             val cls = Class.forName("com.jcraft.jsch.Channel")
-            val pairs = listOf("setLocalWindowSizeMax" to 1024 * 1024, "setLocalWindowSize" to 1024 * 1024, "setLocalPacketSize" to 32 * 1024)
+            val pairs = listOf("setLocalWindowSizeMax" to 32 * 1024 * 1024, "setLocalWindowSize" to 32 * 1024 * 1024, "setLocalPacketSize" to 64 * 1024)
             for ((name, value) in pairs) {
                 try {
                     val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
