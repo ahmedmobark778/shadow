@@ -2836,7 +2836,7 @@ class CreditsPage extends StatelessWidget {
           const SizedBox(height: 12),
           const Center(child: Text('Shadow Tunnel Plus', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
           const SizedBox(height: 6),
-          const Center(child: Text('ahmedmobark', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
+          const Center(child: Text('Omar VPN', style: TextStyle(fontSize: 16, color: CupertinoColors.systemGrey))),
           const SizedBox(height: 18),
           CupertinoListSection.insetGrouped(header: const Text('تابعنا'), children: [
             CupertinoListTile(
