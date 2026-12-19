@@ -93,7 +93,9 @@ class SshEngine(
             sock.tcpNoDelay = true
             sock.keepAlive = true
             try { sock.receiveBufferSize = 8 * 1024 * 1024; sock.sendBufferSize = 8 * 1024 * 1024 } catch (_: Throwable) {}
-            sock.connect(InetSocketAddress(tHost, tPort), CONNECT_TIMEOUT_MS)
+            val tIp = resolveHost(tHost)
+            if (tIp != tHost) onStage("عنوان السيرفر: $tIp")
+            sock.connect(InetSocketAddress(tIp, tPort), CONNECT_TIMEOUT_MS)
 
             // 2) TLS بالـ SNI المطلوب
             if (useSsl) { onStage("مصافحة TLS (SNI: $sni) ..."); sock = tls(sock, sni, tPort) }
@@ -350,6 +352,48 @@ class SshEngine(
     }
 
     // بايلود HTTP ناقص (اتقصّ في النص) -> رسالة واضحة بدل ما نبعته ونجيب 400 من غير سبب مفهوم
+    // ---------------- حل اسم السيرفر قبل الاتصال ----------------
+    // المشكلة اللي كانت بتوقف البيلود والـ SSL مع بعض: التطبيق بيربط الـ TUN الأول،
+    // وساعتها الـ DNS بتاع الجهاز بيبقى جوه نفق لسه مش شغال، فاسم السيرفر مبيتحلّش
+    // وكل المحاولات تفشل بـ "مش قادر يوصل لعنوان السيرفر (DNS)".
+    // الحل: نسأل سيرفر DNS معروف على سوكيت مستثنى من النفق (protect) قبل أي اتصال.
+    private fun isIpLiteral(h: String) = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(h)
+
+    private fun dnsOverTcp(host: String, server: String): String? {
+        val q = buildDnsQuery(host) ?: return null
+        val s = Socket()
+        return try {
+            s.bind(null)
+            if (!protect(s)) { s.close(); return null }
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress(server, 53), 5000)
+            s.soTimeout = 5000
+            val o = s.getOutputStream()
+            o.write(byteArrayOf((q.size shr 8).toByte(), q.size.toByte()))
+            o.write(q); o.flush()
+            val i = s.getInputStream()
+            val hi = i.read(); val lo = i.read()
+            if (hi < 0 || lo < 0) return null
+            val n = (hi shl 8) or lo
+            if (n <= 0 || n > 4096) return null
+            val b = ByteArray(n); var off = 0
+            while (off < n) { val r = i.read(b, off, n - off); if (r < 0) break; off += r }
+            parseDnsA(b)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { s.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun resolveHost(h: String): String {
+        if (isIpLiteral(h)) return h
+        for (sv in listOf(dnsServer.ifBlank { "1.1.1.1" }, "1.1.1.1", "8.8.8.8").distinct()) {
+            dnsOverTcp(h, sv)?.let { return it }
+        }
+        return try { InetAddress.getByName(h).hostAddress } catch (_: Throwable) { h }
+    }
+
     private fun payloadProblem(src: String): String? {
         val t = src.trim()
         if (t.isEmpty()) return null
