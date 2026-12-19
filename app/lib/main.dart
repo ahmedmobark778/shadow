@@ -191,12 +191,15 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   String? code, botLink;
   Timer? timer;
   final _codeCtl = TextEditingController();
+  // تسجيل دخول بالإيميل — للناس اللي مش معاها تليجرام
+  bool useEmail = false, signup = false;
+  final _emailCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController();
 
   @override
   void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _emailCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -260,6 +263,67 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> emailAuth() async {
+    final email = _emailCtl.text.trim();
+    final pass = _passCtl.text;
+    if (!email.contains('@') || !email.contains('.')) { toast(context, 'اكتب إيميل صح'); return; }
+    if (pass.length < 6) { toast(context, 'الباسورد 6 حروف على الأقل'); return; }
+    setState(() => busy = true);
+    try {
+      await Api.resolve(force: true);
+      final r = await Api.post(signup ? '/auth/register' : '/auth/login', {
+        'email': email,
+        'password': pass,
+        if (signup) 'name': _nameCtl.text.trim(),
+      });
+      Api.token = r['token'];
+      Api.user = Map<String, dynamic>.from(r['user'] as Map);
+      await Api.save();
+      await Logbook.add('info', 'login', signup ? 'تم إنشاء حساب جديد بالإيميل' : 'تم تسجيل الدخول بالإيميل', push: false);
+      if (mounted) Navigator.pushReplacement(context, CupertinoPageRoute(builder: (_) => const HomePage()));
+    } catch (e) {
+      if (mounted) setState(() => busy = false);
+      final m = '$e';
+      await Logbook.add('error', 'login', 'فشل الدخول بالإيميل: $m');
+      if (!mounted) return;
+      if (m.contains('email_taken')) toast(context, 'الإيميل ده متسجل قبل كده — جرّب تسجيل الدخول');
+      else if (m.contains('bad_login')) toast(context, 'الإيميل أو الباسورد غلط');
+      else if (m.contains('bad_email')) toast(context, 'اكتب إيميل صح');
+      else if (m.contains('weak_password')) toast(context, 'الباسورد 6 حروف على الأقل');
+      else if (m.contains('banned')) toast(context, 'حسابك محظور');
+      else toast(context, Api.isNetworkError(e) ? 'مفيش اتصال بالسيرفر دلوقتي. جرّب لما النت يرجع.' : 'مقدرتش أدخل: $m');
+    }
+  }
+
+  Widget _emailForm(BuildContext c) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (signup) ...[
+        CupertinoTextField(controller: _nameCtl, placeholder: 'الاسم', padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12))),
+        const SizedBox(height: 10),
+      ],
+      CupertinoTextField(controller: _emailCtl, placeholder: 'الإيميل', keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next, autocorrect: false, padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12))),
+      const SizedBox(height: 10),
+      CupertinoTextField(controller: _passCtl, placeholder: 'الباسورد', obscureText: true,
+          textInputAction: TextInputAction.done, padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+          onSubmitted: (_) => busy ? null : emailAuth()),
+      const SizedBox(height: 16),
+      CupertinoButton.filled(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          onPressed: busy ? null : emailAuth,
+          child: busy
+              ? const CupertinoActivityIndicator()
+              : Text(signup ? 'إنشاء حساب' : 'تسجيل الدخول', style: const TextStyle(fontWeight: FontWeight.w600))),
+      CupertinoButton(
+          padding: const EdgeInsets.only(top: 4),
+          onPressed: busy ? null : () => setState(() { signup = !signup; }),
+          child: Text(signup ? 'عندي حساب بالفعل' : 'معنديش حساب — أعمل واحد', style: const TextStyle(fontSize: 13))),
+    ]);
+  }
+
   @override
   Widget build(BuildContext c) => CupertinoPageScaffold(
         backgroundColor: CupertinoColors.black,
@@ -276,13 +340,25 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
               const SizedBox(height: 4),
               const Center(child: Text('اتصال آمن وسريع', style: TextStyle(color: CupertinoColors.systemGrey))),
               const SizedBox(height: 90),
-              CupertinoButton.filled(
+              CupertinoSlidingSegmentedControl<int>(
+                groupValue: useEmail ? 1 : 0,
+                thumbColor: kAccent.withOpacity(.85),
+                backgroundColor: kCard,
+                children: const {
+                  0: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('تليجرام')),
+                  1: Padding(padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), child: Text('إيميل')),
+                },
+                onValueChanged: (v) { if (busy) return; setState(() { useEmail = v == 1; needCode = false; badCode = false; }); },
+              ),
+              const SizedBox(height: 18),
+              if (useEmail) _emailForm(c),
+              if (!useEmail) CupertinoButton.filled(
                   onPressed: busy ? null : telegram,
                   child: busy
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
-              if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
-              if (needCode) ...[
+              if (busy && !useEmail) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              if (!useEmail && needCode) ...[
                 const SizedBox(height: 20),
                 Container(
                   padding: const EdgeInsets.all(14),
