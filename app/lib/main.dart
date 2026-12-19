@@ -196,7 +196,15 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   final _userCtl = TextEditingController(), _passCtl = TextEditingController(), _nameCtl = TextEditingController(), _phoneCtl = TextEditingController(), _inviteCtl = TextEditingController();
 
   @override
-  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); _loadMethods(); }
+
+  // السيرفر بيقولنا هل كود الدعوة أو التحقق بالـ SMS مطلوبين ولا التسجيل عادي
+  Future<void> _loadMethods() async {
+    try {
+      final m = await Api.get('/auth/methods');
+      if (m is Map && mounted) setState(() { inviteNeeded = m['invite'] == true; smsOn = m['sms'] == true; });
+    } catch (_) {}
+  }
 
   @override
   void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); _codeCtl.dispose(); _userCtl.dispose(); _passCtl.dispose(); _nameCtl.dispose(); _phoneCtl.dispose(); _inviteCtl.dispose(); _smsCtl.dispose(); super.dispose(); }
@@ -265,6 +273,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   // ---------- الدخول بيوزر وباسورد (للي مش معاه تليجرام) ----------
   bool verifying = false; // شاشة كود التحقق اللي جاي في SMS
+  bool inviteNeeded = false, smsOn = false; // بيتقروا من السيرفر، وافتراضيهم مقفول
   final _smsCtl = TextEditingController();
 
   Future<void> _loginOk(dynamic r, String note) async {
@@ -280,7 +289,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     final pass = _passCtl.text;
     if (user.length < 3) { toast(context, 'اليوزر 3 حروف على الأقل'); return; }
     if (pass.length < 6) { toast(context, 'الباسورد 6 حروف على الأقل'); return; }
-    if (signup && _phoneCtl.text.trim().isEmpty) { toast(context, 'اكتب رقم الموبايل عشان يوصلك كود التحقق'); return; }
+    if (signup && smsOn && _phoneCtl.text.trim().isEmpty) { toast(context, 'اكتب رقم الموبايل عشان يوصلك كود التحقق'); return; }
     setState(() => busy = true);
     try {
       await Api.resolve(force: true);
@@ -400,10 +409,14 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       if (signup) ...[
         _field(_nameCtl, 'الاسم (اختياري)'),
         const SizedBox(height: 10),
-        _field(_phoneCtl, 'رقم الموبايل (اختياري)', kb: TextInputType.phone),
-        const SizedBox(height: 10),
-        _field(_inviteCtl, 'كود الدعوة (لو مطلوب)', kb: TextInputType.text),
-        const SizedBox(height: 10),
+        if (smsOn) ...[
+          _field(_phoneCtl, 'رقم الموبايل (للتحقق)', kb: TextInputType.phone),
+          const SizedBox(height: 10),
+        ],
+        if (inviteNeeded) ...[
+          _field(_inviteCtl, 'كود الدعوة', kb: TextInputType.text),
+          const SizedBox(height: 10),
+        ],
       ],
       _field(_userCtl, 'اليوزر', kb: TextInputType.text),
       const SizedBox(height: 10),
