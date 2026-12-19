@@ -2,19 +2,17 @@
 # بيجهز مشروع أندرويد كامل: flutter create + نسخ كود Kotlin + تعديل Manifest و Gradle
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"; cd "$ROOT/app"
-PKG="com.shadow.shadow_terminal_plus"
-[ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
+PKG="com.omarvpn.tunnel"
+[ -d android ] || flutter create . --org com.omarvpn --project-name omarvpn --platforms android
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
 for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
 # PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
 # و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
+# النسخة دي بتتبني من غير بايثون مدمج: بناخد الـ stub بدل الجسر الحقيقي، ومن غير Chaquopy.
 rm -f "$KDIR/PyBridge.kt"
-sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridge.kt" > "$KDIR/PyBridge.kt"
-mkdir -p android/app/src/main/python
-cp "$ROOT"/android_native/python/*.py android/app/src/main/python/
-python3 "$ROOT/tools/patch_python.py" "$ROOT"
+sed "s/PKG/$PKG/g" "$ROOT/android_native/PyBridgeStub.kt" > "$KDIR/PyBridge.kt"
 # اسم كلاس الـ JNI لازم يطابق اللي مكتوب جوه libhev-socks5-tunnel.so (الـ workflow بيكتشفه)، وإلا التحميل بيفشل.
 # بنولّد كلاس لكل مسار مكتشف، والكود بيتربط بالأول. الافتراضي لو مفيش اكتشاف: com/v2ray/ang/service/TProxyService
 TP_LIST="$(grep -E '^[A-Za-z0-9_/]+$' "$ROOT/native/tproxy_class.txt" 2>/dev/null || true)"
@@ -139,7 +137,7 @@ for rg,patch in (('android/build.gradle.kts',KTS_PATCH),('android/build.gradle',
         t=open(rg).read()
         if 'shadow-compilesdk' not in t: open(rg,'w').write(patch+t)
 m=open('android/app/src/main/AndroidManifest.xml').read()
-m=re.sub(r'(<application[^>]*?android:label=")[^"]*(")', lambda x: x.group(1)+'Shadow Tunnel Plus'+x.group(2), m, 1)
+m=re.sub(r'(<application[^>]*?android:label=")[^"]*(")', lambda x: x.group(1)+'Omar VPN'+x.group(2), m, 1)
 open('android/app/src/main/AndroidManifest.xml','w').write(m)
 for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()

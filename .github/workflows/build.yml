@@ -121,6 +121,7 @@ jobs:
       # فحص معلوماتي بس: بيقول بدري لو مكتبة في القائمة مالهاش نسخة أندرويد.
       # مش بيمنع البناء ومش بيغيّر أي حاجة — مجرد تشخيص في الـ Summary.
       - name: Python wheels pre-flight (android/cp312/arm64)
+        if: ${{ !startsWith(github.ref_name, 'friend') }}
         continue-on-error: true
         run: |
           set +e
@@ -224,6 +225,7 @@ jobs:
           echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # الحاجز الحقيقي: يا libpython جوه الـ APK، يا الـ run بيفشل. مفيش APK من غير بايثون.
       - name: Verify embedded Python is inside the APK
+        if: ${{ !startsWith(github.ref_name, 'friend') }}
         run: |
           set -e
           APK=app/build/app/outputs/flutter-apk/app-release.apk
