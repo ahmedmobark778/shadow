@@ -194,7 +194,13 @@ app.get('/get', (req, res) => {
 const OWNER = String(process.env.OWNER_TELEGRAM_ID || ADMINS[0] || '').trim();
 const isOwnerId = tg => !!OWNER && String(tg) === OWNER;
 const roleOf = tg => (isOwnerId(tg) || db.adminIds.includes(String(tg))) ? 'admin' : 'user';
-const refresh = u => { u.role = roleOf(u.telegramId); u.isOwner = isOwnerId(u.telegramId); return u; };
+const OWNER_EMAIL = String(process.env.OWNER_EMAIL || '').trim().toLowerCase();
+const isOwnerEmail = e => !!e && !!OWNER_EMAIL && String(e).toLowerCase() === OWNER_EMAIL;
+const refresh = u => {
+  u.role = (isOwnerId(u.telegramId) || isOwnerEmail(u.email) || db.adminIds.includes(String(u.telegramId))) ? 'admin' : 'user';
+  u.isOwner = isOwnerId(u.telegramId) || isOwnerEmail(u.email);
+  return u;
+};
 function upsertUser(tgId, name) {
   tgId = String(tgId);
   let u = db.users.find(x => x.telegramId === tgId);
