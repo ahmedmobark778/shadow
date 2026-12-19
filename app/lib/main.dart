@@ -2494,7 +2494,7 @@ class _ConfigsTabState extends State<ConfigsTab> {
         const SizedBox(height: 10),
         CupertinoTextField(
           controller: _lineCtl,
-          placeholder: '51.210.183.106:443@user:pass',
+          placeholder: '203.0.113.10:443@user:pass',
           placeholderStyle: const TextStyle(fontSize: 12),
           padding: const EdgeInsets.all(10),
           style: const TextStyle(fontSize: 13),
