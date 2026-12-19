@@ -112,7 +112,7 @@ jobs:
               echo "using the existing signing key"
             else
               keytool -genkeypair -v -keystore signing/shadow-release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" \
-                -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shadow Tunnel, O=ShadowExploit, C=EG"
+                -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Omar VPN, O=Omar, C=EG"
               gh release delete signing --cleanup-tag --yes 2>/dev/null || true
               gh release create signing signing/shadow-release.jks --title "signing key (DO NOT DELETE)" \
                 --notes "Android release signing key. Keep this repository private." --prerelease
