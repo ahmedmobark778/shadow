@@ -172,7 +172,9 @@ jobs:
           cd app
           if ! flutter build apk --release --target-platform android-arm64 \
                --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} \
-               --dart-define=BUILD=${{ github.run_number }} 2>&1 | tee /tmp/build.log; then
+               --dart-define=BUILD=${{ github.run_number }} \
+               --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \
+               --dart-define=API_BASE=${{ vars.FRIEND_API_BASE }} 2>&1 | tee /tmp/build.log; then
             {
               echo "### ❌ فشل بناء الـ APK"
               echo ""
@@ -281,13 +283,16 @@ jobs:
         run: |
           set -e   # لو النشر فشل، الخطوة تفشل — الـ echo اللي تحت ما يغطّيش على الفشل
           cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
-          gh release delete latest --cleanup-tag --yes || true
-          gh release create latest shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
+          # فرع friend بينشر على تاج لوحده عشان ما يستبدلش نسخة صاحب المشروع
+          TAG=latest
+          case "${{ github.ref_name }}" in friend*) TAG=friend-latest ;; esac
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
             --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
           {
             echo "## ✅ الـ APK جاهز"
             echo ""
-            echo "- تحميل مباشر: https://github.com/${{ github.repository }}/releases/download/latest/shadow-tunnel.apk"
+            echo "- تحميل مباشر: https://github.com/${{ github.repository }}/releases/download/$TAG/shadow-tunnel.apk"
             echo "- أو من: Releases ← latest ← shadow-tunnel.apk"
             echo ""
             echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."

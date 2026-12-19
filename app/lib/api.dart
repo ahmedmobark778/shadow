@@ -29,7 +29,11 @@ class Api {
   static bool isNetworkError(Object e) => e is SocketException || e is http.ClientException || e is TimeoutException || e is HandshakeException;
 
   // عنوان السيرفر مش بيتعدّل يدوي: بيتحدد تلقائي من assets/server.json (ومن ملف إعدادات على الموقع لو متحدد)
-  static String base = 'http://de28.spaceify.eu:26255';
+  // عنوان السيرفر: لو البناء اتعمل بـ --dart-define=API_BASE=... بيبقى هو الثابت ومفيش أي حل تلقائي.
+  // ده اللي بيخلي نسخة صاحبك تروح على سيرفره هو، مش على سيرفري.
+  static const String _fixedBase = String.fromEnvironment('API_BASE');
+  static bool get isFixed => _fixedBase.isNotEmpty;
+  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'http://de28.spaceify.eu:26255';
   static String? token;
   static Map<String, dynamic>? user;
   static bool get isAdmin => user?['role'] == 'admin';
@@ -49,6 +53,7 @@ class Api {
     token = p.getString('token');
     final u = p.getString('user');
     if (u != null && u.isNotEmpty) { try { user = Map<String, dynamic>.from(jsonDecode(u) as Map); } catch (_) {} }
+    if (isFixed) return;   // نسخة مربوطة بسيرفر واحد: مفيش تبديل ولا حل تلقائي
     final good = p.getString('lastGood');
     if (good != null && good.isNotEmpty) {
       base = good;

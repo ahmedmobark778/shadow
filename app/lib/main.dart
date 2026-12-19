@@ -492,6 +492,10 @@ class _PythonLogoPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
+/// نسخة مبسّطة (لصاحبك): من غير بايثون، من غير سحب سيرفرات من الموقع، ومن غير تبديل تلقائي.
+/// بتتفعّل وقت البناء: --dart-define=LITE_BUILD=true
+const bool kLite = bool.fromEnvironment('LITE_BUILD');
+
 // ---------- Home (Tab bar) ----------
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -499,11 +503,13 @@ class HomePage extends StatelessWidget {
   Widget build(BuildContext c) => CupertinoTabScaffold(
         tabBar: CupertinoTabBar(items: [
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
-          BottomNavigationBarItem(icon: const PythonLogo(size: 24), label: tr('بايثون')),
+          if (!kLite) BottomNavigationBarItem(icon: const PythonLogo(size: 24), label: tr('بايثون')),
           BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
           if (Api.isAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمن')),
         ]),
-        tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => [const ConnectPage(), const ScriptsPage(), const ChatPage(), const AdminPage()][i]),
+        tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => (kLite
+            ? [const ConnectPage(), const ChatPage(), const AdminPage()]
+            : [const ConnectPage(), const ScriptsPage(), const ChatPage(), const AdminPage()])[i]),
       );
 }
 
@@ -765,7 +771,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
   Future<void> _connectWithFailover() async {
-    final autoSwitch = (await Api.prefGet('autoswitch')) != '0';
+    final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
     final start = cfg!;
     String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي');
     if (err == null) { await _onConnected(); return; }
@@ -962,7 +968,7 @@ class _ConnectPageState extends State<ConnectPage> {
               trailing: const CupertinoListTileChevron(),
               onTap: _speedTest,
             ),
-            CupertinoListTile(
+            if (!kLite) CupertinoListTile(
               leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
               title: const Text('سحب سيرفر من الموقع'),
               subtitle: const Text('تفتح الموقع جوه التطبيق وتاخد الحساب بزرار'),
@@ -979,7 +985,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 ch.invokeMethod('setReconnect', {'value': v}).catchError((_) {});
               }),
             ),
-            CupertinoListTile(
+            if (!kLite) CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_branch, color: kAccent),
               title: const Text('التبديل التلقائي بين السيرفرات'),
               subtitle: const Text('لو السيرفر مش بيوصل، بيجرّب نفسه من غير بروكسي وبعدها باقي الملفات لوحده'),
