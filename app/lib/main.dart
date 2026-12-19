@@ -1660,7 +1660,7 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'سيرفرات': const ServersTab(),
+      'إحصاء': const StatsTab(), 'متصلين': const OnlineTab(),
       'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
@@ -1682,6 +1682,79 @@ class _AdminPageState extends State<AdminPage> {
   }
 }
 
+// المتصلين دلوقتي: مين فاتح التطبيق في آخر 10 دقايق، بآخر ظهور لكل واحد
+class OnlineTab extends StatefulWidget { const OnlineTab({super.key}); @override State<OnlineTab> createState() => _OnlineTabState(); }
+class _OnlineTabState extends State<OnlineTab> {
+  List rows = [];
+  bool loading = true;
+  @override void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    try {
+      final r = await Api.get('/admin/users');
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final list = (r as List)
+          .where((u) => u['lastSeen'] != null && now - (u['lastSeen'] as int) < 10 * 60 * 1000)
+          .toList()
+        ..sort((a, b) => (b['lastSeen'] as int).compareTo(a['lastSeen'] as int));
+      if (mounted) setState(() { rows = list; loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  String _ago(int ts) {
+    final m = ((DateTime.now().millisecondsSinceEpoch - ts) / 60000).round();
+    if (m <= 0) return 'دلوقتي';
+    if (m == 1) return 'من دقيقة';
+    return 'من $m دقيقة';
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    if (loading) return const Center(child: CupertinoActivityIndicator());
+    return CustomScrollView(slivers: [
+      CupertinoSliverRefreshControl(onRefresh: _load),
+      SliverPadding(
+        padding: const EdgeInsets.all(14),
+        sliver: SliverList(
+            delegate: SliverChildListDelegate([
+        Text('${rows.length} متصل دلوقتي', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+        const SizedBox(height: 4),
+        const Text('اللي فاتحين التطبيق في آخر 10 دقايق', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+        const SizedBox(height: 12),
+        if (rows.isEmpty)
+          const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش حد متصل دلوقتي', style: TextStyle(color: CupertinoColors.systemGrey))))
+        else
+          for (final u in rows)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
+              child: Row(children: [
+                Container(width: 9, height: 9, decoration: const BoxDecoration(color: kGreen, shape: BoxShape.circle)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${u['name'] ?? u['username'] ?? 'مستخدم'}',
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                    const SizedBox(height: 2),
+                    Text(
+                      [if (u['username'] != null) '@${u['username']}', if (u['phone'] != null && '${u['phone']}'.isNotEmpty) '${u['phone']}']
+                          .join(' · '),
+                      style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
+                    ),
+                  ]),
+                ),
+                Text(_ago(u['lastSeen'] as int), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+              ]),
+            ),
+            ])),
+      ),
+    ]);
+  }
+}
+
 class StatsTab extends StatefulWidget { const StatsTab({super.key}); @override State<StatsTab> createState() => _StatsTabState(); }
 class _StatsTabState extends State<StatsTab> {
   Map s = {};
@@ -1692,7 +1765,7 @@ class _StatsTabState extends State<StatsTab> {
     const items = [
       ['users', 'المستخدمين', CupertinoIcons.person_2_fill], ['online', 'أونلاين', CupertinoIcons.dot_radiowaves_left_right],
       ['admins', 'الأدمنية', CupertinoIcons.star_fill], ['banned', 'المحظورين', CupertinoIcons.nosign],
-      ['configs', 'الكونفجات', CupertinoIcons.doc_text_fill], ['servers', 'السيرفرات', CupertinoIcons.cloud_fill],
+      ['configs', 'الكونفجات', CupertinoIcons.doc_text_fill],
     ];
     return ListView(padding: const EdgeInsets.all(14), children: [
       GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2,
@@ -1898,168 +1971,7 @@ class _CrudListState extends State<CrudList> {
 // ---------- السيرفرات (إدخال يدوي) ----------
 // الخانة دي مكان السيرفرات: بتكتب الهوست/البورت/اليوزر/الباسورد بإيدك، وبتتحوّل بزرار واحد
 // لكونفج SSH شغّال في تاب «كونفج» (بـ SSL أو مباشر). مفيش أي سحب تلقائي هنا.
-class ServersTab extends StatefulWidget { const ServersTab({super.key}); @override State<ServersTab> createState() => _ServersTabState(); }
 
-class _ServersTabState extends State<ServersTab> {
-  List items = [];
-  bool loading = true;
-
-  @override
-  void initState() { super.initState(); load(); }
-
-  Future<void> load() async {
-    try {
-      final r = await Api.get('/admin/servers');
-      if (mounted) setState(() { items = r is List ? r : []; loading = false; });
-    } catch (e) {
-      if (mounted) {
-        setState(() => loading = false);
-        if (!Api.isNetworkError(e)) toast(context, errText(e));
-      }
-    }
-  }
-
-  Future<void> edit([Map? it]) async {
-    final ctl = {
-      'name': TextEditingController(text: '${it?['name'] ?? ''}'),
-      'host': TextEditingController(text: '${it?['host'] ?? ''}'),
-      'port': TextEditingController(text: '${it?['port'] ?? '22'}'),
-      'user': TextEditingController(text: '${it?['user'] ?? ''}'),
-      'pass': TextEditingController(text: '${it?['pass'] ?? ''}'),
-      'sni': TextEditingController(text: '${it?['sni'] ?? ''}'),
-    };
-    String mode = '${it?['mode'] ?? 'ssl'}';
-    const modes = {'ssl': 'SSL', 'direct': 'مباشر'};
-    try {
-      final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => StatefulBuilder(builder: (_, set) => CupertinoAlertDialog(
-        title: Text(it == null ? 'سيرفر جديد' : 'تعديل السيرفر'),
-        content: SizedBox(height: 330, child: SingleChildScrollView(child: Column(children: [
-          const SizedBox(height: 10),
-          CupertinoSlidingSegmentedControl<String>(
-            groupValue: mode, onValueChanged: (v) => set(() => mode = v ?? mode),
-            children: {for (final e in modes.entries) e.key: Text(e.value, style: const TextStyle(fontSize: 12))},
-          ),
-          for (final e in const {
-            'name': 'الاسم (اختياري)', 'host': 'الهوست / IP', 'port': 'البورت (22)',
-            'user': 'اليوزر', 'pass': 'الباسورد', 'sni': 'SNI (لو SSL)',
-          }.entries)
-            Padding(padding: const EdgeInsets.only(top: 8), child: CupertinoTextField(
-              controller: ctl[e.key],
-              placeholder: e.value,
-              obscureText: e.key == 'pass',
-              keyboardType: (e.key == 'port') ? TextInputType.number : TextInputType.text,
-            )),
-        ]))),
-        actions: [
-          CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
-          CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('حفظ')),
-        ],
-      )));
-      if (ok != true) return;
-      final body = <String, dynamic>{
-        'name': ctl['name']!.text.trim(),
-        'host': ctl['host']!.text.trim(),
-        'port': ctl['port']!.text.trim(),
-        'user': ctl['user']!.text.trim(),
-        'pass': ctl['pass']!.text,
-        'sni': ctl['sni']!.text.trim(),
-        'mode': mode,
-      };
-      if (body['host'] == '') { if (mounted) toast(context, 'اكتب الهوست الأول'); return; }
-      if (it == null) { await Api.post('/admin/servers', body); }
-      else { await Api.put('/admin/servers/${it['id']}', body); }
-      if (mounted) toast(context, 'اتحفظ ✅');
-      load();
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    } finally {
-      for (final c in ctl.values) { c.dispose(); }
-    }
-  }
-
-  /// بيحوّل السيرفر لكونفج SSH شغّال (SSL أو مباشر) بيظهر في تاب «كونفج» وقايمة الاتصال.
-  Future<void> toConfig(Map it) async {
-    try {
-      await Api.post('/admin/configs', {
-        'name': '${(it['name'] ?? '').toString().isEmpty ? it['host'] : it['name']}',
-        'protocol': 'ssh',
-        'address': it['host'],
-        'port': '${it['port'] ?? 22}',
-        'sshUser': it['user'] ?? '',
-        'sshPass': it['pass'] ?? '',
-        'mode': '${it['mode'] ?? 'ssl'}',
-        'sni': it['sni'] ?? '',
-      });
-      if (mounted) toast(context, 'اتعمل كونفج من السيرفر ✅ — شوفه في تاب «كونفج»');
-    } catch (e) {
-      if (mounted) toast(context, errText(e));
-    }
-  }
-
-  Future<void> _openLogs() => Navigator.push(context, CupertinoPageRoute(builder: (_) => const AdminLogsPage()));
-
-  @override
-  Widget build(BuildContext c) => ListView(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-          child: Row(children: [
-            Expanded(child: CupertinoButton.filled(
-              padding: const EdgeInsets.symmetric(vertical: 10), onPressed: () => edit(),
-              child: const Text('+ سيرفر جديد'),
-            )),
-            const SizedBox(width: 10),
-            CupertinoButton(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-              color: kField, borderRadius: BorderRadius.circular(10), onPressed: _openLogs,
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [Icon(CupertinoIcons.exclamationmark_bubble, size: 16), SizedBox(width: 6), Text('الأخطاء', style: TextStyle(fontSize: 13))]),
-            ),
-          ]),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text('البيانات دي بتتخزن على السيرفر وبتتحوّل لكونفج SSH بزرار — تقدر تكتب اليوزر والباسورد بإيدك في أي وقت.',
-              style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey.resolveFrom(context))),
-        ),
-        const SizedBox(height: 10),
-        if (loading) const Padding(padding: EdgeInsets.all(24), child: Center(child: CupertinoActivityIndicator())),
-        if (!loading && items.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش سيرفرات — اضغط «+ سيرفر جديد»', style: TextStyle(color: CupertinoColors.systemGrey)))),
-        CupertinoListSection.insetGrouped(children: [
-          for (final it in items.whereType<Map>())
-            Dismissible(
-              key: ValueKey('${it['id']}'),
-              direction: DismissDirection.endToStart,
-              background: Container(color: kRed, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), child: const Icon(CupertinoIcons.delete, color: CupertinoColors.white)),
-              onDismissed: (_) async { await Api.del('/admin/servers/${it['id']}'); load(); },
-              child: CupertinoListTile(
-                leading: Icon(it['enabled'] == false ? CupertinoIcons.bolt_slash_fill : CupertinoIcons.bolt_fill, color: it['enabled'] == false ? CupertinoColors.systemGrey : kGreen),
-                title: Text('${(it['name'] ?? '').toString().isEmpty ? it['host'] : it['name']}'),
-                subtitle: Text(ltr('${it['host']}:${it['port'] ?? 22}') + '  •  ${it['user'] ?? ''}  •  ${it['mode'] == 'direct' ? 'مباشر' : 'SSL'}',
-                    style: const TextStyle(fontSize: 12)),
-                trailing: CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async {
-                  await Api.put('/admin/servers/${it['id']}', {'enabled': v});
-                  load();
-                }),
-                onTap: () async {
-                  final a = await showCupertinoModalPopup<String>(context: context, builder: (d) => CupertinoActionSheet(
-                    title: Text('${it['host']}'),
-                    message: Text(ltr('${it['user'] ?? ''}@${it['host']}:${it['port'] ?? 22}')),
-                    actions: [
-                      CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'cfg'), child: const Text('تحويله لكونفج شغّال')),
-                      CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'edit'), child: const Text('تعديل اليوزر/الباسورد')),
-                      CupertinoActionSheetAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, 'del'), child: const Text('حذف')),
-                    ],
-                    cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
-                  ));
-                  if (a == 'cfg') await toConfig(it);
-                  else if (a == 'edit') await edit(it);
-                  else if (a == 'del') { await Api.del('/admin/servers/${it['id']}'); load(); }
-                },
-              ),
-            ),
-        ]),
-        const SizedBox(height: 20),
-      ]);
-}
 
 // ---------- سجل أخطاء المستخدمين (للأدمن) ----------
 class AdminLogsPage extends StatefulWidget { const AdminLogsPage({super.key}); @override State<AdminLogsPage> createState() => _AdminLogsPageState(); }
