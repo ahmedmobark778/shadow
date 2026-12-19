@@ -43,7 +43,21 @@ class SshEngine(
     private val dnsServer: String = "1.1.1.1",
     private val tunnelDns: Boolean = true
 ) {
-    companion object { const val SOCKS_PORT = 10808 }
+    companion object {
+        const val SOCKS_PORT = 10808
+        // مهلة قراءة أثناء المصافحة: من غيرها سيرفر بيفتح TCP وبيسكت بيخلّي الاتصال معلّق للأبد
+        private const val HANDSHAKE_TIMEOUT_MS = 12000
+        // سياق TLS واحد مشترك: إعادة استخدامه بتخلي الجلسة تتعاد (session resumption) بدل مصافحة كاملة
+        // كل محاولة — والسيرفر ده بيرفض أغلب المصافحات الكاملة.
+        private val sslCtx: SSLContext by lazy {
+            val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(c: Array<X509Certificate>?, a: String?) {}
+                override fun checkServerTrusted(c: Array<X509Certificate>?, a: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+            })
+            SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
+        }
+    }
 
     private var session: Session? = null
     private var server: ServerSocket? = null
@@ -255,14 +269,7 @@ class SshEngine(
     // ---------- TLS (بدون التحقق من الشهادة: SNI الوهمي بيبوّظ التحقق، وأمان الاتصال من SSH نفسه) ----------
     @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")
     private fun tls(raw: Socket, sni: String, port: Int): Socket {
-        val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
-            override fun checkClientTrusted(c: Array<X509Certificate>?, a: String?) {}
-            override fun checkServerTrusted(c: Array<X509Certificate>?, a: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-        })
-        val ctx = SSLContext.getInstance("TLS")
-        ctx.init(null, trustAll, SecureRandom())
-        val s = ctx.socketFactory.createSocket(raw, sni, port, true) as SSLSocket
+        val s = sslCtx.socketFactory.createSocket(raw, sni, port, true) as SSLSocket
         // SNIHostName بيرفض عناوين الـ IP ويرمي IllegalArgumentException، فبنستخدمه مع الأسماء بس
         if (Build.VERSION.SDK_INT >= 24 && !isIpLiteral(sni)) {
             try {
@@ -271,7 +278,9 @@ class SshEngine(
                 s.sslParameters = p
             } catch (_: Throwable) {}
         }
+        try { raw.soTimeout = HANDSHAKE_TIMEOUT_MS } catch (_: Throwable) {}
         s.startHandshake()
+        try { raw.soTimeout = 0 } catch (_: Throwable) {}
         return s
     }
 
