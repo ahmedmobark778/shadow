@@ -181,8 +181,6 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   bool busy = false, done = false, checking = false;
-  bool needCode = false;                       // السيرفر طلب كود الدخول اللي في شات البوت
-  final codeCtrl = TextEditingController();
   String? code;
   Timer? timer;
 
@@ -190,7 +188,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
 
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); codeCtrl.dispose(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); timer?.cancel(); super.dispose(); }
 
   // أول ما المستخدم يرجع من تليجرام للتطبيق نفحص التحقق فوراً
   @override
@@ -202,9 +200,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     if (code == null || done || checking) return;
     checking = true;
     try {
-      final q = needCode && codeCtrl.text.trim().isNotEmpty ? '?confirm=${Uri.encodeComponent(codeCtrl.text.trim())}' : '';
-      final r = await Api.get('/auth/status/$code$q');
-      if (r['needCode'] == true && !needCode && mounted) setState(() => needCode = true);
+      final r = await Api.get('/auth/status/$code');
       if (r['verified'] == true && !done) {
         done = true; timer?.cancel();
         Api.token = r['token'];
@@ -260,20 +256,6 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
               if (busy) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
-              if (needCode) ...[
-                const SizedBox(height: 18),
-                const Text('وصلك كود ٦ أرقام في شات البوت على تليجرام. اكتبه هنا:',
-                    textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
-                const SizedBox(height: 8),
-                CupertinoTextField(
-                  controller: codeCtrl,
-                  placeholder: 'كود الدخول',
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  maxLength: 6,
-                  onChanged: (_) => _check(),
-                ),
-              ],
               const SizedBox(height: 40),
               const SizedBox(height: 26),
               const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
@@ -529,29 +511,6 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
-  // الخطأ الكامل بيتسجل هنا للأدمن بس. المستخدم بيشوف رسالة قصيرة.
-  Future<void> _logError(String msg) async {
-    try {
-      final old = await Api.cacheGet('connect_errors');
-      final list = old is List ? List.from(old) : [];
-      list.insert(0, {'at': DateTime.now().millisecondsSinceEpoch, 'cfg': '${cfg?['name'] ?? ''}', 'msg': msg});
-      await Api.cacheSet('connect_errors', list.take(40).toList());
-    } catch (_) {}
-  }
-
-  // نفس السيرفر بالظبط، بس من غير بروكسي ولا payload: أحسن طريق متاح لنفس الهوست.
-  String _cleanLink(String link, String port) {
-    try {
-      final u = Uri.parse(link);
-      final q = Map<String, String>.from(u.queryParameters);
-      if (!q.containsKey('mode') && q.isEmpty) return link;
-      q.remove('payload');
-      q.remove('proxy');
-      q['mode'] = port == '443' ? 'ssl' : 'direct';
-      return u.replace(queryParameters: q).toString();
-    } catch (_) { return link; }
-  }
-
   Future<void> toggle() async {
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
     setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
@@ -575,28 +534,8 @@ class _ConnectPageState extends State<ConnectPage> {
       _set(!connected);
       if (mounted) toast(context, 'وضع محاكاة: النواة مش مربوطة على الجهاز ده');
     } on PlatformException catch (e) {
-      await _logError(e.message ?? 'خطأ');
-      var ok = false;
-      final orig = '${cfg!['link'] ?? ''}';
-      final alt = _cleanLink(orig, '${cfg!['port'] ?? ''}');
-      if (alt != orig) {
-        try {
-          await ch.invokeMethod('connect', {'link': alt, 'dns': await Api.prefGet('dns'), 'reconnect': reconnect, 'compress': (await Api.prefGet('compress')) != '0', 'tdns': (await Api.prefGet('tdns')) != '0'});
-          _set(true);
-          ok = true;
-          Api.cacheSet('last_cfg', cfg!['id']);
-          await _logError('اتصل تلقائي من غير بروكسي/بايلود');
-        } on PlatformException catch (e2) {
-          await _logError(e2.message ?? 'خطأ');
-        } catch (e2) {
-          await _logError(errText(e2));
-        }
-      }
-      if (!ok && mounted) toast(context, 'مقدرتش أتصل. جرّب تاني بعد شوية.');
-    } catch (e) {
-      await _logError(errText(e));
-      if (mounted) toast(context, 'مقدرتش أتصل. جرّب تاني بعد شوية.');
-    }
+      if (mounted) toast(context, e.message ?? 'خطأ');
+    } catch (e) { if (mounted) toast(context, errText(e)); }
     stageTimer?.cancel();
     if (mounted) setState(() { busy = false; stage = ''; });
   }
@@ -796,7 +735,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          if (connected && diag.isNotEmpty && Api.isAdmin)
+          if (connected && diag.isNotEmpty)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
@@ -1240,11 +1179,10 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
+      'إحصاء': const StatsTab(), 'مزوّدين': const ProvidersTab(), 'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
       'بايثون': const ScriptsTab(),
-      'أخطاء': const ErrorLogTab(),
       'إعدادات': const SettingsTab(),
     };
     final names = tabs.keys.toList();
@@ -1254,11 +1192,253 @@ class _AdminPageState extends State<AdminPage> {
       child: SafeArea(child: Column(children: [
         Padding(padding: const EdgeInsets.all(12), child: CupertinoSlidingSegmentedControl<int>(
           groupValue: tab, onValueChanged: (v) => setState(() => tab = v ?? 0),
-          children: {for (var i = 0; i < names.length; i++) i: Text(names[i], style: const TextStyle(fontSize: 11))},
+          // 8 تابات على شاشة ضيقة: FittedBox بيمنع أي overflow بدل ما الكلام يتقصّ
+          children: {for (var i = 0; i < names.length; i++) i: FittedBox(fit: BoxFit.scaleDown, child: Text(names[i], style: const TextStyle(fontSize: 11)))},
         )),
         Expanded(child: KeyedSubtree(key: ValueKey(tab), child: tabs.values.elementAt(tab))),
       ])),
     );
+  }
+}
+
+// ---------- مزوّدو السيرفرات (sshs8 / sshmax / غيرهم) ----------
+// الخانة دي بتسحب السيرفرات من صفحات المزوّدين بأنواعها (SSH / SSH+SSL / SSH+Payload / VMess / VLESS / Trojan / SS)
+// وتفحصها وترتّبها بالأسرع، وبعدين تستوردها ككونفجات عادية بتظهر في تاب «كونفج».
+class ProvidersTab extends StatefulWidget { const ProvidersTab({super.key}); @override State<ProvidersTab> createState() => _ProvidersTabState(); }
+
+class _ProvidersTabState extends State<ProvidersTab> {
+  Map st = {};
+  bool loading = true, busy = false;
+  final Set<String> picked = {};
+
+  @override
+  void initState() { super.initState(); load(); }
+
+  Future<void> load({bool silent = false}) async {
+    try {
+      final r = await Api.get('/admin/providers', timeout: const Duration(seconds: 25));
+      if (mounted) setState(() { st = r is Map ? Map.from(r) : {}; loading = false; });
+    } catch (e) {
+      if (mounted) setState(() => loading = false);
+      if (mounted && !silent && !Api.isNetworkError(e)) toast(context, errText(e));
+    }
+  }
+
+  List get _providers => (st['providers'] as List? ?? []).whereType<Map>().toList();
+  List get _servers => (st['configs'] as List? ?? []).whereType<Map>().toList();
+  Map get _kinds => (st['kindsLabel'] as Map? ?? const {});
+
+  String _kindLabel(Map c) {
+    final k = '${c['kind'] ?? c['protocol'] ?? ''}';
+    return '${_kinds[k] ?? k.toUpperCase()}';
+  }
+
+  // السحب والفحص بياخدوا وقت: بنسأل السيرفر كل ثانيتين لحد ما يخلص
+  Future<void> refresh() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await Api.post('/admin/providers/refresh', {});
+      for (var i = 0; i < 40; i++) {
+        await load(silent: true);
+        if (!mounted) return;
+        if (st['busy'] != true && (st['at'] ?? 0) != 0) break;
+        await Future.delayed(const Duration(seconds: 2));
+      }
+      if (mounted) {
+        final errors = _providers.where((p) => p['ok'] != true).map((p) => '${p['name']}: ${p['error']}').toList();
+        toast(context, 'خلص الفحص: ${st['alive'] ?? 0} شغال من ${st['total'] ?? 0}'
+            '${errors.isEmpty ? '' : '\n\nفشل: ${errors.join('\n')}'}');
+      }
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> addProvider() async {
+    final c = TextEditingController();
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('إضافة مزوّد'),
+      content: Padding(padding: const EdgeInsets.only(top: 10), child: CupertinoTextField(
+        controller: c, keyboardType: TextInputType.url, placeholder: 'https://sshs8.com',
+        textDirection: TextDirection.ltr, autocorrect: false)),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('إضافة')),
+      ],
+    ));
+    if (ok != true) return;
+    final url = c.text.trim();
+    if (url.isEmpty) return;
+    try {
+      await Api.post('/admin/providers', {'url': url});
+      if (mounted) { toast(context, 'اتضاف. بيفحص السيرفرات دلوقتي...'); refresh(); }
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    }
+  }
+
+  Future<void> removeProvider(Map p) async {
+    final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
+      title: const Text('شيل المزوّد'),
+      content: Text('${p['url']}\n\nهيتشال من القايمة (الكونفجات المستوردة بتفضل زي ما هي).'),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('شيل')),
+      ],
+    ));
+    if (ok != true) return;
+    try {
+      await Api.del('/admin/providers/${p['id']}');
+      if (mounted) { picked.clear(); load(); }
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    }
+  }
+
+  Future<void> importSelected() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final r = await Api.post('/admin/providers/import', {'ids': picked.toList()});
+      if (!mounted) return;
+      picked.clear();
+      await load(silent: true);
+      if (mounted) toast(context, 'اتضاف ${r['added'] ?? 0} سيرفر${(r['skipped'] ?? 0) != 0 ? ' • ${r['skipped']} موجودين قبل كده' : ''}');
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  // "من كام دقيقة" — أسهل في القراءة من تاريخ كامل على شاشة إدارة
+  String _ago(int ms) {
+    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    if (d.inMinutes < 1) return 'دلوقتي';
+    if (d.inMinutes < 60) return 'من ${d.inMinutes} دقيقة';
+    if (d.inHours < 24) return 'من ${d.inHours} ساعة';
+    return 'من ${d.inDays} يوم';
+  }
+
+  Widget _stat(String v, String t, Color col) => Expanded(child: Column(children: [
+        Text(v, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: col)),
+        Text(t, style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+      ]));
+
+  @override
+  Widget build(BuildContext c) {
+    if (loading) return const Center(child: CupertinoActivityIndicator(radius: 16));
+    final servers = _servers;
+    return ListView(padding: const EdgeInsets.fromLTRB(12, 4, 12, 30), children: [
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
+        child: Column(children: [
+          Row(children: [
+            _stat('${st['alive'] ?? 0}', 'شغال', kGreen),
+            _stat('${st['total'] ?? 0}', 'اتفحص', kAccent),
+            _stat('${st['dead'] ?? 0}', 'واقف', kRed),
+          ]),
+          const SizedBox(height: 10),
+          Text(st['at'] == 0 ? 'لسه ما اتعملش فحص' : 'آخر فحص: ${_ago((st['at'] ?? 0) as int)}',
+              style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: CupertinoButton(
+              padding: const EdgeInsets.symmetric(vertical: 8), color: kAccent, borderRadius: BorderRadius.circular(10),
+              onPressed: busy ? null : refresh,
+              child: busy
+                  ? const CupertinoActivityIndicator(radius: 8, color: CupertinoColors.white)
+                  : const Text('تحديث وفحص', style: TextStyle(fontSize: 13, color: CupertinoColors.white)),
+            )),
+            const SizedBox(width: 8),
+            Expanded(child: CupertinoButton(
+              padding: const EdgeInsets.symmetric(vertical: 8), color: kField, borderRadius: BorderRadius.circular(10),
+              onPressed: busy || servers.isEmpty ? null : importSelected,
+              child: Text(picked.isEmpty ? 'استيراد الكل' : 'استيراد (${picked.length})', style: const TextStyle(fontSize: 13)),
+            )),
+          ]),
+        ]),
+      ),
+      if ((st['failures'] as List? ?? []).isNotEmpty) ...[
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('سيرفرات مش رادة (${(st['failures'] as List).length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            for (final f in (st['failures'] as List).take(8))
+              Padding(padding: const EdgeInsets.only(bottom: 2), child: Text('• $f', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+          ]),
+        ),
+      ],
+      const SizedBox(height: 14),
+      CupertinoListSection.insetGrouped(
+        header: const Text('المزوّدين'),
+        footer: const Text('بيسحب كل أنواع السيرفرات اللي الصفحة بتعرضها: SSH / SSL / Payload / VMess / VLESS / Trojan / Shadowsocks.'),
+        children: [
+          for (final p in _providers)
+            CupertinoListTile(
+              leading: Icon(p['ok'] == true ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.exclamationmark_triangle_fill,
+                  color: p['ok'] == true ? kGreen : kRed),
+              title: Text('${p['name'] ?? p['url']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(p['ok'] == true ? '${p['count'] ?? 0} سيرفر' : '${p['error'] ?? 'فشل'}',
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+              trailing: CupertinoButton(
+                padding: EdgeInsets.zero,
+                child: const Icon(CupertinoIcons.trash, size: 18, color: kRed),
+                onPressed: busy ? null : () => removeProvider(p),
+              ),
+            ),
+          CupertinoListTile(
+            leading: const Icon(CupertinoIcons.add_circled, color: kAccent),
+            title: const Text('إضافة مزوّد'),
+            subtitle: const Text('حط عنوان الصفحة اللي بتدي حسابات (زي https://sshs8.com)'),
+            onTap: busy ? null : addProvider,
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      CupertinoListSection.insetGrouped(
+        header: Text('السيرفرات (${servers.length})'),
+        footer: const Text('الاستيراد بينسخهم لتاب «كونفج» ككونفجات عادية — تقدر تعدّلهم أو تشيلهم من هناك.'),
+        children: [
+          if (servers.isEmpty) const CupertinoListTile(title: Text('اضغط «تحديث وفحص» عشان تجيب السيرفرات', style: TextStyle(fontSize: 12))),
+          for (final s in servers)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => picked.contains('${s['id']}') ? picked.remove('${s['id']}') : picked.add('${s['id']}')),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(children: [
+                  Icon(picked.contains('${s['id']}') ? CupertinoIcons.check_mark_circled_solid : CupertinoIcons.circle,
+                      size: 20, color: picked.contains('${s['id']}') ? kAccent : CupertinoColors.systemGrey),
+                  const SizedBox(width: 10),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${s['name'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                    Text('${_kindLabel(s)}${(s['sni'] ?? '') != '' ? ' • SNI ${s['sni']}' : ''}',
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10, color: CupertinoColors.systemGrey)),
+                  ])),
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Text('${s['address']}:${s['port']}',
+                        style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                  ),
+                  if ((s['ping'] ?? 0) != 0) ...[
+                    const SizedBox(width: 6),
+                    Text('${s['ping']}ms', style: TextStyle(fontSize: 10, color: (s['ping'] as int) < 200 ? kGreen : CupertinoColors.systemOrange)),
+                  ],
+                ]),
+              ),
+            ),
+        ],
+      ),
+    ]);
   }
 }
 
@@ -2887,66 +3067,3 @@ class PrefsPage extends StatelessWidget {
   }
 }
 
-
-// سجل أخطاء الاتصال — للأدمن بس. المستخدم بيشوف حالة بسيطة بدل نص الخطأ.
-class ErrorLogTab extends StatefulWidget {
-  const ErrorLogTab({super.key});
-  @override
-  State<ErrorLogTab> createState() => _ErrorLogTabState();
-}
-
-class _ErrorLogTabState extends State<ErrorLogTab> {
-  List items = [];
-  bool loading = true;
-
-  @override
-  void initState() { super.initState(); load(); }
-
-  Future<void> load() async {
-    final old = await Api.cacheGet('connect_errors');
-    if (mounted) setState(() { items = old is List ? old : []; loading = false; });
-  }
-
-  Future<void> clear() async {
-    await Api.cacheSet('connect_errors', []);
-    await load();
-  }
-
-  String _when(dynamic t) {
-    final n = t is int ? t : int.tryParse('$t') ?? 0;
-    if (n == 0) return '';
-    final d = DateTime.fromMillisecondsSinceEpoch(n);
-    String two(int v) => v.toString().padLeft(2, '0');
-    return '${two(d.day)}/${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    if (loading) return const Center(child: CupertinoActivityIndicator());
-    return ListView(padding: const EdgeInsets.all(14), children: [
-      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        Text('${items.length} خطأ', style: const TextStyle(color: CupertinoColors.systemGrey)),
-        CupertinoButton(
-            padding: EdgeInsets.zero,
-            onPressed: items.isEmpty ? null : clear,
-            child: const Text('مسح السجل')),
-      ]),
-      if (items.isEmpty)
-        const Padding(
-            padding: EdgeInsets.only(top: 40),
-            child: Center(child: Text('مفيش أخطاء متسجلة', style: TextStyle(color: CupertinoColors.systemGrey)))),
-      for (final e in items)
-        Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${e['cfg'] ?? ''}  •  ${_when(e['at'])}',
-                style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
-            const SizedBox(height: 6),
-            Text('${e['msg'] ?? ''}', style: const TextStyle(fontSize: 12)),
-          ]),
-        ),
-    ]);
-  }
-}

@@ -183,34 +183,21 @@ class ShadowVpnService : VpnService() {
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
-        // السيرفر نفسه بيرفض أغلب المحاولات وبيقبل واحدة كل شوية (مقاس من برّه: نجحت 2 من 20).
-        // فالحل مش تغيير الطريق، الحل إننا نفضل نجرّب نفس الإعداد لحد ما يقبل — زي NetMod بالظبط.
-        val firstWindowMs = 75_000L
-        val firstMaxTries = 20
-        val firstDeadline = System.currentTimeMillis() + firstWindowMs
+        val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
-            var t = 0
-            while (true) {
-                t++
-                stage = when {
-                    i > 0 -> "محاولة تانية: ${at.label}..."
-                    t == 1 -> "جاري الاتصال بالسيرفر..."
-                    else -> "السيرفر بيرفض، بحاول تاني ($t)..."
-                }
-                if (trySsh(at.link)) {
-                    rememberGood(at.label)
-                    if (i > 0 || t > 1) { lastError = null; stage = "متصل (بعد $t محاولات)" }
-                    return true
-                }
-                if (fatalMsg != null) break
-                if (i == 0) {
-                    if (t >= firstMaxTries || System.currentTimeMillis() >= firstDeadline) break
-                    try { Thread.sleep(2000) } catch (_: InterruptedException) {}
-                } else break
+            stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
+            if (trySsh(at.link)) {
+                rememberGood(at.label)
+                if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
+                return true
             }
             tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
             if (fatalMsg != null) break
-            if (i < plan.size - 1) { try { Thread.sleep(900) } catch (_: InterruptedException) {} }
+            // ميزانية كلية للخطة: بدل ما التطبيق يفضل دقيقة وهو بيجرّب، بنقف ونقول الحقيقة
+            if (System.currentTimeMillis() - started > 75_000) break
+            // 900 مللي كانت بتضيّع ~4 ثواني في الخطة كلها. الثلاث محاولات بتفشل بسرعة أصلاً
+            // (كل واحدة ليها مهلة TCP/TLS/SSH خاصة بيها)، فالتأخير بينهم ماله لازمة.
+            if (i < plan.size - 1) { try { Thread.sleep(250) } catch (_: InterruptedException) {} }
         }
         if (tried.size > 1) {
             val block = "جرّبت بالترتيب:\n" + tried.mapIndexed { i, s -> "${i + 1}) $s" }.joinToString("\n")
@@ -293,8 +280,7 @@ class ShadowVpnService : VpnService() {
             if (isSsh) supervisor()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
-            // نص الخطأ الخام كمان، عشان يبان في تاب "أخطاء" ونعرف السبب الحقيقي مش التخمين
-            lastError = friendly(e) + "\n[raw] " + e.toString().take(300)
+            lastError = friendly(e)
             stopAll()
         }
     }
@@ -307,7 +293,7 @@ class ShadowVpnService : VpnService() {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""
-            lastAttempt = friendly(e) + "\n[raw] " + e.toString().take(300)
+            lastAttempt = friendly(e)
             // باسورد غلط أو السيرفر رد HTTP على الـ Payload (400/403...): الإعادة مش هتغيّر حاجة،
             // فبنوقف على طول بدل 3 محاولات عبثية و6 ثواني انتظار.
             if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
