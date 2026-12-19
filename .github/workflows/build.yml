@@ -13,7 +13,7 @@ permissions:
 # تشغيلين على نفس الفرع ما يزحمش بعض على release اسمه latest
 concurrency:
   group: apk-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true   # آخر نسخة هي اللي تهم: أي push جديد يلغي اللي قبله بدل ما يستنوا في الطابور
 jobs:
   build:
     runs-on: ubuntu-latest
