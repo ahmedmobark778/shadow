@@ -549,6 +549,9 @@ class SshEngine(
     private fun acceptLoop(ss: ServerSocket, s: Session) {
         while (running) {
             val c = try { ss.accept() } catch (_: Throwable) { break }
+            // الألعاب بتبعت باكيتات صغيرة كتير: من غير NoDelay الكيرنل بيلمّهم ويستنى،
+            // وده بيزوّد البينج بدرجة ملحوظة جوه اللعبة نفسها.
+            try { c.tcpNoDelay = true; c.keepAlive = true } catch (_: Throwable) {}
             Thread { handle(c, s) }.start()
         }
     }
