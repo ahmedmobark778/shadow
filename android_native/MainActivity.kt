@@ -40,8 +40,8 @@ class MainActivity : FlutterActivity() {
                 // نقطة الاتصال: فتح شاشتها + عنوان الموبايل على الشبكة المحلية
                 "openHotspot" -> {
                     val tries = listOf(
-                        android.provider.Settings.ACTION_TETHER_SETTINGS,
                         "android.settings.TETHER_SETTINGS",
+                        "com.android.settings.TetherSettings",
                         android.provider.Settings.ACTION_WIRELESS_SETTINGS
                     )
                     var ok = false
