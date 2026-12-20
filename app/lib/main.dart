@@ -1075,7 +1075,7 @@ class _ConnectPageState extends State<ConnectPage> {
               trailing: const CupertinoListTileChevron(),
               onTap: _speedTest,
             ),
-            if (!kLite) CupertinoListTile(
+            if (!kLite && Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
               title: const Text('سحب سيرفر من الموقع'),
               subtitle: const Text('تفتح الموقع جوه التطبيق وتاخد الحساب بزرار'),
@@ -1101,7 +1101,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 Api.prefSet('autoswitch', v ? '1' : '0');
               }),
             ),
-            CupertinoListTile(
+            if (Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.exclamationmark_bubble, color: kAccent),
               title: const Text('سجل الأخطاء'),
               subtitle: const Text('كل محاولات الاتصال وأسباب الفشل — انسخه أو ابعته للسيرفر'),
