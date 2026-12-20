@@ -634,7 +634,8 @@ class _ConnectPageState extends State<ConnectPage> {
   String ann = '', syncText = '';
   List notices = [];
   int unread = 0;
-  bool connected = false, busy = false, fromCache = false, reconnect = true, autoSwitch = true;
+  bool connected = false, busy = false, fromCache = false, reconnect = true, autoSwitch = true, share = false;
+  String hotIp = '';
   int newBuild = 0;
   String stage = '', diag = '';
   Timer? tick, auto, syncTimer, stageTimer;
@@ -650,6 +651,8 @@ class _ConnectPageState extends State<ConnectPage> {
     SharedPreferences.getInstance().then((p) { totalBytes = p.getInt('usage_total') ?? 0; });
     Api.prefGet('reconnect').then((v) { if (mounted) setState(() => reconnect = v != '0'); });
     Api.prefGet('autoswitch').then((v) { if (mounted) setState(() => autoSwitch = v != '0'); });
+    Api.prefGet('share').then((v) { if (mounted) setState(() => share = v == '1'); });
+    ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
     // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
@@ -1099,6 +1102,22 @@ class _ConnectPageState extends State<ConnectPage> {
               trailing: CupertinoSwitch(value: autoSwitch, onChanged: (v) {
                 setState(() => autoSwitch = v);
                 Api.prefSet('autoswitch', v ? '1' : '0');
+              }),
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.wifi, color: kAccent),
+              title: const Text('مشاركة النفق على نقطة الاتصال'),
+              subtitle: Text(share
+                  ? 'افتح النقطة من هنا، والأجهزة التانية تحط بروكسي SOCKS5 على ${hotIp.isEmpty ? 'IP الموبايل اللي في شاشة النقطة' : hotIp} وبورت 10808'
+                  : 'تخلي الأجهزة اللي على النقطة تمشي على النفق — محتاج تقفل وتفتح الاتصال بعد ما تشغّلها'),
+              trailing: CupertinoSwitch(value: share, onChanged: (v) async {
+                setState(() => share = v);
+                await Api.prefSet('share', v ? '1' : '0');
+                if (!v) return;
+                final ip = await ch.invokeMethod('hotspotIp').catchError((_) => '');
+                if (mounted && ip is String && ip.isNotEmpty) setState(() => hotIp = ip);
+                await ch.invokeMethod('openHotspot').catchError((_) => false);
+                if (mounted) toast(context, 'شغّل النقطة، وبعدها اقفل الاتصال وافتحه تاني');
               }),
             ),
             if (Api.isAdmin) CupertinoListTile(

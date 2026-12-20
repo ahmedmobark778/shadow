@@ -268,7 +268,12 @@ class ShadowVpnService : VpnService() {
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
 
             val cfg = File(filesDir, "tun.yml")
-            val yml = StringBuilder("tunnel:\n  mtu: 1400\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: 127.0.0.1\n")
+            // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
+            // بدل 127.0.0.1 عشان الأجهزة اللي على النقطة تقدر توصله. مقفولة افتراضياً.
+            val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+                .getString("flutter.pref:share", "0") == "1"
+            val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
+            val yml = StringBuilder("tunnel:\n  mtu: 1400\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
             // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
             // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
             // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).

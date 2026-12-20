@@ -37,6 +37,38 @@ class MainActivity : FlutterActivity() {
                 "pyPoll" -> pyCall(result) { PyBridge.poll(this, call.argument<String>("id") ?: "", call.argument<Int>("since") ?: 0) }
                 "pySend" -> pyCall(result) { PyBridge.send(this, call.argument<String>("id") ?: "", call.argument<String>("text") ?: "") }
                 "pyStop" -> pyCall(result) { PyBridge.stop(this, call.argument<String>("id") ?: "") }
+                // نقطة الاتصال: فتح شاشتها + عنوان الموبايل على الشبكة المحلية
+                "openHotspot" -> {
+                    val tries = listOf(
+                        android.provider.Settings.ACTION_TETHER_SETTINGS,
+                        "android.settings.TETHER_SETTINGS",
+                        android.provider.Settings.ACTION_WIRELESS_SETTINGS
+                    )
+                    var ok = false
+                    for (a in tries) {
+                        try {
+                            startActivity(Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            ok = true; break
+                        } catch (_: Throwable) {}
+                    }
+                    result.success(ok)
+                }
+                "hotspotIp" -> {
+                    var ip = ""
+                    try {
+                        for (n in java.net.NetworkInterface.getNetworkInterfaces()) {
+                            if (!n.isUp || n.isLoopback) continue
+                            val name = n.name ?: ""
+                            if (!(name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("wlan1") || name.startsWith("softap"))) continue
+                            for (a in n.inetAddresses) {
+                                val h = a.hostAddress ?: ""
+                                if (h.contains(".") && !a.isLoopbackAddress) { ip = h; break }
+                            }
+                            if (ip.isNotEmpty()) break
+                        }
+                    } catch (_: Throwable) {}
+                    result.success(ip)
+                }
                 "openApp" -> {
                     val i = packageManager.getLaunchIntentForPackage(call.argument<String>("pkg") ?: "")
                     if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); result.success(true) } else result.success(false)
