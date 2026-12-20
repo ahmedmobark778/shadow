@@ -27,9 +27,10 @@ jobs:
           channel: stable
           cache: true          # بيوفر دقايق في كل بناء
       # Chaquopy بيعتمد على بايثون الماكينة وقت البناء (buildPython) ولازم تكون نفس نسخة التطبيق
-      # (3.12). لو نسخة الـ runner اتغيّرت، البناء بيفشل، فبنثبّتها هنا.
+      # (3.11 — آخر نسخة عندها 32-بت). لو نسخة الـ runner اتغيّرت، البناء بيفشل برسالة
+      # «Couldn't find Python 3.11»، فبنثبّتها هنا.
       - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
+        with: { python-version: '3.11' }
       - name: Download native libs (Xray AAR + hev tunnel)
         env:
           GH_TOKEN: ${{ github.token }}
