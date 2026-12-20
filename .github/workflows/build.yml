@@ -120,15 +120,18 @@ jobs:
           fi
       # فحص معلوماتي بس: بيقول بدري لو مكتبة في القائمة مالهاش نسخة أندرويد.
       # مش بيمنع البناء ومش بيغيّر أي حاجة — مجرد تشخيص في الـ Summary.
-      - name: Python wheels pre-flight (android/cp312/arm64)
+      - name: Python wheels pre-flight (android/cp311)
         continue-on-error: true
         run: |
           set +e
           : > /tmp/wheels_report.md
           for pkg in $(grep -vE '^\s*#|^\s*$' android_native/python/requirements.txt); do
-            out=$(python3 -m pip download --no-deps --only-binary=:all: \
-              --platform android_24_arm64_v8a --python-version 3.12 --implementation cp --abi cp312 \
-              -d /tmp/wheels_probe "$pkg" 2>&1)
+            out=""
+            for plat in android_24_armeabi_v7a android_24_arm64_v8a; do
+              out="$out$(python3 -m pip download --no-deps --only-binary=:all: \
+                --platform "$plat" --python-version 3.11 --implementation cp --abi cp311 \
+                -d /tmp/wheels_probe "$pkg" 2>&1)"
+            done
             if echo "$out" | grep -qiE "No matching distribution|Could not find a version"; then
               echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI (ممكن يكون في مستودع Chaquopy)"
               echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI" >> /tmp/wheels_report.md
@@ -233,6 +236,21 @@ jobs:
           CPYASSETS=$(find /tmp/pycheck/assets/chaquopy -type f 2>/dev/null | head -8 || true)
           echo "--- libpython ---"; echo "${PYLIBS:-مفيش}"
           echo "--- ملفات chaquopy ---"; echo "${CPYASSETS:-مفيش}"
+          MISSING=""
+          for abi in armeabi-v7a arm64-v8a; do
+            ls /tmp/pycheck/lib/$abi/libpython*.so >/dev/null 2>&1 || MISSING="$MISSING libpython:$abi"
+            ls /tmp/pycheck/lib/$abi/libflutter.so >/dev/null 2>&1 || MISSING="$MISSING libflutter:$abi"
+          done
+          if [ -n "$MISSING" ]; then
+            {
+              echo "### ❌ الـ APK مش داعم المعماريتين"
+              echo ""
+              echo "ناقص:$MISSING"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الـ APK ناقص مكتبات:$MISSING"
+            exit 1
+          fi
+          echo "### ✅ 32-بت و64-بت الاتنين جوه الـ APK" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           if [ -z "$PYLIBS" ]; then
             {
               echo "### ❌ بايثون المدمج مش جوه الـ APK"

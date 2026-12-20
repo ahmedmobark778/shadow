@@ -12,8 +12,8 @@ import re
 import sys
 
 CHAQUOPY_VERSION = "17.2.0"   # آخر نسخة منشورة على Maven Central (اتأكدت منها)
-PYTHON_VERSION = "3.12"       # النسخة اللي Chaquopy 17.2 بتوفّرها لـ arm64
-ABI = "arm64-v8a"             # بايثون 3.12 ماله نسخة 32-bit خالص
+PYTHON_VERSION = "3.11"       # آخر نسخة عندها 32-بت في Chaquopy (3.12+ مالهاش armeabi-v7a)
+ABIS = ("armeabi-v7a", "arm64-v8a")  # 32-بت و64-بت
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 android = os.path.join(root, "app", "android")
@@ -93,7 +93,7 @@ if "com.chaquo.python" not in s:
             else '%sid "com.chaquo.python"' % m.group(1))
     s = s[:m.end()] + "\n" + line + s[m.end():]
 
-# ------------------------------------- 3) إعدادات بايثون + arm64 بس (مرة واحدة)
+# ------------------------------------- 3) إعدادات بايثون + المعماريتين (مرة واحدة)
 if "shadow-python" not in s:
     if akts:
         installs = "\n".join('            install("%s")' % r for r in reqs)
@@ -108,20 +108,18 @@ chaquopy {
     }
 }
 
-// shadow-python-abi — arm64 بس: بايثون 3.12 ماله نسخة 32-bit خالص.
-// مهم: الـ Flutter Gradle plugin بيمسح abiFilters ويحط القائمة الافتراضية (فيها armeabi-v7a)،
-// و Chaquopy بيرفض التوليفة دي وقت الإعداد ("Python 3.12 is not available for the ABI
-// 'armeabi-v7a'"). عشان كده بنمسح ونحط arm64 من جديد، وبنوقف تدخّل Flutter عن طريق
-// disable-abi-filtering=true في gradle.properties.
+// shadow-python-abi — 32-بت و64-بت مع بعض. بايثون 3.12+ في Chaquopy مالهاش
+// armeabi-v7a خالص، عشان كده بنستخدم 3.11. بنمسح قائمة Flutter ونحط الاتنين،
+// وبنوقف تدخّل Flutter عن طريق disable-abi-filtering=true في gradle.properties.
 android {
     defaultConfig {
         ndk {
             abiFilters.clear()
-            abiFilters.addAll(listOf("%(abi)s"))
+            abiFilters.addAll(listOf(%(abis_kts)s))
         }
     }
 }
-''' % {"py": PYTHON_VERSION, "installs": installs, "abi": ABI}
+''' % {"py": PYTHON_VERSION, "installs": installs, "abis_kts": ", ".join('"%s"' % a for a in ABIS)}
     else:
         installs = "\n".join('            install "%s"' % r for r in reqs)
         block = '''
@@ -135,16 +133,16 @@ chaquopy {
     }
 }
 
-// shadow-python-abi — arm64 بس (شوف الشرح في نسخة kts).
+// shadow-python-abi — 32-بت و64-بت (شوف الشرح في نسخة kts).
 android {
     defaultConfig {
         ndk {
             abiFilters.clear()
-            abiFilters.add("%(abi)s")
+%(abi_adds)s
         }
     }
 }
-''' % {"py": PYTHON_VERSION, "installs": installs, "abi": ABI}
+''' % {"py": PYTHON_VERSION, "installs": installs, "abi_adds": "\n".join('            abiFilters.add("%s")' % a for a in ABIS)}
     s = s.rstrip() + "\n" + block
     write(app, s)
 
@@ -160,4 +158,4 @@ if "disable-abi-filtering" not in pt:
     write(props, pt)
 
 print("Chaquopy %s • Python %s • %s • %d مكتبة: %s"
-      % (CHAQUOPY_VERSION, PYTHON_VERSION, ABI, len(reqs), ", ".join(reqs)))
+      % (CHAQUOPY_VERSION, PYTHON_VERSION, "+".join(ABIS), len(reqs), ", ".join(reqs)))
