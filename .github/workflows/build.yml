@@ -170,7 +170,7 @@ jobs:
           echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || true)"
           echo "Chaquopy: $(grep -m1 'com.chaquo.python' app/android/settings.gradle.kts 2>/dev/null || true)"
           cd app
-          if ! flutter build apk --release --target-platform android-arm64 \
+          if ! flutter build apk --release --target-platform android-arm64,android-arm \
                --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} \
                --dart-define=BUILD=${{ github.run_number }} \
                --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \
