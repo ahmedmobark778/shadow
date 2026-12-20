@@ -634,7 +634,7 @@ class _ConnectPageState extends State<ConnectPage> {
   String ann = '', syncText = '';
   List notices = [];
   int unread = 0;
-  bool connected = false, busy = false, fromCache = false, reconnect = true, autoSwitch = true, share = false;
+  bool connected = false, busy = false, fromCache = false, reconnect = true, autoSwitch = true, share = false, bigBuf = false;
   String hotIp = '';
   int newBuild = 0;
   String stage = '', diag = '';
@@ -652,6 +652,7 @@ class _ConnectPageState extends State<ConnectPage> {
     Api.prefGet('reconnect').then((v) { if (mounted) setState(() => reconnect = v != '0'); });
     Api.prefGet('autoswitch').then((v) { if (mounted) setState(() => autoSwitch = v != '0'); });
     Api.prefGet('share').then((v) { if (mounted) setState(() => share = v == '1'); });
+    Api.prefGet('bigbuf').then((v) { if (mounted) setState(() => bigBuf = v == '1'); });
     ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
@@ -1102,6 +1103,16 @@ class _ConnectPageState extends State<ConnectPage> {
               trailing: CupertinoSwitch(value: autoSwitch, onChanged: (v) {
                 setState(() => autoSwitch = v);
                 Api.prefSet('autoswitch', v ? '1' : '0');
+              }),
+            ),
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.arrow_up_arrow_down, color: kAccent),
+              title: const Text('بافر كبير للنفق (256 ميجا)'),
+              subtitle: const Text('بيفتح مساحة أكبر للتحميل — مفيد على الشبكات البعيدة، وممكن يتقل على الأجهزة الضعيفة'),
+              trailing: CupertinoSwitch(value: bigBuf, onChanged: (v) {
+                setState(() => bigBuf = v);
+                Api.prefSet('bigbuf', v ? '1' : '0');
+                if (connected) toast(context, 'اقفل الاتصال وافتحه تاني عشان البافر الجديد يشتغل');
               }),
             ),
             CupertinoListTile(

@@ -291,7 +291,10 @@ class ShadowVpnService : VpnService() {
                 (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
                 mi.totalMem / (1024L * 1024L * 1024L)
             } catch (_: Throwable) { 4L }
+            val bigBuf = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+                .getString("flutter.pref:bigbuf", "0") == "1"
             val tcpBuf = when {
+                bigBuf -> 268435456        // 256 MB — اللي بيفتحه من الإعدادات
                 ramGb >= 6L -> 134217728   // 128 MB
                 ramGb >= 4L -> 100663296   // 96 MB
                 ramGb >= 3L -> 67108864    // 64 MB
