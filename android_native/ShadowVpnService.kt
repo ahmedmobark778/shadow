@@ -279,7 +279,20 @@ class ShadowVpnService : VpnService() {
             // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
             // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
             // بافر أكبر بكتير: على شبكة بخطوة 300-600ms البافر الصغير هو اللي بيحدد السرعة، مش البروتوكول.
-            yml.append("misc:\n  tcp-buffer-size: 67108864\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
+            // البافر بيتحدد على حسب رام الجهاز: 128 ميجا على الأجهزة الكبيرة، وأقل على الصغيرة
+            // عشان مايحصلش OOM على موبايلات 32-بت برام 2 جيجا.
+            val ramGb = try {
+                val mi = android.app.ActivityManager.MemoryInfo()
+                (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+                mi.totalMem / (1024L * 1024L * 1024L)
+            } catch (_: Throwable) { 4L }
+            val tcpBuf = when {
+                ramGb >= 6L -> 134217728   // 128 MB
+                ramGb >= 4L -> 100663296   // 96 MB
+                ramGb >= 3L -> 67108864    // 64 MB
+                else -> 33554432           // 32 MB
+            }
+            yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             stage = "متصل"
