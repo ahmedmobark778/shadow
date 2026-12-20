@@ -1166,7 +1166,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          if (connected && diag.isNotEmpty)
+          if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
