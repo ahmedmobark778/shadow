@@ -643,6 +643,7 @@ class _ConnectPageState extends State<ConnectPage> {
   String netTitle = 'بيفحص الشبكة...';
   String netHint = '';
   String netIp = '';
+  String netAt = '';
   Timer? netCheck;
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
@@ -666,7 +667,7 @@ class _ConnectPageState extends State<ConnectPage> {
     auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
     _checkNet();
-    netCheck = Timer.periodic(const Duration(seconds: 20), (_) => _checkNet());
+    netCheck = Timer.periodic(const Duration(seconds: 10), (_) => _checkNet());
   }
 
   @override
@@ -773,11 +774,20 @@ class _ConnectPageState extends State<ConnectPage> {
     if (!force && cc is List && !(await Api.syncDue())) return;
     try {
       const to = Duration(seconds: 10);
-      final r = await Future.wait([
-        Api.get('/configs', timeout: to),
-        Api.get('/announcement', timeout: to).catchError((_) => <String, dynamic>{}),
-        Api.get('/notices', timeout: to).catchError((_) => []),
+      Future<List> fetch(Duration t) => Future.wait([
+        Api.get('/configs', timeout: t),
+        Api.get('/announcement', timeout: t).catchError((_) => <String, dynamic>{}),
+        Api.get('/notices', timeout: t).catchError((_) => []),
       ]);
+      // ملفات مش بتتحمّل أحياناً: محاولة تانية بعد ما نعيد اختيار أسرع عنوان للسيرفر
+      List r;
+      try {
+        r = await fetch(to);
+      } catch (_) {
+        try { await Api.resolve(force: true); } catch (_) {}
+        await Future.delayed(const Duration(milliseconds: 700));
+        r = await fetch(const Duration(seconds: 20));
+      }
       await Api.cacheSet('/configs', r[0]);
       if (r[1] is Map && (r[1] as Map).isNotEmpty) await Api.cacheSet('/announcement', r[1]);
       if (r[2] is List) await Api.cacheSet('/notices', r[2]);
@@ -1052,7 +1062,9 @@ class _ConnectPageState extends State<ConnectPage> {
       if (j is Map && '${j['ip'] ?? ''}'.isNotEmpty) ip = '${j['ip']}';
       c.close(force: true);
     } catch (_) {}
-    if (mounted) setState(() { netLevel = level; netTitle = title; netHint = hint; netIp = ip; });
+    final now = DateTime.now();
+    final at = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    if (mounted) setState(() { netLevel = level; netTitle = title; netHint = hint; netIp = ip; netAt = at; });
   }
 
   Widget _netStrip() {
@@ -1070,8 +1082,10 @@ class _ConnectPageState extends State<ConnectPage> {
           Text(netTitle, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
           if (netHint.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 2), child: Text(netHint, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
-          if (netIp.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 2), child: Text('${connected ? 'IP بعد النفق' : 'IP الجهاز'}: $netIp', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+          if (netIp.isNotEmpty || netAt.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 2), child: Text(
+              '${netIp.isEmpty ? '' : '${connected ? 'IP بعد النفق' : 'IP الجهاز'}: $netIp'}${netAt.isEmpty ? '' : '  •  اتحدّث $netAt'}',
+              style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
         ])),
         CupertinoButton(padding: EdgeInsets.zero, minSize: 0, onPressed: _checkNet, child: const Icon(CupertinoIcons.refresh, size: 18, color: kAccent)),
       ]),
@@ -1126,7 +1140,7 @@ class _ConnectPageState extends State<ConnectPage> {
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
       child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
-        CupertinoSliverRefreshControl(onRefresh: () => load(force: true)),
+        CupertinoSliverRefreshControl(onRefresh: () async { await load(force: true); await _checkNet(); }),
         SliverList(delegate: SliverChildListDelegate([
           _netStrip(),
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),

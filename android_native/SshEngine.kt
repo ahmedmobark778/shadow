@@ -140,12 +140,15 @@ class SshEngine(
                 s.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
                 s.setConfig("compression_level", "6")
             }
-            // 10 ثواني في البايلود و25 في SSL: ده إيقاع رسالة الحياة، مش مهلة الموت.
-            // countMax كان 4، يعني 40 ثانية سكوت على الشبكة = JSch يقفل الاتصال بنفسه وهو سليم
-            // (سكرين مقفول، لعبة بتحمّل، تبديل واي فاي/داتا). بقى 12 في البايلود و8 في SSL،
-            // والجلسة الميتة فعلاً بتتكشف من الفحص في supervisor مش من عدّاد السكوت.
+            // 10 ثواني في البايلود و25 في SSL: ده إيقاع رسالة الحياة.
+            // JSch بيعدّ رسائل الحياة اللي مردّش عليها السيرفر، وأول ما العدّاد يوصل للحد
+            // بيقفل الجلسة بنفسه — وسيرفرات SSH المجانية كتير منها مش بترد على
+            // keepalive@jcraft.com أصلاً، فالعدّاد بيوصل للحد ويقطع اتصال سليم تماماً.
+            // ده كان سبب الانقطاع المنتظم (كل 40 ثانية على 4، وكل ~4 دقايق على 8).
+            // العدّاد بقى مفتوح: الجلسة الميتة بتتكشف من الفحص الحقيقي في supervisor،
+            // مش من عدّاد رسايل محدش بيرد عليها.
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
-            s.setServerAliveCountMax(if (usePayload) 12 else 8)
+            s.setServerAliveCountMax(Int.MAX_VALUE)
             s.connect(25000)
             session = s
         } catch (e: Throwable) {
@@ -158,6 +161,15 @@ class SshEngine(
         }
 
         running = true
+        // نبضة SSH_MSG_IGNORE كل 20 ثانية: مفيش رد عليها ومش محتاجة رد، بس بتخلّي السيرفر
+        // والراوتر على الطريق شايفين ترافيك فميقفلوش الاتصال بسبب السكوت.
+        Thread {
+            while (running) {
+                try { Thread.sleep(20_000) } catch (_: InterruptedException) { break }
+                if (!running) break
+                try { session?.sendIgnore() } catch (_: Throwable) {}
+            }
+        }.apply { isDaemon = true }.start()
         val ss = ServerSocket()
         ss.reuseAddress = true
         ss.bind(InetSocketAddress("127.0.0.1", SOCKS_PORT))
@@ -208,6 +220,8 @@ class SshEngine(
 
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
+            // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
+            "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax() ?: -1} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +

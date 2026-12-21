@@ -84,6 +84,7 @@ if 'ShadowVpnService' not in m:
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -169,4 +170,5 @@ for g in glob.glob('android/app/build.gradle*'):
 PY
 flutter pub get
 echo "✅ جاهز. شغّل: cd app && flutter run   (أو flutter build apk --release)"
+
 

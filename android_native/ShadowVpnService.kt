@@ -13,6 +13,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Log
 import com.v2ray.ang.service.TProxyService
 import go.Seq
@@ -41,6 +42,8 @@ class ShadowVpnService : VpnService() {
         @Volatile var diag: String = ""
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
+        // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
+        @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
         @Volatile var autoReconnect = true
         // ضغط البيانات داخل نفق SSH (بيسرّع التصفح)
@@ -58,6 +61,7 @@ class ShadowVpnService : VpnService() {
     @Volatile private var forceReconnect = false
     @Volatile private var fastOk = true     // بعد أول فشل بنرجع للشفرات الافتراضية
     private var netCb: ConnectivityManager.NetworkCallback? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     // وقت ما النفق قام فعلاً (نعرف بيه إذا كان وقع بسرعة)، وآخر خطة نجحت
     @Volatile private var connectedAt = 0L
     @Volatile private var goodLabel = ""
@@ -331,6 +335,7 @@ class ShadowVpnService : VpnService() {
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             stage = "متصل"
             running = true
+            holdWake()
             starting = false
             if (isSsh) supervisor()
         } catch (e: Throwable) {
@@ -365,12 +370,29 @@ class ShadowVpnService : VpnService() {
         return false
     }
 
+    // wake lock: من غير كده الأندرويد بينيم الجهاز والنفق بيموت في الخلفية (دوز/سكرين مقفول)
+    private fun holdWake() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "shadow:tunnel").apply { setReferenceCounted(false) }
+            wakeLock?.acquire()
+        } catch (_: Throwable) {}
+    }
+
+    private fun dropWake() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Throwable) {}
+        wakeLock = null
+    }
+
     private fun registerNetCb() {
         try {
             val cm = getSystemService(ConnectivityManager::class.java)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 // شبكة اتفصلت (مثلاً قفلت الداتا): نجبر إعادة اتصال بدل ما نستنى مهلة SSH
                 override fun onLost(network: android.net.Network) { if (running) forceReconnect = true }
+                // شبكة رجعت والنفق مش قايم: منستناش، بنحاول على طول
+                override fun onAvailable(network: android.net.Network) { if (running && ssh == null) forceReconnect = true }
             }
             cm.registerNetworkCallback(NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -422,7 +444,8 @@ class ShadowVpnService : VpnService() {
                 forceReconnect = false
                 if (s != null) {
                     val up = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
-                    lastDrop = "انقطع بعد ${up}ث • ساكت ${s.idleMs() / 1000}ث • " +
+                    drops++
+                    lastDrop = "انقطاع #$drops بعد ${up}ث • ساكت ${s.idleMs() / 1000}ث • " +
                         s.diag().lineSequence().take(2).joinToString(" • ")
                     Log.w("ShadowVpn", "drop: $lastDrop")
                 }
@@ -457,6 +480,7 @@ class ShadowVpnService : VpnService() {
         starting = false
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
+        dropWake()
         try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null
