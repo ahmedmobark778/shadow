@@ -67,8 +67,12 @@ class SshEngine(
     class PayloadRejected(message: String) : java.io.IOException(message)
 
     private var session: Session? = null
+    // السوكيت الخام: لازم نقدر نقفله من ثريد تاني عشان نفكّ مصادقة معلّقة
+    @Volatile private var rawSock: Socket? = null
     private var server: ServerSocket? = null
     @Volatile private var running = false
+    // المحاولة اتلغت (مهلة/قطع): لو المصادقة خلصت بعد كده منسيبش الجلسة تقوم
+    @Volatile private var aborted = false
     // آخر مرة عدّت بايتات فعلية من النفق (أي اتجاه) — الفحص الدوري بيعتمد عليها
     @Volatile private var lastData = System.currentTimeMillis()
 
@@ -149,7 +153,9 @@ class SshEngine(
             // مش من عدّاد رسايل محدش بيرد عليها.
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
             s.setServerAliveCountMax(Int.MAX_VALUE)
+            rawSock = sock
             s.connect(25000)
+            if (aborted) { try { s.disconnect() } catch (_: Throwable) {}; throw java.io.IOException("اتلغت المحاولة") }
             session = s
         } catch (e: Throwable) {
             try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
@@ -321,6 +327,7 @@ class SshEngine(
     }
 
     fun stop() {
+        aborted = true
         running = false
         try { killer.shutdownNow() } catch (_: Throwable) {}
         // قنوات DNS المفتوحة بتتقفل مع الجلسة، وإلا السيرفر بيفضل شايفها معلّقة
@@ -328,6 +335,9 @@ class SshEngine(
         dnsPools.clear()
         try { server?.close() } catch (_: Throwable) {}
         try { session?.disconnect() } catch (_: Throwable) {}
+        // قفل السوكيت الخام بيفكّ أي قراءة معلّقة (مصادقة معلّقة مثلاً)
+        try { rawSock?.close() } catch (_: Throwable) {}
+        rawSock = null
         server = null; session = null
     }
 

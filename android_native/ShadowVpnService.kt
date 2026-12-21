@@ -333,8 +333,10 @@ class ShadowVpnService : VpnService() {
             yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
-            stage = "متصل"
+            // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
+            // "متصل" وإحنا لسه في نص المصادقة
             running = true
+            stage = "متصل"
             holdWake()
             starting = false
             if (isSsh) supervisor()
@@ -349,7 +351,26 @@ class ShadowVpnService : VpnService() {
     private fun trySsh(link: String): Boolean {
         fatalMsg = null
         val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns)
-        try { eng.start() } catch (e: Throwable) {
+        // مهلة صارمة للمحاولة الواحدة: سيرفر بيقبل TCP وبيسكت في نص المصادقة كان
+        // بيسيب المحاولة معلّقة للأبد والواجهة على "جاري الاتصال" لحد ما يقفل التطبيق.
+        // بنشغّل المحاولة في ثريد، ولو عدّت المهلة بنقفل السوكيت ونعتبرها فاشلة ونكمّل للي بعدها.
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        var failure: Throwable? = null
+        Thread {
+            try { eng.start() } catch (e: Throwable) { failure = e } finally { finished.set(true) }
+        }.apply { isDaemon = true }.start()
+        val deadline = System.currentTimeMillis() + 45_000L
+        while (!finished.get() && System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+        }
+        if (!finished.get()) {
+            fastOk = false
+            try { eng.stop() } catch (_: Throwable) {}   // بيقفل السوكيت وبيوقف المحاولة
+            lastAttempt = "مهلة: السيرفر ما خلّصش مصادقة SSH في 45 ثانية"
+            return false
+        }
+        val e = failure
+        if (e != null) {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""

@@ -818,7 +818,8 @@ class _ConnectPageState extends State<ConnectPage> {
 
   // بيزامن حالة الزرار مع حالة خدمة الـ VPN الفعلية (لو النفق وقع بنعرف)
   Future<void> _sync() async {
-    if (busy) return;
+    // ملاحظة: مفيش خروج هنا لما busy تكون true. قبل كده كان الخروج ده بيسيب الشاشة
+    // على "جاري الاتصال" للأبد لو محاولة الاتصال علّقت.
     try {
       final r = await ch.invokeMethod('status');
       final running = r is Map && r['running'] == true;
@@ -883,11 +884,14 @@ class _ConnectPageState extends State<ConnectPage> {
         'reconnect': reconnect,
         'compress': (await Api.prefGet('compress')) != '0',
         'tdns': (await Api.prefGet('tdns')) != '0',
-      });
+      }).timeout(const Duration(seconds: 200));
       await _log('info', 'تم الاتصال ($label) — $name');
       return null;
     } on MissingPluginException {
       return '__SIM__';
+    } on TimeoutException {
+      try { await ch.invokeMethod('disconnect'); } catch (_) {}
+      return 'المحاولة علّقت أكتر من ٣ دقايق، قفلتها وبجرّب غيرها.';
     } on PlatformException catch (e) {
       final m = e.message ?? 'خطأ غير معروف';
       await _log('error', 'فشل ($label) — $name: $m');
@@ -1294,7 +1298,7 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
-          Center(child: Text(busy && stage.isNotEmpty ? stage : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
+          Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
