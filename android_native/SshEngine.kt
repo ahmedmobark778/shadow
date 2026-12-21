@@ -59,9 +59,18 @@ class SshEngine(
         }
     }
 
+    /**
+     * السيرفر أو البروكسي رفض طلب الـ Payload (400/403/404/5xx) أو قفل الاتصال بعده.
+     * ده رد مؤقت: البروكسي بيرفض شوية وبعدين يقبل، فالمحاولة الجاية ممكن تنجح.
+     * عشان كده مش سبب نهائي (البايلود الغلط/الناقص بيفضل IllegalStateException).
+     */
+    class PayloadRejected(message: String) : java.io.IOException(message)
+
     private var session: Session? = null
     private var server: ServerSocket? = null
     @Volatile private var running = false
+    // آخر مرة عدّت بايتات فعلية من النفق (أي اتجاه) — الفحص الدوري بيعتمد عليها
+    @Volatile private var lastData = System.currentTimeMillis()
 
     fun start() {
         val u = Uri.parse(link)
@@ -131,8 +140,12 @@ class SshEngine(
                 s.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
                 s.setConfig("compression_level", "6")
             }
+            // 10 ثواني في البايلود و25 في SSL: ده إيقاع رسالة الحياة، مش مهلة الموت.
+            // countMax كان 4، يعني 40 ثانية سكوت على الشبكة = JSch يقفل الاتصال بنفسه وهو سليم
+            // (سكرين مقفول، لعبة بتحمّل، تبديل واي فاي/داتا). بقى 12 في البايلود و8 في SSL،
+            // والجلسة الميتة فعلاً بتتكشف من الفحص في supervisor مش من عدّاد السكوت.
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
-            s.setServerAliveCountMax(4)
+            s.setServerAliveCountMax(if (usePayload) 12 else 8)
             s.connect(25000)
             session = s
         } catch (e: Throwable) {
@@ -264,6 +277,34 @@ class SshEngine(
 
     /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */
     fun isAlive(): Boolean = running && (session?.isConnected == true) && (server?.isClosed == false)
+
+    /** كام مللي من آخر بايت عدّى من النفق */
+    fun idleMs(): Long = System.currentTimeMillis() - lastData
+
+    /**
+     * فحص حياة حقيقي: بيفتح قناة SSH فعلية على وجهة معروفة ويقفلها.
+     * بيكشف الجلسة الميتة اللي JSch لسه شايفها "متصلة" — لما الشبكة تقطع من غير أي إشارة،
+     * الكلاينت بيفضل مستني للأبد ومفيش حاجة بتقول إن النفق بقى صندوق مقفول.
+     */
+    fun probeAlive(budgetMs: Int = 5000): Boolean {
+        val s = session ?: return false
+        if (!s.isConnected) return false
+        var ch: ChannelDirectTCPIP? = null
+        val t0 = System.currentTimeMillis()
+        return try {
+            ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+            ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
+            ch.connect(budgetMs)
+            lastData = System.currentTimeMillis()
+            true
+        } catch (_: Throwable) {
+            // رد سريع (السيرفر رفض التمرير أو الوجهة مش متاحة منه) = الجلسة عايشة.
+            // سكوت لحد آخر المهلة = مفيش حد بيرد، يعني الجلسة ميتة حتى لو JSch لسه شايفها متصلة.
+            System.currentTimeMillis() - t0 < budgetMs * 3 / 4
+        } finally {
+            try { ch?.disconnect() } catch (_: Throwable) {}
+        }
+    }
 
     fun stop() {
         running = false
@@ -501,7 +542,7 @@ class SshEngine(
                     val head = try { readHeaders(pin) } catch (_: java.net.SocketTimeoutException) { "" }
                     val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     payloadReply = "طلب ${i + 1}: " + head.take(90)
-                    if (code >= 300) throw IllegalStateException(httpFailMsg(code, head) + unknownNote(unknown))
+                    if (code >= 300) throw PayloadRejected(httpFailMsg(code, head) + unknownNote(unknown))
                     skipHttpBody(pin, sock, head)
                 }
             }
@@ -533,7 +574,7 @@ class SshEngine(
                 payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
                 // رد HTTP فيه خطأ (400/403/407/5xx): نوقف برسالة واضحة بدل ما نكمل SSH ونطلع بخطأ "closed by foreign host" غامض
                 val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                if (code >= 300) throw IllegalStateException(httpFailMsg(code, line) + unknownNote(unknown))
+                if (code >= 300) throw PayloadRejected(httpFailMsg(code, line) + unknownNote(unknown))
                 rounds++
                 sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
             }
@@ -730,6 +771,7 @@ class SshEngine(
                     dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
                     dnsNeg.remove(name)
                     dnsOk++
+                    lastData = System.currentTimeMillis()
                     return ip
                 }
             }
@@ -808,6 +850,7 @@ class SshEngine(
                     while (true) {
                         val n = ci.read(buf)
                         if (n < 0) break
+                        lastData = System.currentTimeMillis()
                         rout.write(buf, 0, n); rout.flush()
                     }
                     // التطبيق خلّص إرسال: نبعت EOF للسيرفر ونسيب قناة الرد مفتوحة لحد ما السيرفر يقفلها
@@ -823,6 +866,7 @@ class SshEngine(
                 while (true) {
                     val n = rin.read(buf)
                     if (n < 0) break
+                    lastData = System.currentTimeMillis()
                     co.write(buf, 0, n); co.flush()
                 }
             } catch (_: Throwable) {}
@@ -833,4 +877,5 @@ class SshEngine(
         }
     }
 }
+
 
