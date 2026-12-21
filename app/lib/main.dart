@@ -638,6 +638,12 @@ class _ConnectPageState extends State<ConnectPage> {
   String hotIp = '';
   int newBuild = 0;
   String stage = '', diag = '';
+  // شريط الشبكة: كل حاجة فيه من ConnectivityManager + طلب حقيقي، مفيش تخمين
+  int netLevel = 0;          // 0 بيفحص • 1 مشكلة • 2 سليم
+  String netTitle = 'بيفحص الشبكة...';
+  String netHint = '';
+  String netIp = '';
+  Timer? netCheck;
   Timer? tick, auto, syncTimer, stageTimer;
   final sw = Stopwatch();
   Timer? netTimer;
@@ -659,10 +665,12 @@ class _ConnectPageState extends State<ConnectPage> {
     // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
     auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
+    _checkNet();
+    netCheck = Timer.periodic(const Duration(seconds: 20), (_) => _checkNet());
   }
 
   @override
-  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); super.dispose(); }
+  void dispose() { tick?.cancel(); auto?.cancel(); syncTimer?.cancel(); netTimer?.cancel(); stageTimer?.cancel(); netCheck?.cancel(); super.dispose(); }
 
   // اتصال تلقائي عند فتح التطبيق (من الإعدادات) بآخر ملف استخدمته
   Future<void> _autoConnect() async {
@@ -810,7 +818,14 @@ class _ConnectPageState extends State<ConnectPage> {
         final err = (r is Map && r['error'] != null) ? '${r['error']}' : null;
         final wasConnected = connected;
         setState(() => _set(running));
-        if (wasConnected && !running && err != null) toast(context, 'انقطع الاتصال: $err');
+        if (wasConnected && !running) {
+          // سبب الانقطاع بيتكتب في السجل (وبيتدفع للسيرفر) عشان نعرف مين قطع الاتصال
+          final d = (r is Map && r['diag'] != null) ? '${r['diag']}' : '';
+          final drop = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
+          Logbook.add('error', 'vpn', 'انقطع الاتصال${err == null ? '' : ': $err'}${drop.isEmpty ? '' : '\n$drop'}${d.isEmpty ? '' : '\n$d'}');
+          if (err != null) toast(context, 'انقطع الاتصال: $err');
+        }
+        _checkNet();
       }
     } catch (_) {}
   }
@@ -992,6 +1007,77 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  /// بيقرأ حالة الشبكة الحقيقية: هل فيه شبكة أصلاً، هل النظام شايفها متصلة (validated)،
+  /// وهل السيرفر بيرد فعلاً — وبعدين يقول للمستخدم يعمل إيه لو فيه مشكلة.
+  Future<void> _checkNet() async {
+    Map info = {};
+    try { final r = await ch.invokeMethod('netInfo'); if (r is Map) info = r; } catch (_) {}
+    final has = info['hasNetwork'] == true;
+    final validated = info['validated'] == true;
+    final tr = (info['transports'] is List) ? (info['transports'] as List).where((x) => '$x'.isNotEmpty).join(' + ') : '';
+    final local = '${info['localIp'] ?? ''}';
+    var level = 1; var title = ''; var hint = '';
+    if (!has) {
+      title = 'مفيش شبكة';
+      hint = 'شغّل الواي فاي أو الداتا، وبعدين اضغط Connect.';
+    } else {
+      final t0 = DateTime.now();
+      var ok = false;
+      try { await Api.get('/health', timeout: const Duration(seconds: 4)); ok = true; } catch (_) {}
+      final ms = DateTime.now().difference(t0).inMilliseconds;
+      if (ok) {
+        level = 2;
+        title = 'الشبكة كويسة${tr.isNotEmpty ? ' • $tr' : ''} • $ms ms';
+        hint = '';
+      } else if (connected && validated) {
+        // الشبكة سليمة والنفق شغال، يبقى المشكلة في النفق نفسه مش في الشبكة
+        title = 'النفق شغال بس مش بيوصّل نت';
+        hint = 'اضغط Disconnect وبعدها Connect تاني. لو رجع تاني، جرّب سيرفر أو وضع اتصال تاني.';
+      } else if (!validated) {
+        title = 'الشبكة مش متصلة بالإنترنت';
+        hint = 'اقفل وضع الطيران ١٠ ثواني وشغّله تاني، أو بدّل بين الواي فاي والداتا، وبعدين جرّب Connect.';
+      } else {
+        title = 'الشبكة موجودة بس مش بترد';
+        hint = 'اقفل وضع الطيران ١٠ ثواني وشغّله تاني، وبعدين جرّب Connect.';
+      }
+    }
+    // العنوان اللي بيشوفه العالم: والنفق شغال ده عنوان الخروج مش عنوان الجهاز
+    var ip = local;
+    try {
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+      final req = await c.getUrl(Uri.parse('https://api.ipify.org?format=json'));
+      final res = await req.close().timeout(const Duration(seconds: 5));
+      final body = await res.transform(utf8.decoder).join();
+      final j = jsonDecode(body);
+      if (j is Map && '${j['ip'] ?? ''}'.isNotEmpty) ip = '${j['ip']}';
+      c.close(force: true);
+    } catch (_) {}
+    if (mounted) setState(() { netLevel = level; netTitle = title; netHint = hint; netIp = ip; });
+  }
+
+  Widget _netStrip() {
+    final col = netLevel == 2 ? kGreen : (netLevel == 1 ? kRed : CupertinoColors.systemGrey);
+    final icon = netLevel == 2
+        ? CupertinoIcons.checkmark_shield_fill
+        : (netLevel == 1 ? CupertinoIcons.exclamationmark_triangle_fill : CupertinoIcons.arrow_2_circlepath);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12), border: Border.all(color: col.withOpacity(.55))),
+      child: Row(children: [
+        Icon(icon, color: col, size: 20), const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(netTitle, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          if (netHint.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 2), child: Text(netHint, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+          if (netIp.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 2), child: Text('${connected ? 'IP بعد النفق' : 'IP الجهاز'}: $netIp', style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+        ])),
+        CupertinoButton(padding: EdgeInsets.zero, minSize: 0, onPressed: _checkNet, child: const Icon(CupertinoIcons.refresh, size: 18, color: kAccent)),
+      ]),
+    );
+  }
+
   int get _level {
     final m = ms;
     if (m == null || m < 0) return 0;
@@ -1042,6 +1128,7 @@ class _ConnectPageState extends State<ConnectPage> {
       child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
         CupertinoSliverRefreshControl(onRefresh: () => load(force: true)),
         SliverList(delegate: SliverChildListDelegate([
+          _netStrip(),
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
           if (newBuild > 0)
             GestureDetector(
@@ -3746,4 +3833,5 @@ class PrefsPage extends StatelessWidget {
     );
   }
 }
+
 

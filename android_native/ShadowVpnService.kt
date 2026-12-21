@@ -39,6 +39,8 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
+        // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
+        @Volatile var lastDrop: String = ""
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
         @Volatile var autoReconnect = true
         // ضغط البيانات داخل نفق SSH (بيسرّع التصفح)
@@ -236,18 +238,28 @@ class ShadowVpnService : VpnService() {
             sshLink = link
             fastOk = true
             if (isSsh) {
-                var ok = false
-                if (!hasUnderlyingNetwork()) {
-                    if (!autoReconnect) throw IllegalStateException("مفيش شبكة. شغّل بيانات الموبايل أو الواي فاي، أو فعّل إعادة الاتصال التلقائي عشان يوصّل أول ما الشبكة ترجع.")
-                    stage = "مفيش شبكة دلوقتي، هيتوصّل أول ما ترجع"
-                } else {
-                    // بدل 3 محاولات متطابقة: بنجرّب الأصل + بدائل الإصلاح الذاتي (بدون الطلب التمهيدي،
-                    // WebSocket، SSL/بدون SSL على بورت تاني) وبعدها بس بنقول السبب واللي اتجرّب.
-                    ok = connectWithPlan(link)
-                    // مع إعادة الاتصال التلقائي: لو فشلت كل البدائل (مش لسبب نهائي) نكمّل ونعيد في الخلفية
-                    if (!ok && (!autoReconnect || fatalMsg != null)) {
-                        throw IllegalStateException(fatalMsg ?: "$lastAttempt\nكل البدائل فشلت. غالباً الباقة خلصت أو الحساب مانع التمرير.")
+                // قاعدة الاتصال الأول: التطبيق مش بيقول "متصل" غير لما جلسة SSH تكون قايمة فعلاً.
+                // قبل كده كان بيطلع الـ TUN حتى لو كل المحاولات فشلت (طول ما autoReconnect شغال)،
+                // فيبقى شكله متصل ومفيش أي حاجة بتوصّل الترافيك = "متصل ومفيش نت".
+                // 90 ثانية + أطول خطة (75 ثانية) = أقل من مهلة MainActivity (180 ثانية)،
+                // فالمستخدم بيشوف سبب حقيقي بدل "انتهت المهلة".
+                val deadline = System.currentTimeMillis() + 90_000L
+                var round = 0
+                while (true) {
+                    if (!hasUnderlyingNetwork()) {
+                        stage = "مفيش شبكة، مستنّي رجوعها..."
+                        if (!autoReconnect || System.currentTimeMillis() > deadline)
+                            throw IllegalStateException("مفيش شبكة. شغّل الواي فاي أو الداتا، أو فعّل إعادة الاتصال التلقائي عشان يوصّل أول ما الشبكة ترجع.")
+                        Thread.sleep(2000); continue
                     }
+                    if (round > 0 && System.currentTimeMillis() > deadline)
+                        throw IllegalStateException((if (lastAttempt.isBlank()) "السيرفر مش بيرد." else lastAttempt) +
+                            "\n\nمقدرتش أفتح النفق في دقيقة ونص. جرّب سيرفر تاني أو شبكة تانية.")
+                    round++
+                    stage = if (round == 1) "جاري الاتصال بالسيرفر..." else "السيرفر ما ردّش، بحاول تاني ($round)..."
+                    if (connectWithPlan(link)) break
+                    if (fatalMsg != null) throw IllegalStateException(fatalMsg)
+                    Thread.sleep(1500)
                 }
             } else {
                 stage = "تشغيل نواة Xray..."
@@ -386,7 +398,7 @@ class ShadowVpnService : VpnService() {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val s = ssh
                 if (s != null && s.isAlive() && !forceReconnect) {
-                    diag = s.diag(); backoff = 2000L; rounds = 0
+                    diag = s.diag() + (if (lastDrop.isBlank()) "" else "\nآخر انقطاع: " + lastDrop); backoff = 2000L; rounds = 0
                     val now = System.currentTimeMillis()
                     if (connectedAt > 0 && now - connectedAt > 120_000) avoidPlan = ""
                     // نفق ساكت: بنتأكد إنه فعلاً عايش. من غير الفحص ده الجلسة الميتة
@@ -408,6 +420,12 @@ class ShadowVpnService : VpnService() {
                     stopAll(); return@Thread
                 }
                 forceReconnect = false
+                if (s != null) {
+                    val up = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
+                    lastDrop = "انقطع بعد ${up}ث • ساكت ${s.idleMs() / 1000}ث • " +
+                        s.diag().lineSequence().take(2).joinToString(" • ")
+                    Log.w("ShadowVpn", "drop: $lastDrop")
+                }
                 // اتصال وقع في أقل من دقيقتين = الطريق ده مش ثابت، المرة الجاية بندور على غيره
                 if (s != null && connectedAt > 0 && System.currentTimeMillis() - connectedAt < 120_000 && goodLabel.isNotEmpty())
                     avoidPlan = goodLabel
@@ -423,7 +441,8 @@ class ShadowVpnService : VpnService() {
                 if (fm != null) { lastError = fm; stopAll(); return@Thread }
                 rounds++
                 if (rounds > 6) {
-                    lastError = "مش قادر يرجع الاتصال بعد " + rounds + " محاولات.\nآخر خطأ: " + lastAttempt + "\n👉 جرّب سيرفر تاني، أو اضغط Connect لما الشبكة تتحسن."
+                    lastError = "مش قادر يرجع الاتصال بعد " + rounds + " محاولات.\nآخر خطأ: " + lastAttempt +
+                        (if (lastDrop.isBlank()) "" else "\nالانقطاع: " + lastDrop) + "\n👉 جرّب سيرفر تاني، أو اضغط Connect لما الشبكة تتحسن."
                     stopAll(); return@Thread
                 }
                 diag = "فشلت إعادة الاتصال: " + lastAttempt + "\nمحاولة تانية بعد " + (backoff / 1000) + " ثانية..."

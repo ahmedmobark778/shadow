@@ -2,6 +2,8 @@ package PKG
 
 import android.app.Activity
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
@@ -28,7 +30,9 @@ class MainActivity : FlutterActivity() {
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
                     result.success(true)
                 }
-                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag))
+                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag, "lastDrop" to ShadowVpnService.lastDrop))
+                // حالة الشبكة الحقيقية للشريط اللي فوق: مفيش تخمين، كلها من ConnectivityManager
+                "netInfo" -> result.success(netInfo())
                 "stats" -> result.success(readStats())
                 "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
                 // بايثون مدمج: تشغيل السكريبت جوه التطبيق نفسه
@@ -94,6 +98,48 @@ class MainActivity : FlutterActivity() {
         }
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+    }
+
+    // ---------- حالة الشبكة الحقيقية ----------
+    private fun netInfo(): Map<String, Any?> {
+        val out = HashMap<String, Any?>()
+        var has = false; var validated = false; var metered = false
+        val transports = ArrayList<String>()
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            for (n in cm.allNetworks) {
+                val c = cm.getNetworkCapabilities(n) ?: continue
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                has = true
+                if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) validated = true
+                if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) metered = true
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !transports.contains("واي فاي")) transports.add("واي فاي")
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !transports.contains("داتا")) transports.add("داتا")
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) && !transports.contains("إيثرنت")) transports.add("إيثرنت")
+            }
+        } catch (_: Throwable) {}
+        out["hasNetwork"] = has
+        out["validated"] = validated
+        out["metered"] = metered
+        out["transports"] = transports
+        out["localIp"] = localIp()
+        return out
+    }
+
+    private fun localIp(): String {
+        try {
+            for (n in java.net.NetworkInterface.getNetworkInterfaces()) {
+                if (!n.isUp || n.isLoopback) continue
+                val name = n.name ?: ""
+                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue
+                for (a in n.inetAddresses) {
+                    val h = a.hostAddress ?: ""
+                    if (!a.isLoopbackAddress && h.contains(".") && !h.startsWith("198.18.")) return h
+                }
+            }
+        } catch (_: Throwable) {}
+        return ""
     }
 
     private fun pyCall(result: MethodChannel.Result, f: () -> Any?) {
@@ -203,4 +249,5 @@ class MainActivity : FlutterActivity() {
     }
 
 }
+
 
