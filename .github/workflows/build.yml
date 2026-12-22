@@ -174,8 +174,14 @@ jobs:
           echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || true)"
           echo "Chaquopy: $(grep -m1 'com.chaquo.python' app/android/settings.gradle.kts 2>/dev/null || true)"
           cd app
+          # تشويش الأسماء (obfuscate) في نسخة الـ release بس — الـ debug مش بيتبني هنا أصلاً.
+          # --split-debug-info بيكتب ملفات الرموز اللي بتحوّل عناوين الـ crash stack traces لأسماء
+          # مقروءة، فبنحفظها كـ artifact (ومعاها في الـ release) عشان الأعطال تتقرا بعدين.
+          SYMBOLS="$GITHUB_WORKSPACE/symbols"
+          rm -rf "$SYMBOLS"; mkdir -p "$SYMBOLS"
           if ! flutter build apk --release --target-platform android-arm64,android-arm \
                --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} \
+               --obfuscate --split-debug-info="$SYMBOLS" \
                --dart-define=BUILD=${{ github.run_number }} \
                --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \
                --dart-define=API_BASE=${{ vars.FRIEND_API_BASE }} 2>&1 | tee /tmp/build.log; then
@@ -189,6 +195,23 @@ jobs:
             exit 1
           fi
           echo "::notice::البناء نجح — الخطوة الجاية بتتأكد إن بايثون المدمج جوه الـ APK فعلاً"
+
+      # من غير ملفات الرموز دي، أي crash من النسخة المشوّشة بيطلع عناوين مش مفهومة.
+      # بنفشل لو مش موجودة، لأن معناها إن التشويش اتشغّل من غير ما نحفظ خرائط الأسماء.
+      - name: Check Dart symbol files exist
+        run: |
+          set -e
+          SYMBOLS="$GITHUB_WORKSPACE/symbols"
+          ls -la "$SYMBOLS"
+          N=$(find "$SYMBOLS" -name '*.symbols' | wc -l)
+          echo "symbol files: $N"
+          if [ "$N" -lt 1 ]; then
+            echo "::error::مفيش ملفات رموز Dart في $SYMBOLS — التشويش شغال من غير خرائط أسماء"
+            exit 1
+          fi
+          [ "$N" -ge 2 ] || echo "::warning::ملف رموز واحد بس — متوقع ملف لكل معمارية"
+          ( cd "$SYMBOLS" && zip -q -r "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip" . )
+          ls -l "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip"
 
       # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
       - name: Check APK is real and from this run
@@ -308,6 +331,10 @@ jobs:
           gh release delete "$TAG" --cleanup-tag --yes || true
           gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
             --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
+          # نسخة تانية من ملفات الرموز جنب الـ APK: مساحة الـ artifacts ليها كوتة وبتخلص،
+          # والـ release مش بيستهلكها. لو الرفع فشل ما نوقفش النشر.
+          SYMZIP="symbols-build-${{ github.run_number }}.zip"
+          [ -f "$SYMZIP" ] && gh release upload "$TAG" "$SYMZIP" --clobber || echo "::warning::مرفعتش ملفات الرموز على الـ release"
           {
             echo "## ✅ الـ APK جاهز"
             echo ""
@@ -338,6 +365,15 @@ jobs:
             exit 1
           fi
           echo "### ✅ الملف المنشور سليم — اتنزّل واتفحص ($SZ بايت)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      # ملفات رموز التشويش: بتحفظ 90 يوم، وبها بنقرا أي crash من النسخة دي.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true      # Artifact storage quota ممكن تخلص (النسخة موجودة في الـ release كمان)
+        with:
+          name: dart-symbols-build-${{ github.run_number }}
+          path: symbols/
+          if-no-files-found: warn
+          retention-days: 90
 
       # نسخة إضافية من الـ APK كـ artifact. مش هي المصدر الرسمي (ده Releases)،
       # فلو كوتة تخزين GitHub خلصت الخطوة دي بتفشل لوحدها والـ run بيفضل أخضر.
