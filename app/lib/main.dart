@@ -807,9 +807,9 @@ class _ConnectPageState extends State<ConnectPage> {
     setState(() {
       wg = l;
       wgSel = l.isEmpty ? null : l.firstWhere((x) => x.id == selId, orElse: () => l.first);
-      // WireGuard مش بيبقى الوضع الافتراضي أبداً: بيتفعّل بس لو المستخدم اختاره بنفسه.
-      // البروفايل الجاهز موجود وجاهز، بس التطبيق مش بيحوّل حد لوضع تاني لوحده.
-      wgMode = wgSel != null && modePref == '1';
+      // WireGuard للأدمن بس: مستخدم عادي مش بيشوفه ولا بيتصل بيه حتى لو
+      // الوضع كان محفوظ من حساب أدمن على نفس الجهاز.
+      wgMode = wgSel != null && modePref == '1' && Api.isAdmin;
     });
   }
 
@@ -1290,7 +1290,8 @@ class _ConnectPageState extends State<ConnectPage> {
               trailing: const CupertinoListTileChevron(),
               onTap: () => Navigator.push(context, CupertinoPageRoute(builder: (_) => const LogsPage())),
             ),
-            CupertinoListTile(
+            // WireGuard للأدمن بس لحد ما يثبت على جهاز حقيقي
+            if (Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.shield_lefthalf_fill, color: kWgAccent),
               title: const Text('WireGuard (أقل لاج)'),
               subtitle: Text(wg.isEmpty
