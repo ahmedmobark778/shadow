@@ -51,8 +51,12 @@ class SiteAccount {
 
 /// متصفح جوه التطبيق: بيفتح موقع السيرفرات زي أي متصفح، وبياخد منه الحساب بزرار واحد.
 class SitePage extends StatefulWidget {
-  const SitePage({super.key, this.startUrl = 'https://sshs8.com/ssh-dropbear/'});
+  const SitePage({super.key, this.startUrl = 'https://sshs8.com/ssh-dropbear/', this.auto = false});
   final String startUrl;
+
+  /// وضع الزرار الواحد: يفتح صفحة الحساب، يملا الفورم ويبعته، ويستنى البيانات،
+  /// ويرجع بيها على طول من غير ما المستخدم يدوس حاجة.
+  final bool auto;
 
   @override
   State<SitePage> createState() => _SitePageState();
@@ -61,6 +65,7 @@ class SitePage extends StatefulWidget {
 class _SitePageState extends State<SitePage> {
   late final WebViewController _c;
   bool _busy = false;
+  bool _didAuto = false;
   String _note = 'اختار النوع والدولة، اعمل الحساب، وبعد ما البيانات تظهر اضغط «سحب الحساب».';
 
   @override
@@ -71,7 +76,14 @@ class _SitePageState extends State<SitePage> {
       ..setBackgroundColor(const Color(0xFF0B0B0B))
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => setState(() => _busy = true),
-        onPageFinished: (_) => setState(() => _busy = false),
+        onPageFinished: (_) {
+          setState(() => _busy = false);
+          // الزرار الواحد: أول تحميل للصفحة بس، وبعدين نسيب المستخدم يتصرف لو فشل
+          if (widget.auto && !_didAuto) {
+            _didAuto = true;
+            _autoCreate();
+          }
+        },
       ));
     _freshLoad();
   }
@@ -110,6 +122,88 @@ class _SitePageState extends State<SitePage> {
 })()
 ''';
 
+
+  /// بيملا فورم المزوّد (يوزر/باسورد) ويبعته. الصفحة Livewire، فالإرسال
+  /// بيحدّث نفسها من غير إعادة تحميل — عشان كده بعدها بنستنى البيانات تظهر.
+  static const _fillJs = r'''
+(function(){
+  try{
+    function rnd(n){var s='';var a='abcdefghijklmnopqrstuvwxyz0123456789';for(var i=0;i<n;i++)s+=a[Math.floor(Math.random()*a.length)];return s;}
+    function set(el,v){
+      if(!el) return;
+      var d=Object.getOwnPropertyDescriptor(el.__proto__,'value');
+      if(d&&d.set){d.set.call(el,v);}else{el.value=v;}
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    var all=document.querySelectorAll('input');
+    var u=null,p=null;
+    for(var i=0;i<all.length;i++){
+      var a=(all[i].getAttribute('wire:model')||all[i].name||all[i].id||'');
+      if(!u && /user/i.test(a)) u=all[i];
+      if(!p && /pass/i.test(a)) p=all[i];
+    }
+    if(u && !u.value) set(u,'sh'+rnd(6));
+    if(p && !p.value) set(p,rnd(10));
+    var f=document.querySelector('form');
+    if(!f) return 'noform';
+    var b=f.querySelector('button[type="submit"],button');
+    if(b){b.click();return 'clicked';}
+    if(f.requestSubmit){f.requestSubmit();return 'submitted';}
+    f.submit();return 'submitted';
+  }catch(e){return 'err:'+e;}
+})()
+''';
+
+  /// بيقرا الحساب من الصفحة الحالية (نفس قراءة زر «سحب الحساب»، من غير واجهة).
+  Future<SiteAccount?> _readAccount() async {
+    String text = '', values = '', url = '';
+    try {
+      final raw = await _c.runJavaScriptReturningResult(_js);
+      final s = raw is String ? raw : '$raw';
+      dynamic m = jsonDecode(s);
+      if (m is String) m = jsonDecode(m);
+      if (m is! Map) return null;
+      text = '${m['text'] ?? ''}';
+      values = (m['values'] as List?)?.join('\n') ?? '';
+      url = await _c.currentUrl() ?? '';
+    } catch (_) {
+      return null;
+    }
+    final probe = '$url\n$text'.toLowerCase();
+    final section = probe.contains('websocket')
+        ? 'websocket'
+        : probe.contains('dropbear')
+            ? 'dropbear'
+            : probe.contains('stunnel')
+                ? 'stunnel'
+                : probe.contains('tunnel')
+                    ? 'tunnel'
+                    : '';
+    return _parse('$text\n$values', ws: section == 'websocket', section: section);
+  }
+
+  Future<void> _autoCreate() async {
+    setState(() { _busy = true; _note = 'بملا البيانات وبعمل الحساب...'; });
+    try { await _c.runJavaScript(_fillJs); } catch (_) {}
+    // Livewire بيحدّث الصفحة من غير ما يعيد تحميلها، فبنستنى البيانات تظهر بنفسها
+    for (var i = 0; i < 12; i++) {
+      await Future.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+      final acc = await _readAccount();
+      if (acc != null) {
+        Navigator.pop(context, acc);
+        return;
+      }
+      // لو الفورم اتأخر، بنبعت تاني مرة واحدة
+      if (i == 3) { try { await _c.runJavaScript(_fillJs); } catch (_) {} }
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _note = 'الحساب مش ظهر لوحده — اضغط «سحب الحساب» تحت، أو جرّب سيرفر تاني.';
+    });
+  }
 
   Future<void> _grab() async {
     setState(() { _busy = true; _note = 'بقرا الصفحة...'; });

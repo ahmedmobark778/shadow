@@ -12,6 +12,7 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
+import 'sshs8.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
@@ -961,7 +962,7 @@ class _ConnectPageState extends State<ConnectPage> {
   /// فتح الموقع جوه التطبيق وسحب حساب منه، وبعدها اتصال مباشر بيه.
   Future<void> _pullFromSite() async {
     if (busy) { toast(context, 'في محاولة اتصال شغالة. استنى تخلص أو الغيها الأول.'); return; }
-    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SitePage()));
+    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const CarriersPage()));
     if (acc == null || !mounted) return;
     await _log('info', 'حساب من الموقع: ${acc.host} / ${acc.user}');
     final gen = ++connGen;
@@ -1328,8 +1329,8 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
             if (!kLite && Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
-              title: const Text('سحب سيرفر من الموقع'),
-              subtitle: const Text('تفتح الموقع جوه التطبيق وتاخد الحساب بزرار'),
+              title: const Text('سيرفرات جاهزة (زر واحد)'),
+              subtitle: const Text('بصّة على السيرفرات، دوس «إنشاء»، والتطبيق يعمل الحساب ويتوصل بيه'),
               trailing: const CupertinoListTileChevron(),
               onTap: _pullFromSite,
             ),
