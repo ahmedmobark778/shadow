@@ -641,6 +641,10 @@ class _ConnectPageState extends State<ConnectPage> {
   int newBuild = 0;
   bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
   // وضع WireGuard: ملفات محلية على الجهاز، والاتصال بمكتبة WireGuard الرسمية مش SSH
+  // رسم بياني حي للسرعة (آخر ~80 ثانية) + اختيار أسرع سيرفر تلقائياً
+  final List<double> histDown = <double>[];
+  final List<double> histUp = <double>[];
+  bool autoPick = true;
   List<WgProfile> wg = [];
   WgProfile? wgSel;
   bool wgMode = false;
@@ -669,6 +673,7 @@ class _ConnectPageState extends State<ConnectPage> {
     Api.prefGet('autoswitch').then((v) { if (mounted) setState(() => autoSwitch = v != '0'); });
     Api.prefGet('share').then((v) { if (mounted) setState(() => share = v == '1'); });
     Api.prefGet('bigbuf').then((v) { if (mounted) setState(() => bigBuf = v == '1'); });
+    Api.prefGet('autopick').then((v) { if (mounted) setState(() => autoPick = v != '0'); });
     ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
@@ -1020,7 +1025,26 @@ class _ConnectPageState extends State<ConnectPage> {
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
   Future<void> _connectWithFailover(int gen) async {
     final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
-    final start = cfg!;
+    var start = cfg!;
+    // اختيار أسرع سيرفر: نقيس زمن الوصول لكل السيرفرات ونبدأ بالأسرع.
+    // (المستخدم لسه يقدر يختار بنفسه من القايمة — ده بيوفر عليه الخطوة)
+    if (!kLite && autoPick) {
+      final cand = configs.whereType<Map>().where((x) => '${x['link'] ?? ''}'.isNotEmpty).take(10).toList();
+      if (cand.length > 1) {
+        if (mounted) setState(() => stage = 'بختار أسرع سيرفر...');
+        final pings = await Future.wait(cand.map(_ping));
+        if (gen != connGen) return;
+        var best = 0;
+        for (var i = 1; i < pings.length; i++) {
+          if ((pings[i] ?? 99999) < (pings[best] ?? 99999)) best = i;
+        }
+        if ((pings[best] ?? 99999) < 99999 && '${cand[best]['id']}' != '${start['id']}') {
+          start = cand[best];
+          if (mounted) setState(() => cfg = start);
+          await _log('info', 'اختيار تلقائي: ${start['name'] ?? start['address']} (${pings[best]} ms)');
+        }
+      }
+    }
     String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي', gen);
     if (gen != connGen || err == '__CANCELLED__') return;
     if (err == null) { await _onConnected(); return; }
@@ -1118,6 +1142,7 @@ class _ConnectPageState extends State<ConnectPage> {
       sw..reset()..start();
       tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
       ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0;
+      histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
     } else {
       sw.stop();
@@ -1137,6 +1162,10 @@ class _ConnectPageState extends State<ConnectPage> {
         lastUp = tx; lastDown = rx; up = tx; down = rx;
         totalBytes += dUp + dDown;
         spUp = dUp / 2; spDown = dDown / 2;
+        // آخر 40 عيّنة (كل 2 ثانية) = ~80 ثانية من الحركة
+        histDown.add(spDown); histUp.add(spUp);
+        if (histDown.length > 40) histDown.removeAt(0);
+        if (histUp.length > 40) histUp.removeAt(0);
         if (mounted) setState(() {});
       }
     } catch (_) {}
@@ -1345,6 +1374,15 @@ class _ConnectPageState extends State<ConnectPage> {
               }),
             ),
             if (!kLite) CupertinoListTile(
+              leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
+              title: const Text('اختيار أسرع سيرفر تلقائياً'),
+              subtitle: const Text('بيقيس زمن الوصول لكل السيرفرات قبل ما يتصل، ويبدأ بالأسرع'),
+              trailing: CupertinoSwitch(value: autoPick, onChanged: (v) {
+                setState(() => autoPick = v);
+                Api.prefSet('autopick', v ? '1' : '0');
+              }),
+            ),
+            if (!kLite) CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_branch, color: kAccent),
               title: const Text('التبديل التلقائي بين السيرفرات'),
               subtitle: const Text('لو السيرفر مش بيوصل، بيجرّب نفسه من غير بروكسي وبعدها باقي الملفات لوحده'),
@@ -1491,7 +1529,24 @@ class _ConnectPageState extends State<ConnectPage> {
                 _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s'),
                 _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s'),
               ]),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              // رسم بياني حي: التنزيل أخضر والرفع أزرق، آخر ~80 ثانية
+              SizedBox(
+                height: 46,
+                width: double.infinity,
+                child: CustomPaint(painter: TrafficGraph(histDown, histUp)),
+              ),
+              const SizedBox(height: 6),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Container(width: 8, height: 8, decoration: const BoxDecoration(color: kGreen, shape: BoxShape.circle)),
+                const SizedBox(width: 5),
+                Text(tr('تنزيل'), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                const SizedBox(width: 14),
+                Container(width: 8, height: 8, decoration: const BoxDecoration(color: kAccent, shape: BoxShape.circle)),
+                const SizedBox(width: 5),
+                Text(tr('رفع'), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+              ]),
+              const SizedBox(height: 10),
               Text('${tr('استهلاك الجلسة')}: ${fmtBytes(up + down)}   •   ${tr('الإجمالي')}: ${fmtBytes(totalBytes)}',
                   textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
             ])),
@@ -4030,4 +4085,46 @@ class PrefsPage extends StatelessWidget {
   }
 }
 
+/// رسم بياني صغير للسرعة: خطين (تنزيل ورفع) بيتحركوا مع كل عيّنة.
+/// مش بيقيس حاجة بنفسه — بيرسم اللي _sample جمعه من عدادات النفق.
+class TrafficGraph extends CustomPainter {
+  TrafficGraph(this.down, this.up);
+  final List<double> down;
+  final List<double> up;
 
+  @override
+  void paint(Canvas c, Size size) {
+    final bg = Paint()..color = const Color(0xFF0E0E0E);
+    final r = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8));
+    c.drawRRect(r, bg);
+    var max = 1.0;
+    for (final v in [...down, ...up]) {
+      if (v > max) max = v;
+    }
+    void line(List<double> pts, Color col) {
+      if (pts.length < 2) return;
+      final p = Paint()
+        ..color = col
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round;
+      final path = Path();
+      final dx = size.width / (pts.length - 1);
+      for (var i = 0; i < pts.length; i++) {
+        final x = i * dx;
+        final y = size.height - (pts[i] / max) * (size.height - 6) - 3;
+        if (i == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      c.drawPath(path, p);
+    }
+    line(down, kGreen);
+    line(up, kAccent);
+  }
+
+  @override
+  bool shouldRepaint(covariant TrafficGraph old) => true;
+}
