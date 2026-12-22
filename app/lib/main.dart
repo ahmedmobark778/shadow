@@ -604,7 +604,6 @@ class _ConnectPageState extends State<ConnectPage> {
   int newBuild = 0;
   bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
   // وضع WireGuard: ملفات محلية على الجهاز، والاتصال بمكتبة WireGuard الرسمية مش SSH
-  bool autoPick = false;   // مقفول لحد ما يثبت على شبكة ضعيفة
   List<WgProfile> wg = [];
   WgProfile? wgSel;
   bool wgMode = false;
@@ -633,8 +632,6 @@ class _ConnectPageState extends State<ConnectPage> {
     Api.prefGet('autoswitch').then((v) { if (mounted) setState(() => autoSwitch = v != '0'); });
     Api.prefGet('share').then((v) { if (mounted) setState(() => share = v == '1'); });
     Api.prefGet('bigbuf').then((v) { if (mounted) setState(() => bigBuf = v == '1'); });
-    // مقفول افتراضياً: بيتفعّل بس لو المستخدم قال '1' بنفسه
-    Api.prefGet('autopick').then((v) { if (mounted) setState(() => autoPick = v == '1'); });
     ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
@@ -948,43 +945,13 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _onConnected() async {
     _set(true);
     Api.cacheSet('last_cfg', cfg?['id']);
-    // آخر سيرفر اشتغل فعلاً — الاختيار التلقائي مش بيبدّله من غير سبب
-    if (cfg?['id'] != null) Api.prefSet('last_ok', '${cfg!['id']}');
     Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
   }
 
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
   Future<void> _connectWithFailover(int gen) async {
     final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
-    var start = cfg!;
-    // اختيار أسرع سيرفر: نقيس زمن الوصول لكل السيرفرات ونبدأ بالأسرع.
-    // (المستخدم لسه يقدر يختار بنفسه من القايمة — ده بيوفر عليه الخطوة)
-    if (!kLite && autoPick) {
-      final cand = configs.whereType<Map>().where((x) => '${x['link'] ?? ''}'.isNotEmpty).take(5).toList();
-      if (cand.length > 1) {
-        if (mounted) setState(() => stage = 'بختار أسرع سيرفر...');
-        // سقف واضح: ١.٥ ثانية للسيرفر، و٣ ثواني للمرحلة كلها. شبكة ضعيفة مش هتعلّق الاتصال.
-        final pings = await Future.wait(cand.map((c) => _ping(c, timeout: const Duration(milliseconds: 1500))))
-            .timeout(const Duration(seconds: 3), onTimeout: () => List<int?>.filled(cand.length, null));
-        if (gen != connGen) return;
-        var best = 0;
-        for (var i = 1; i < pings.length; i++) {
-          if ((pings[i] ?? 99999) < (pings[best] ?? 99999)) best = i;
-        }
-        final curIdx = cand.indexWhere((x) => '${x['id']}' == '${start['id']}');
-        final curPing = curIdx >= 0 ? pings[curIdx] : null;
-        final lastOk = await Api.prefGet('last_ok');
-        final curIsLastOk = lastOk != null && '${start['id']}' == lastOk;
-        // بنبدّل بس لو: السيرفر الحالي رد، مش هو اللي اشتغل آخر مرة،
-        // والأسرع أحسن منه بـ٤٠ مللي ثانية على الأقل. غير كده نسيب اختياره.
-        final better = pings[best];
-        if (better != null && curPing != null && !curIsLastOk && better + 40 < curPing) {
-          start = cand[best];
-          if (mounted) setState(() => cfg = start);
-          await _log('info', 'اختيار تلقائي: ${start['name'] ?? start['address']} ($better ms بدل $curPing ms)');
-        }
-      }
-    }
+    final start = cfg!;
     String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي', gen);
     if (gen != connGen || err == '__CANCELLED__') return;
     if (err == null) { await _onConnected(); return; }
@@ -1282,15 +1249,6 @@ class _ConnectPageState extends State<ConnectPage> {
               }),
             ),
             if (!kLite) CupertinoListTile(
-              leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
-              title: const Text('اختيار أسرع سيرفر تلقائياً'),
-              subtitle: const Text('بيقيس زمن الوصول لكل السيرفرات قبل ما يتصل، ويبدأ بالأسرع'),
-              trailing: CupertinoSwitch(value: autoPick, onChanged: (v) {
-                setState(() => autoPick = v);
-                Api.prefSet('autopick', v ? '1' : '0');
-              }),
-            ),
-            if (!kLite) CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_branch, color: kAccent),
               title: const Text('التبديل التلقائي بين السيرفرات'),
               subtitle: const Text('لو السيرفر مش بيوصل، بيجرّب نفسه من غير بروكسي وبعدها باقي الملفات لوحده'),
@@ -1369,7 +1327,9 @@ class _ConnectPageState extends State<ConnectPage> {
                 // بنقيس سرعة الوصول لكل سيرفر (ping) ونرتّبهم، عشان تختار الأسرع.
                 // ملفات WireGuard مش بتتقاس بالطريقة دي: زمنها الحقيقي بيبان بعد ما تتصل.
                 setState(() { busy = true; stage = 'بقيس سرعة السيرفرات...'; });
-                final list = configs.whereType<Map>().take(25).toList();
+                // ٨ سيرفرات بس: فتح القايمة كان بيقيس ٢٥ سيرفر على شبكة ضعيفة،
+                // وده كان بيخلي القايمة تاخد وقت قبل ما تظهر
+                final list = configs.whereType<Map>().take(8).toList();
                 final ms = await Future.wait(list.map(_ping));
                 if (mounted) setState(() { busy = false; stage = ''; });
                 final idx = List<int>.generate(list.length, (i) => i)..sort((a, b) => (ms[a] ?? 99999).compareTo(ms[b] ?? 99999));
