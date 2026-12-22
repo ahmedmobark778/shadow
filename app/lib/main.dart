@@ -637,6 +637,7 @@ class _ConnectPageState extends State<ConnectPage> {
   bool connected = false, busy = false, fromCache = false, reconnect = true, autoSwitch = true, share = false, bigBuf = false;
   String hotIp = '';
   int newBuild = 0;
+  bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
   String stage = '', diag = '';
   // شريط الشبكة: كل حاجة فيه من ConnectivityManager + طلب حقيقي، مفيش تخمين
   int netLevel = 0;          // 0 بيفحص • 1 مشكلة • 2 سليم
@@ -663,6 +664,7 @@ class _ConnectPageState extends State<ConnectPage> {
     ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
+    _checkUpdate();   // فحص النسخة مع فتح التطبيق، مش مربوط بتحميل الملفات
     // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
     auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
@@ -745,13 +747,23 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
-  Future<void> _checkUpdate() async {
+  Future<void> _checkUpdate({bool loud = false}) async {
     if (kBuild <= 0) return;
-    try {
-      final r = await Api.get('/app-version', timeout: const Duration(seconds: 8));
-      final b = r is Map && r['build'] is int ? r['build'] as int : 0;
-      if (mounted) setState(() => newBuild = b > kBuild ? b : 0);
-    } catch (_) {}
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final r = await Api.get('/app-version', timeout: const Duration(seconds: 8));
+        final b = r is Map && r['build'] is int ? r['build'] as int : 0;
+        if (!mounted) return;
+        setState(() { upFail = false; newBuild = b > kBuild ? b : 0; });
+        return;
+      } catch (e) {
+        if (attempt == 0) { await Future.delayed(const Duration(seconds: 2)); continue; }
+        // فشل الفحص مش "إنت على آخر نسخة": بنقولها للمستخدم وبنسجّلها
+        if (mounted) setState(() => upFail = true);
+        Logbook.add('warn', 'update', 'فشل التحقق من آخر نسخة: $e');
+        if (loud && mounted) toast(context, 'مش قادر أتأكد من آخر نسخة دلوقتي.');
+      }
+    }
   }
 
   // 1) بيعرض الملفات المحفوظة فوراً من الجهاز (من غير أي انتظار نت)
@@ -1148,6 +1160,18 @@ class _ConnectPageState extends State<ConnectPage> {
         SliverList(delegate: SliverChildListDelegate([
           _netStrip(),
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
+          if (upFail)
+            GestureDetector(
+              onTap: () => _checkUpdate(loud: true),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(16, 4, 16, 6), padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: kRed.withOpacity(.14), borderRadius: BorderRadius.circular(12)),
+                child: Row(children: [
+                  const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: kRed, size: 18), const SizedBox(width: 10),
+                  const Expanded(child: Text('مش قادر أتأكد من آخر نسخة. اضغط للمحاولة تاني.')),
+                ]),
+              ),
+            ),
           if (newBuild > 0)
             GestureDetector(
               onTap: () => launchUrl(Uri.parse('${Api.base}/download'), mode: LaunchMode.externalApplication),
@@ -1301,6 +1325,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: $kBuild' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
