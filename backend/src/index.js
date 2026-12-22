@@ -212,8 +212,43 @@ const apkInfo = () => {
 // التطبيق بيسأل هنا: فيه نسخة أحدث؟
 app.get('/api/app-version', async (req, res) => {
   try { await ensureApk(); } catch (e) { console.log('[apk]', e.message); }
-  res.json({ ...apkInfo(), url: '/download' });
+  const base = apkInfo();
+  // اللي بيتخدم فعلاً هو ملف المِرور العام، فالتطبيق لازم يشوف نفس رقمه —
+  // لو المِرور اتأخر بناء واحد، التطبيق يقول "آخر إصدار" بدل ما يفضل يطلب تحديث مش موجود.
+  const pub = await publicApkMeta();
+  if (pub.meta) return res.json({ ...base, build: pub.meta.build || base.build, size: pub.meta.size || base.size, updated: pub.meta.updated || base.updated, source: 'github', url: '/download' });
+  res.json({ ...base, url: '/download' });
 });
+
+// ---------- مِرور التحميل العام على جيت هاب ----------
+// الـ APK بيتخدم من ريبو عام فيه الملف بس (من غير أي كود)، و Vercel بيرد 302.
+// كده مفيش 150 ميجا بتعدي على السيرفر، وكوتة Fast Origin Transfer ما بتتحركش.
+const PUBLIC_REPO = process.env.PUBLIC_APK_REPO || 'ahmedmobark778/shadow-downloads';
+const PUBLIC_TAG = process.env.PUBLIC_APK_TAG || 'latest';
+const PUBLIC_APK = `https://github.com/${PUBLIC_REPO}/releases/download/${PUBLIC_TAG}/shadow-tunnel.apk`;
+let pubCheck = { at: 0, meta: null, missing: false };
+async function publicApkMeta() {
+  if (Date.now() - pubCheck.at < 5 * 60e3) return pubCheck;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${PUBLIC_REPO}/releases/tags/${PUBLIC_TAG}`, {
+      headers: { 'User-Agent': 'shadow-tunnel', Accept: 'application/vnd.github+json' }, redirect: 'follow',
+    });
+    if (r.status === 404) { pubCheck = { at: Date.now(), meta: null, missing: true }; return pubCheck; }
+    if (!r.ok) throw new Error('github ' + r.status);
+    const rel = await r.json();
+    const a = (rel.assets || []).find(x => /\.apk$/i.test(x.name));
+    pubCheck = {
+      at: Date.now(), missing: !a,
+      meta: a ? { build: +((/build\s*(\d+)/i.exec(rel.name || '') || [])[1] || 0), size: a.size, updated: a.updated_at || rel.updated_at || '' } : null,
+    };
+    return pubCheck;
+  } catch (e) {
+    // مش عارفين حالة المِرور (شبكة أو rate limit) — بنكمّل بالتحويل، مش بنرجع لسحب الملف من هنا.
+    console.log('[apk] مِرور جيت هاب:', e.message);
+    pubCheck = { at: Date.now(), meta: null, missing: false };
+    return pubCheck;
+  }
+}
 
 // محاولة تنزيل الـ asset وتمريره للعميل. بترجع {ok:true} لو السطريم بدأ،
 // أو {ok:false, status, msg} لو جيت هاب رفض قبل ما نكتب أي حاجة في الرد.
@@ -231,17 +266,8 @@ async function ghStreamAsset(asset, url, res) {
   return { ok: true };
 }
 
-const serveApk = async (req, res) => {
-  try { await ensureApk(); } catch (e) { console.log('[apk]', e.message); }
-  if (_fs.existsSync(APK_FILE)) {
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    return res.download(APK_FILE, 'Shadow-Tunnel.apk');
-  }
-  if (!process.env.GH_TOKEN || !process.env.GH_REPO) {
-    return res.status(404).type('text').send('ملف التطبيق لسه مش مرفوع على السيرفر.');
-  }
-  // محاولة 1 بالكاش، محاولة 2 بعد ما ننسى الكاش ونسأل جيت هاب من الأول.
-  // يعني asset قديم بقى cache miss، مش عطل.
+// الاحتياطي: لو المِرور العام مش موجود خالص، بنسحب من الريلز الخاصة وبنمررها للعميل.
+async function serveFromPrivateGithub(req, res) {
   const tries = [];
   const seen = { release: null, asset: null };
   const snap = () => {
@@ -270,16 +296,25 @@ const serveApk = async (req, res) => {
     }
     snap(); ghReset();
   }
-  // الحالة اللي بتهم اللي بيقرا: رد جيت هاب على الـ API نفسه (مش على رابط المتصفح).
   const primary = tries.find(t => t.step === 'download' && t.via === 'api') || tries[tries.length - 1] || {};
   const status = primary.status || ghCheck.status || 0;
-  const diag = JSON.stringify({
-    status, tries,
-    release: seen.release, asset: seen.asset,
-  });
+  const diag = JSON.stringify({ status, tries, release: seen.release, asset: seen.asset });
   console.log('[apk] تنزيل مباشر فشل:', diag);
   res.status(502).set('X-Apk-Diag', diag.slice(0, 950)).type('text')
     .send(`مقدرتش أجيب الملف من جيت هاب دلوقتي. (github ${status || '?'}${primary.step === 'download' ? ' · asset' : ' · release'})`);
+}
+
+const serveApk = async (req, res) => {
+  try { await ensureApk(); } catch (e) { console.log('[apk]', e.message); }
+  // ملف مرفوع من لوحة الأدمن على السيرفر نفسه ليه الأولوية
+  if (_fs.existsSync(APK_FILE)) {
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    return res.download(APK_FILE, 'Shadow-Tunnel.apk');
+  }
+  const pub = await publicApkMeta();
+  if (pub.missing) return serveFromPrivateGithub(req, res);
+  res.setHeader('Cache-Control', 'no-store');
+  return res.redirect(302, PUBLIC_APK);
 };
 app.get('/download', async (req, res) => serveApk(req, res));
 app.get('/get', (req, res) => {
