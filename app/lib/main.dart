@@ -638,6 +638,8 @@ class _ConnectPageState extends State<ConnectPage> {
   String hotIp = '';
   int newBuild = 0;
   bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
+  // رقم المحاولة الحالية: أي نتيجة (نجاح/فشل) من محاولة اتلغت بتتجاهل تماماً
+  int connGen = 0;
   String stage = '', diag = '';
   // شريط الشبكة: كل حاجة فيه من ConnectivityManager + طلب حقيقي، مفيش تخمين
   int netLevel = 0;          // 0 بيفحص • 1 مشكلة • 2 سليم
@@ -871,22 +873,24 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// فتح الموقع جوه التطبيق وسحب حساب منه، وبعدها اتصال مباشر بيه.
   Future<void> _pullFromSite() async {
+    if (busy) { toast(context, 'في محاولة اتصال شغالة. استنى تخلص أو الغيها الأول.'); return; }
     final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SitePage()));
     if (acc == null || !mounted) return;
     await _log('info', 'حساب من الموقع: ${acc.host} / ${acc.user}');
-    setState(() => stage = 'الاتصال بالسيرفر من الموقع...');
-    final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع');
-    if (!mounted) return;
+    final gen = ++connGen;
+    setState(() { busy = true; stage = 'الاتصال بالسيرفر من الموقع...'; });
+    final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع', gen);
+    if (!mounted || gen != connGen) return;
     if (err == null || err == '__SIM__') {
       await _onConnected();
-    } else {
-      setState(() => stage = '');
+    } else if (err != '__CANCELLED__') {
       toast(context, err);
     }
+    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
   }
 
   /// محاولة اتصال واحدة. null = نجحت، '__SIM__' = وضع محاكاة، غير كده نص الخطأ.
-  Future<String?> _tryConnect(Map c, String link, String label) async {
+  Future<String?> _tryConnect(Map c, String link, String label, int gen) async {
     if (mounted) setState(() => stage = label);
     final name = '${c['name'] ?? c['address']}';
     try {
@@ -897,18 +901,22 @@ class _ConnectPageState extends State<ConnectPage> {
         'compress': (await Api.prefGet('compress')) != '0',
         'tdns': (await Api.prefGet('tdns')) != '0',
       }).timeout(const Duration(seconds: 200));
+      if (gen != connGen) return '__CANCELLED__';
       await _log('info', 'تم الاتصال ($label) — $name');
       return null;
     } on MissingPluginException {
       return '__SIM__';
     } on TimeoutException {
+      if (gen != connGen) return '__CANCELLED__';
       try { await ch.invokeMethod('disconnect'); } catch (_) {}
       return 'المحاولة علّقت أكتر من ٣ دقايق، قفلتها وبجرّب غيرها.';
     } on PlatformException catch (e) {
+      if (gen != connGen) return '__CANCELLED__';
       final m = e.message ?? 'خطأ غير معروف';
       await _log('error', 'فشل ($label) — $name: $m');
       return m;
     } catch (e) {
+      if (gen != connGen) return '__CANCELLED__';
       final m = errText(e);
       await _log('error', 'فشل ($label) — $name: $m');
       return m;
@@ -922,17 +930,19 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
-  Future<void> _connectWithFailover() async {
+  Future<void> _connectWithFailover(int gen) async {
     final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
     final start = cfg!;
-    String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي');
+    String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي', gen);
+    if (gen != connGen || err == '__CANCELLED__') return;
     if (err == null) { await _onConnected(); return; }
     if (err == '__SIM__') { _set(true); return; }
 
     // نفس السيرفر من غير بروكسي (لو اللينك فيه نفق بروكسي)
     if ('${start['link']}'.contains('proxy=')) {
       await _log('warn', 'تبديل تلقائي: ${start['name'] ?? start['address']} من غير بروكسي');
-      err = await _tryConnect(start, _withoutProxy('${start['link']}'), 'بدون بروكسي');
+      err = await _tryConnect(start, _withoutProxy('${start['link']}'), 'بدون بروكسي', gen);
+      if (gen != connGen || err == '__CANCELLED__') return;
       if (err == null) { await _onConnected(); return; }
       if (err == '__SIM__') { _set(true); return; }
     }
@@ -947,7 +957,8 @@ class _ConnectPageState extends State<ConnectPage> {
     for (final o in rest) {
       final name = '${o['name'] ?? o['address']}';
       await _log('warn', 'تبديل تلقائي: تجربة $name');
-      err = await _tryConnect(o, '${o['link']}', 'ملف تاني');
+      err = await _tryConnect(o, '${o['link']}', 'ملف تاني', gen);
+      if (gen != connGen || err == '__CANCELLED__') return;
       if (err == null) {
         if (mounted) setState(() => cfg = o);
         if (mounted) toast(context, 'اتوصلنا بـ $name بعد التبديل التلقائي');
@@ -955,7 +966,8 @@ class _ConnectPageState extends State<ConnectPage> {
         return;
       }
       if ('${o['link']}'.contains('proxy=')) {
-        err = await _tryConnect(o, _withoutProxy('${o['link']}'), 'ملف تاني بدون بروكسي');
+        err = await _tryConnect(o, _withoutProxy('${o['link']}'), 'ملف تاني بدون بروكسي', gen);
+        if (gen != connGen || err == '__CANCELLED__') return;
         if (err == null) {
           if (mounted) setState(() => cfg = o);
           await _onConnected();
@@ -968,6 +980,9 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> toggle() async {
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
+    // ضغط تاني وإحنا بنتصل = إلغاء بأمره (مش فشل اتصال)
+    if (busy) { await _cancelConnect(); return; }
+    final gen = ++connGen;
     setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)
     stageTimer?.cancel();
@@ -984,13 +999,27 @@ class _ConnectPageState extends State<ConnectPage> {
         _set(false);
         await _log('info', 'تم قطع الاتصال يدوياً');
       } else {
-        await _connectWithFailover();
+        await _connectWithFailover(gen);
       }
     } catch (e) {
-      if (mounted) toast(context, errText(e));
+      if (mounted && gen == connGen) toast(context, errText(e));
     }
     stageTimer?.cancel();
-    if (mounted) setState(() { busy = false; stage = ''; });
+    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+  }
+
+  /// إلغاء المحاولة الجارية بأمره: بنقفل الاتصال، بنقول له إنه اتلغى (مش فشل)،
+  /// وبنجهّز الواجهة إنها تتجاهل أي نتيجة جاية من المحاولة القديمة.
+  Future<void> _cancelConnect() async {
+    connGen++;
+    stageTimer?.cancel();
+    try { await ch.invokeMethod('disconnect'); } catch (_) {}
+    if (mounted) {
+      _set(false);
+      setState(() { busy = false; stage = ''; });
+      toast(context, 'اتلغى الاتصال بأمرك.');
+    }
+    await _log('info', 'اتلغى الاتصال بأمرك');
   }
 
   void _set(bool v) {
@@ -1147,7 +1176,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   Widget build(BuildContext c) {
-    final col = connected ? kGreen : kAccent;
+    final col = (busy && !connected) ? kRed : (connected ? kGreen : kAccent);
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Shadow Tunnel'),
@@ -1305,7 +1334,7 @@ class _ConnectPageState extends State<ConnectPage> {
           ]),
           const SizedBox(height: 40),
           Center(child: GestureDetector(
-            onTap: busy ? null : toggle,
+            onTap: (busy && connected) ? null : toggle,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 350),
               width: 176, height: 176,
@@ -1313,7 +1342,13 @@ class _ConnectPageState extends State<ConnectPage> {
                   gradient: LinearGradient(colors: [col, col.withOpacity(.65)], begin: Alignment.topLeft, end: Alignment.bottomRight),
                   boxShadow: [BoxShadow(color: col.withOpacity(.5), blurRadius: 36, spreadRadius: 2)]),
               child: Center(child: busy
-                  ? const CupertinoActivityIndicator(radius: 18, color: CupertinoColors.white)
+                  ? (connected
+                      ? const CupertinoActivityIndicator(radius: 18, color: CupertinoColors.white)
+                      : const Column(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(CupertinoIcons.xmark_circle_fill, size: 46, color: CupertinoColors.white),
+                          SizedBox(height: 6),
+                          Text('إلغاء', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: CupertinoColors.white)),
+                        ]))
                   : Column(mainAxisSize: MainAxisSize.min, children: [
                       const Icon(CupertinoIcons.power, size: 54, color: CupertinoColors.white),
                       const SizedBox(height: 6),

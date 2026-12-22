@@ -9,12 +9,42 @@ class SiteAccount {
   final String user;
   final String pass;
   final int port;
-  const SiteAccount({required this.host, required this.user, required this.pass, this.port = 443});
+  // نوع الحساب: ssl (بورت 443) أو ws (بورت 80 + طلب Upgrade)
+  final String kind;
+  // القسم اللي الحساب جاي منه: websocket / dropbear / stunnel / tunnel (للعرض والتأكيد)
+  final String section;
+  // هوست الهيدر لحسابات الويب سوكت لو الموقع بياخد دومين تاني غير عنوان السيرفر.
+  // مكان جاهز للتعبئة لما نشوف صفحة حساب Websocket حقيقية — فاضي = نستخدم عنوان السيرفر.
+  final String hostHeader;
+  const SiteAccount({required this.host, required this.user, required this.pass,
+    this.port = 443, this.kind = 'ssl', this.section = '', this.hostHeader = ''});
+
+  /// سطر بيقول للمستخدم هو ساحب أنهي نوع، عشان يمسك الغلط قبل ما يتصل.
+  String get typeLabel {
+    final n = section == 'websocket' ? 'SSH Websocket'
+        : section == 'dropbear' ? 'SSH Dropbear'
+        : section == 'stunnel' ? 'SSH STunnel'
+        : section == 'tunnel' ? 'SSH Tunnel'
+        : (kind == 'ws' ? 'Websocket' : 'SSL');
+    final how = kind == 'ws' ? 'Websocket' : (port == 22 ? 'SSH عادي' : 'SSL/TLS');
+    return '$n • $how • بورت $port';
+  }
 
   /// لينك جاهز للاتصال بنفس صيغة باقي الكونفجات.
   String get link {
     final u = Uri.encodeComponent(user);
     final p = Uri.encodeComponent(pass);
+    if (kind == 'ws') {
+      // Websocket = HTTP عادي على بورت 80 مع طلب Upgrade. المحرك عنده [ws] جاهز
+      // (بيتحوّل لطلب GET كامل بالـ [host] والسوكيت مفتاحه عشوائي)، فمفيش بروتوكول جديد هنا.
+      // لو الحساب بياخد هوست تاني (دومين CDN) بنكتب نفس الطلب بالهوست اللي في hostHeader.
+      final pl = hostHeader.isEmpty
+          ? '[ws]'
+          : 'GET / HTTP/1.1[crlf]Host: $hostHeader[crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]Sec-WebSocket-Key: [rand][crlf]Sec-WebSocket-Version: 13[crlf][crlf]';
+      return 'ssh://$u:$p@$host:$port?mode=payload&payload=${Uri.encodeComponent(pl)}';
+    }
+    // بورت 22 = SSH عادي من غير TLS (زي حسابات Dropbear). أي بورت تاني = SSL/TLS.
+    if (port == 22) return 'ssh://$u:$p@$host:$port?mode=direct';
     return 'ssh://$u:$p@$host:$port?mode=ssl&sni=$host';
   }
 }
@@ -42,55 +72,125 @@ class _SitePageState extends State<SitePage> {
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => setState(() => _busy = true),
         onPageFinished: (_) => setState(() => _busy = false),
-      ))
-      ..loadRequest(Uri.parse(widget.startUrl));
+      ));
+    _freshLoad();
+  }
+
+  /// فتح الموقع من الأول خالص: كوكيز وجلسة وكاش بيتمسحوا قبل التحميل،
+  /// فمفيش صفحة حساب قديم بتفضل مفتوحة من الزيارة اللي فاتت.
+  Future<void> _freshLoad() async {
+    try { await WebViewCookieManager().clearCookies(); } catch (_) {}
+    try { await _c.clearCache(); } catch (_) {}
+    try { await _c.clearLocalStorage(); } catch (_) {}
+    await _c.loadRequest(Uri.parse(widget.startUrl));
   }
 
   static const _js = r'''
 (function(){
   try{
-    var t = document.body ? document.body.innerText : '';
+    var SKIP = {SCRIPT:1,STYLE:1,NOSCRIPT:1,NAV:1,HEADER:1,FOOTER:1};
+    var BLOCK = {DIV:1,P:1,LI:1,TR:1,TD:1,TH:1,H1:1,H2:1,H3:1,H4:1,H5:1,H6:1,BR:1,SECTION:1,ARTICLE:1,UL:1,OL:1,TABLE:1,FORM:1,LABEL:1,CENTER:1,MAIN:1,ASIDE:1,DT:1,DD:1,PRE:1};
+    function walk(n){
+      var out='';
+      for (var c=n.firstChild;c;c=c.nextSibling){
+        if (c.nodeType===3){ out+=c.nodeValue; continue; }
+        if (c.nodeType!==1) continue;
+        if (SKIP[c.tagName]) continue;
+        var b = BLOCK[c.tagName] ? 1 : 0;
+        out += (b?'\n':'') + walk(c) + (b?'\n':'');
+      }
+      return out;
+    }
+    var t = walk(document.body||document.documentElement).replace(/[ \t]+/g,' ').replace(/\n{2,}/g,'\n');
     var v = [];
     var els = document.querySelectorAll('input,textarea,select');
     for (var i=0;i<els.length;i++){ if(els[i].value) v.push(els[i].value); }
     return JSON.stringify({text:t, values:v});
-  }catch(e){ return JSON.stringify({text:'', values:[]}); }
+  }catch(e){ return JSON.stringify({text:'', error:String(e)}); }
 })()
 ''';
 
+
   Future<void> _grab() async {
-    setState(() => _busy = true);
+    setState(() { _busy = true; _note = 'بقرا الصفحة...'; });
     String text = '', values = '';
     try {
       final raw = await _c.runJavaScriptReturningResult(_js);
-      final s = raw is String ? raw : raw.toString();
-      final m = jsonDecode(s) as Map;
+      final s = raw is String ? raw : '$raw';
+      // أندرويد بيرجّع نتيجة الـ JS متحوّلة JSON (سلسلة بين علامتي تنصيص)، فبنفكّها
+      // مرتين لو لزم الأمر — قبل كده كانت بتفشل وبتقول «مقدرتش أقرا» والصفحة مقروءة تماماً
+      dynamic m = jsonDecode(s);
+      if (m is String) m = jsonDecode(m);
+      if (m is! Map) throw const FormatException('رد غير متوقع من الصفحة');
       text = '${m['text'] ?? ''}';
       values = (m['values'] as List?)?.join('\n') ?? '';
     } catch (e) {
-      if (mounted) setState(() { _busy = false; _note = 'مقدرتش أقرا الصفحة.'; });
+      if (mounted) setState(() { _busy = false; _note = 'مقدرتش أقرا الصفحة: $e'; });
       return;
     }
     if (!mounted) return;
-    setState(() => _busy = false);
-    final acc = _parse('$text\n$values');
-    _edit(acc ?? const SiteAccount(host: '', user: '', pass: ''));
+    // النوع من الصفحة نفسها. الموقع بيسمّيه في المسار:
+    //   sshs8.com/ssh-websocket-…  للقسم، و vp*.sshs8.com/accounts/SSH_WEBSOCKET/<رقم> لصفحة الحساب.
+    // نص الصفحة احتياطي (النافبار متشال منه فوق، عشان كلمة Websocket في قائمة كل صفحة).
+    String url = '';
+    try { url = await _c.currentUrl() ?? ''; } catch (_) {}
+    final urlProbe = url.toLowerCase();
+    // أقسام الموقع اللي مش SSH (V2Ray / OpenVPN / Trojan / WireGuard / Shadowsocks) بتدي
+    // إعداد مش يوزر وباسورد — بنقولها صريحة بدل «مقدرتش أقرا».
+    final notSsh = ['vless', 'vmess', 'wireguard', 'openvpn', 'trojan', 'shadowsocks']
+        .any((k) => urlProbe.contains(k));
+    // المسار بيكسب على النص: sshs8 بيسمّي القسم في العنوان
+    // (ssh-websocket-… / SSH-Dropbear-… / SSH-STunnel-… / SSH-Tunnel-…) وفي صفحة الحساب
+    // (accounts/SSH_WEBSOCKET/…). ترتيب الفحص مهم: stunnel قبل tunnel.
+    String pick2(String h) =>
+        h.contains('websocket') ? 'websocket'
+        : h.contains('dropbear') ? 'dropbear'
+        : h.contains('stunnel') ? 'stunnel'
+        : h.contains('tunnel') ? 'tunnel'
+        : '';
+    final fromUrl = pick2(urlProbe);
+    final probe = '$url\n$text'.toLowerCase();
+    final section = fromUrl.isNotEmpty ? fromUrl : pick2(probe);
+    final isWs = section == 'websocket';
+    final acc = _parse('$text\n$values', ws: isWs, section: section);
+    // مفيش بيانات = مفيش شيت بخانات فاضية. بنقول السبب ونسيب الصفحة زي ما هي
+    setState(() {
+      _busy = false;
+      _note = acc == null
+          ? (notSsh
+              ? 'دي صفحة قسم مش SSH — التطبيق بيسحب حسابات SSH بس (Websocket / Dropbear / STunnel / Tunnel).'
+              : 'الصفحة دي مفيهاش حساب — لو دي صفحة أنواع أو دول، افتح صفحة الحساب اللي فيها اسم المستخدم والباسورد، وبعدين اضغط سحب الحساب.')
+          : 'النوع: ${acc.typeLabel} — أكد البيانات قبل الاتصال.';
+    });
+    if (acc == null) return;
+    await _edit(acc);
   }
 
   static final _ip = RegExp(r'\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b');
   static final _hostLike = RegExp(r'\b((?:[a-z0-9-]+\.)+(?:com|net|org|xyz|info|me|io|dev))\b', caseSensitive: false);
 
   /// استخراج تقريبي: أول IP، وبعده اليوزر والباسورد من اللابل اللي قبلهم أو من شكل u1234567.
-  static SiteAccount? _parse(String raw) {
+  static SiteAccount? _parse(String raw, {bool ws = false, String section = ''}) {
     final lines = raw.split(RegExp(r'[\r\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     String? host;
-    for (final l in lines) {
-      final m = _ip.firstMatch(l);
-      if (m != null) { host = m.group(1); break; }
-    }
+    // 1) اللي مكتوب جنب Host / IP / Server هو الأدق (صفحة الحساب بتكتبه كده)
+    final lm = RegExp(r'(?i)\b(?:host|hostname|ip|server)\b\s*[:\-]?\s*((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,})').firstMatch(raw);
+    if (lm != null) host = lm.group(1);
+    // 2) أول IP في الصفحة
     if (host == null) {
-      final m = _hostLike.firstMatch(raw);
-      if (m != null) host = m.group(1);
+      for (final l in lines) {
+        final m = _ip.firstMatch(l);
+        if (m != null) { host = m.group(1); break; }
+      }
+    }
+    // 3) آخر حل: أول دومين، بس مش دومين الموقع نفسه (sshs8.com)
+    if (host == null) {
+      for (final m in _hostLike.allMatches(raw)) {
+        final c = m.group(1)!;
+        if (c.toLowerCase() == 'sshs8.com') continue;
+        host = c;
+        break;
+      }
     }
     if (host == null) return null;
 
@@ -118,8 +218,20 @@ class _SitePageState extends State<SitePage> {
       if (m != null) user = m.group(0)!;
     }
     if (user.isEmpty && pass.isEmpty) return null;
-    if (pass.isEmpty) pass = user; // حسابات كثيرة الباسورد = اليوزر
-    return SiteAccount(host: host, user: user, pass: pass);
+    // البورت: اللي مكتوب في الصفحة هو الصح، وإلا حسب النوع (Websocket 80 و SSL 443)
+    var port = ws ? 80 : 443;
+    // سطر قصير زي «Port: 80» هو الأدق (مقالات الموقع فيها كلام كتير عن البورتات)
+    for (final l in lines) {
+      if (l.length > 30) continue;
+      final m = RegExp(r'(?i)^(?:ssh\s*|ws\s*)?port\s*[:=\-]?\s*(\d{2,5})$').firstMatch(l);
+      if (m != null) { port = int.parse(m.group(1)!); break; }
+    }
+    if (port == (ws ? 80 : 443)) {
+      final pm = RegExp(r'(?i)\bport\b[^0-9]{0,8}(\d{2,5})').firstMatch(raw);
+      if (pm != null) port = int.parse(pm.group(1)!);
+    }
+    // مفيش اختراع باسورد من اليوزر: اللي مش موجود في الصفحة بيفضل فاضي والمستخدم يكتبه
+    return SiteAccount(host: host, user: user, pass: pass, port: port, kind: ws ? 'ws' : 'ssl', section: section);
   }
 
   Future<void> _edit(SiteAccount a) async {
@@ -134,6 +246,9 @@ class _SitePageState extends State<SitePage> {
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text('تأكد من بيانات الحساب', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+          const SizedBox(height: 4),
+          Text('النوع: ${a.typeLabel}',
+              style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
           const SizedBox(height: 12),
           _box(host, 'السيرفر (IP أو الاسم)'),
           const SizedBox(height: 8),
@@ -141,7 +256,7 @@ class _SitePageState extends State<SitePage> {
           const SizedBox(height: 8),
           _box(pass, 'كلمة المرور'),
           const SizedBox(height: 8),
-          _box(port, 'البورت', number: true),
+          _box(port, 'البورت (افتراضي ${a.kind == 'ws' ? 80 : 443} لو مش مكتوب في الصفحة)', number: true),
           const SizedBox(height: 14),
           Row(children: [
             Expanded(child: CupertinoButton(
@@ -163,7 +278,10 @@ class _SitePageState extends State<SitePage> {
       host: host.text.trim(),
       user: user.text.trim(),
       pass: pass.text,
-      port: int.tryParse(port.text.trim()) ?? 443,
+      port: int.tryParse(port.text.trim()) ?? (a.kind == 'ws' ? 80 : 443),
+      kind: a.kind,
+      section: a.section,
+      hostHeader: a.hostHeader,
     );
     host.dispose(); user.dispose(); pass.dispose(); port.dispose();
     if (ok == true && acc.host.isNotEmpty && acc.user.isNotEmpty && mounted) {
@@ -185,11 +303,18 @@ class _SitePageState extends State<SitePage> {
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('سحب سيرفر من الموقع'),
-        trailing: CupertinoButton(
-          padding: EdgeInsets.zero,
-          child: const Icon(CupertinoIcons.refresh),
-          onPressed: () => _c.reload(),
-        ),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          CupertinoButton(
+            padding: EdgeInsets.zero,
+            child: const Icon(CupertinoIcons.refresh),
+            onPressed: () => _c.reload(),
+          ),
+          CupertinoButton(
+            padding: EdgeInsets.zero,
+            child: const Icon(CupertinoIcons.arrow_counterclockwise),
+            onPressed: _busy ? null : () { setState(() => _note = 'بفتح الموقع من الأول...'); _freshLoad(); },
+          ),
+        ]),
       ),
       child: SafeArea(
         child: Column(children: [
@@ -216,3 +341,4 @@ class _SitePageState extends State<SitePage> {
 }
 
 const Color kSiteAccent = Color(0xFF1E88E5);
+
