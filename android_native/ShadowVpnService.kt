@@ -436,6 +436,8 @@ class ShadowVpnService : VpnService() {
             var rounds = 0        // محاولات إعادة اتصال فاشلة ورا بعض
             var probeFails = 0    // فحوصات حياة فاشلة ورا بعض
             var lastProbe = 0L
+            // انقطاع سببه فحصنا إحنا مش السيرفر: مش بنحسبه على السيرفر
+            var probeDrop = false
             while (running) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val s = ssh
@@ -445,11 +447,21 @@ class ShadowVpnService : VpnService() {
                     if (connectedAt > 0 && now - connectedAt > 120_000) avoidPlan = ""
                     // نفق ساكت: بنتأكد إنه فعلاً عايش. من غير الفحص ده الجلسة الميتة
                     // (شبكة قطعت من غير إشارة) تفضل شكلها متصلة والترافيك كله بيروح في الأرض.
+                    // الفحص بياخد ١٢ ثانية بدل ٥: على خط بزمن وصول ~١.٢ ثانية
+                    // الـ٥ ثواني كانت بتحكم على نفق سليم إنه ميت. وبنستنى ٤ فحوصات
+                    // فاشلة ورا بعض (حوالي ٤٥ ثانية سكوت) قبل ما نقرر نفصل.
                     if (s.idleMs() > 60_000 && now - lastProbe > 15_000) {
                         lastProbe = now
-                        if (s.probeAlive()) probeFails = 0
-                        else if (++probeFails >= 2) {
+                        if (s.probeAlive(12000)) probeFails = 0
+                        else if (++probeFails >= 4) {
                             diag = "النفق ساكت ومش بيرد، بيعيد الاتصال..."
+                            probeDrop = true
+                            // بنسجّل السبب هنا بالظبط: ده انقطاع سببه فحصنا إحنا،
+                            // والرقم ده هو اللي بيقول لنا إن الشبكة كانت بطيئة مش السيرفر
+                            drops++
+                            val upNow = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
+                            lastDrop = "انقطاع #$drops بعد ${upNow}ث • ساكت ${s.idleMs() / 1000}ث • فحص الحياة فشل ٤ مرات"
+                            Log.w("ShadowVpn", "probe drop: $lastDrop")
                             try { s.stop() } catch (_: Throwable) {}
                             ssh = null; probeFails = 0
                             continue
@@ -469,9 +481,12 @@ class ShadowVpnService : VpnService() {
                         s.diag().lineSequence().take(2).joinToString(" • ")
                     Log.w("ShadowVpn", "drop: $lastDrop")
                 }
-                // اتصال وقع في أقل من دقيقتين = الطريق ده مش ثابت، المرة الجاية بندور على غيره
-                if (s != null && connectedAt > 0 && System.currentTimeMillis() - connectedAt < 120_000 && goodLabel.isNotEmpty())
+                // اتصال وقع في أقل من دقيقتين = الطريق ده مش ثابت، المرة الجاية بندور على غيره.
+                // إلا لو اللي فصله فحصنا إحنا (شبكة بطيئة) — ساعتها السيرفر مالوش ذنب،
+                // وإحنا مش عايزين نلف على سيرفرات تانية كل شوية.
+                if (!probeDrop && s != null && connectedAt > 0 && System.currentTimeMillis() - connectedAt < 120_000 && goodLabel.isNotEmpty())
                     avoidPlan = goodLabel
+                probeDrop = false
                 try { s?.stop() } catch (_: Throwable) {}
                 ssh = null
                 connectedAt = 0L
