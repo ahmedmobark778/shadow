@@ -341,7 +341,9 @@ class ShadowVpnService : VpnService() {
             if (isSsh) supervisor()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
-            lastError = friendly(e)
+            // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
+            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
+            lastError = at + friendly(e)
             stopAll()
         }
     }
@@ -373,7 +375,11 @@ class ShadowVpnService : VpnService() {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}
             val m = e.message ?: ""
-            lastAttempt = friendly(e)
+            // المرحلة + تفاصيل المحرك (الطلب اللي اتبعت، رد السيرفر، التوكنات المجهولة).
+            // من غيرهم «البايلود مش بيتصل» بيفضل لغز؛ بيهم بنعرف هو وقع فين بالظبط.
+            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
+            val det = try { eng.diag() } catch (_: Throwable) { "" }
+            lastAttempt = at + friendly(e) + (if (det.isBlank()) "" else "\n" + det.take(600))
             // نهائي بس: مصادقة/باسورد غلط، أو إعداد غلط (بايلود ناقص، لينك ناقص).
             // رد الـ Payload المرفوض بقى PayloadRejected (مؤقت)، فإعادة الاتصال بتعيد المحاولة
             // بباك أوف بدل ما النفق يقفل ويستنى المستخدم يدوس Connect.
