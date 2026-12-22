@@ -6,7 +6,7 @@ PKG="com.shadow.shadow_terminal_plus"
 [ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
-for f in MainActivity ShadowVpnService LinkParser SshEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
 # PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
 # و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
@@ -68,6 +68,8 @@ cat > android/app/proguard-rules.pro <<'RULES'
 -keep class go.** { *; }
 -keep class libv2ray.** { *; }
 -keep class com.chaquo.python.** { *; }
+-keep class com.wireguard.** { *; }
+-dontwarn com.wireguard.**
 -dontwarn com.jcraft.jsch.**
 -dontwarn org.ietf.jgss.**
 -dontwarn org.slf4j.**
@@ -146,7 +148,9 @@ for g in glob.glob('android/app/build.gradle*'):
     s=open(g).read()
     if 'libv2ray.aar' not in s:
         kts=g.endswith('.kts')
-        s+='\ndependencies {\n    implementation(%s)\n    implementation(%s)\n}\n'%(('files("libs/libv2ray.aar")','"com.github.mwiede:jsch:0.2.18"') if kts else ("files('libs/libv2ray.aar')","'com.github.mwiede:jsch:0.2.18'"))
+        # com.wireguard.android:tunnel = مكتبة WireGuard الرسمية (نفق wireguard-go) لوضع WireGuard
+        dep = ('files("libs/libv2ray.aar")','"com.github.mwiede:jsch:0.2.18"','"com.wireguard.android:tunnel:1.0.20260102"') if kts else ("files('libs/libv2ray.aar')","'com.github.mwiede:jsch:0.2.18'","'com.wireguard.android:tunnel:1.0.20260102'")
+        s+='\ndependencies {\n    implementation(%s)\n    implementation(%s)\n    implementation(%s)\n}\n'%dep
         s=re.sub(r'minSdk(Version)?(\s*=\s*|\s+)(flutter\.minSdkVersion|\d+)', lambda m: 'minSdk%s%s24'%(m.group(1) or '', m.group(2)), s)
         open(g,'w').write(s)
     if 'shadow-lint' not in s:

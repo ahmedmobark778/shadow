@@ -12,6 +12,7 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
+import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:open_filex/open_filex.dart';
@@ -638,6 +639,10 @@ class _ConnectPageState extends State<ConnectPage> {
   String hotIp = '';
   int newBuild = 0;
   bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
+  // وضع WireGuard: ملفات محلية على الجهاز، والاتصال بمكتبة WireGuard الرسمية مش SSH
+  List<WgProfile> wg = [];
+  WgProfile? wgSel;
+  bool wgMode = false;
   // رقم المحاولة الحالية: أي نتيجة (نجاح/فشل) من محاولة اتلغت بتتجاهل تماماً
   int connGen = 0;
   String stage = '', diag = '';
@@ -671,6 +676,7 @@ class _ConnectPageState extends State<ConnectPage> {
     auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
     _checkNet();
+    _loadWg();
     netCheck = Timer.periodic(const Duration(seconds: 10), (_) => _checkNet());
   }
 
@@ -855,6 +861,81 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  // ---------- WireGuard ----------
+  /// بيقرا ملفات WireGuard المحفوظة على الجهاز، وآخر ملف اتختار.
+  Future<void> _loadWg() async {
+    final l = await WgStore.load();
+    final selId = await Api.prefGet('wg_sel');
+    final on = (await Api.prefGet('wg_mode')) == '1';
+    if (!mounted) return;
+    setState(() {
+      wg = l;
+      wgSel = l.isEmpty ? null : l.firstWhere((x) => x.id == selId, orElse: () => l.first);
+      wgMode = on && wgSel != null;
+    });
+  }
+
+  /// فتح صفحة ملفات WireGuard، وبعدها الملف اللي يختاره بيبقى هو الوضع الشغال.
+  Future<void> _openWg() async {
+    final p = await Navigator.push<WgProfile>(context, CupertinoPageRoute(builder: (_) => const WgPage()));
+    await _loadWg();
+    if (p == null || !mounted) return;
+    await Api.prefSet('wg_sel', p.id);
+    await Api.prefSet('wg_mode', '1');
+    setState(() { wgSel = p; wgMode = true; });
+    toast(context, 'اتختار ${p.name} — اضغط Connect');
+  }
+
+  /// اتصال/فصل وضع WireGuard.
+  /// النفق هنا مش SSH: المكتبة الرسمية (wireguard-go) هي اللي بتفتحه،
+  /// والعدادات والـ ping بييجوا من نفس المكتبة عن طريق القناة الأصلية.
+  Future<void> _wgToggle() async {
+    final gen = ++connGen;
+    if (connected) {
+      setState(() { busy = true; stage = 'بفصل WireGuard...'; });
+      try { await ch.invokeMethod('disconnect'); } catch (_) {}
+      _set(false);
+      await _log('info', 'تم قطع اتصال WireGuard يدوياً');
+      if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+      return;
+    }
+    final p = wgSel;
+    if (p == null) { toast(context, 'مفيش ملف WireGuard. ضيف ملف .conf من صفحة WireGuard الأول.'); return; }
+    if (!p.ok) { toast(context, p.problem); return; }
+    setState(() { busy = true; stage = 'WireGuard: بشتغل...'; });
+    stageTimer?.cancel();
+    stageTimer = Timer.periodic(const Duration(milliseconds: 600), (_) async {
+      try {
+        final r = await ch.invokeMethod('wgStatus');
+        final st = (r is Map ? '${r['stage'] ?? ''}' : '');
+        if (st.isNotEmpty && st != stage && mounted && busy) setState(() => stage = st);
+      } catch (_) {}
+    });
+    try {
+      await ch.invokeMethod('wgConnect', {'conf': p.conf, 'name': p.name})
+          .timeout(const Duration(seconds: 90));
+      if (gen != connGen) return;
+      await _log('info', 'اتصل WireGuard: ${p.name} (${p.endpoint})');
+      await _onConnected();
+    } on TimeoutException {
+      if (gen != connGen) return;
+      try { await ch.invokeMethod('disconnect'); } catch (_) {}
+      if (mounted) toast(context, 'WireGuard علّق أكتر من ٩٠ ثانية، قفلته.');
+    } on PlatformException catch (e) {
+      if (gen != connGen) return;
+      final m = e.message ?? 'خطأ غير معروف';
+      await _log('error', 'فشل WireGuard (${p.name}): $m');
+      if (mounted) toast(context, m);
+    } catch (e) {
+      if (gen != connGen) return;
+      final m = errText(e);
+      await _log('error', 'فشل WireGuard (${p.name}): $m');
+      if (mounted) toast(context, m);
+    }
+    stageTimer?.cancel();
+    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+  }
+
   // ---------- التبديل التلقائي ----------
   /// نفس لينك الكونفج بس من غير بروكسي (اتصال مباشر بالسيرفر) — الوضع بيتحوّل لـ ssl/direct.
   String _withoutProxy(String link) {
@@ -979,6 +1060,8 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Future<void> toggle() async {
+    // وضع WireGuard: الزرار بيفتح/بيقفل نفق WireGuard، ومش محتاج ملف SSH مختار
+    if (wgMode && wgSel != null) return _wgToggle();
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
     // ضغط تاني وإحنا بنتصل = إلغاء بأمره (مش فشل اتصال)
     if (busy) { await _cancelConnect(); return; }
@@ -1297,6 +1380,15 @@ class _ConnectPageState extends State<ConnectPage> {
               onTap: () => Navigator.push(context, CupertinoPageRoute(builder: (_) => const LogsPage())),
             ),
             CupertinoListTile(
+              leading: const Icon(CupertinoIcons.shield_lefthalf_fill, color: kWgAccent),
+              title: const Text('WireGuard (أقل لاج)'),
+              subtitle: Text(wg.isEmpty
+                  ? 'ضيف ملف .conf — ده الوضع اللي بيحل اللاج في الألعاب'
+                  : (wgMode && wgSel != null ? 'مختار: ${wgSel!.name}' : '${wg.length} ملف محفوظ — اضغط للاختيار')),
+              trailing: const CupertinoListTileChevron(),
+              onTap: connected ? null : _openWg,
+            ),
+            CupertinoListTile(
               leading: const Icon(CupertinoIcons.share, color: kAccent),
               title: Text(tr('شارك التطبيق')),
               subtitle: const Text('انسخ رابط التحميل وابعته لأي حد'),
@@ -1309,26 +1401,45 @@ class _ConnectPageState extends State<ConnectPage> {
           ]),
           CupertinoListSection.insetGrouped(children: [
             CupertinoListTile(
-              leading: Icon(cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill, color: kAccent),
-              title: Text('${cfg?['name'] ?? 'اختر'}'),
-              subtitle: cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis),
+              leading: Icon(wgMode ? CupertinoIcons.shield_lefthalf_fill : (cfg?['protocol'] == 'ssh' ? CupertinoIcons.lock_shield_fill : CupertinoIcons.paperplane_fill),
+                  color: wgMode ? kWgAccent : kAccent),
+              title: Text(wgMode ? (wgSel?.name ?? 'WireGuard') : '${cfg?['name'] ?? 'اختر'}'),
+              subtitle: wgMode
+                  ? Text('WireGuard • ${wgSel?.endpoint ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis)
+                  : (cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis)),
               trailing: const CupertinoListTileChevron(),
               onTap: connected ? null : () async {
-                if (configs.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
-                if (configs.isEmpty) { if (mounted) toast(context, 'لا يوجد عناصر. افتح النت مرة واحدة لتحميل الملفات.'); return; }
-                // بنقيس سرعة الوصول لكل سيرفر (ping) ونرتّبهم، عشان تختار الأسرع
+                if (configs.isEmpty && wg.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
+                await _loadWg();
+                if (!mounted) return;
+                if (configs.isEmpty && wg.isEmpty) { toast(context, 'لا يوجد عناصر. افتح النت مرة واحدة لتحميل الملفات، أو ضيف ملف WireGuard.'); return; }
+                // بنقيس سرعة الوصول لكل سيرفر (ping) ونرتّبهم، عشان تختار الأسرع.
+                // ملفات WireGuard مش بتتقاس بالطريقة دي: زمنها الحقيقي بيبان بعد ما تتصل.
                 setState(() { busy = true; stage = 'بقيس سرعة السيرفرات...'; });
                 final list = configs.whereType<Map>().take(25).toList();
                 final ms = await Future.wait(list.map(_ping));
                 if (mounted) setState(() { busy = false; stage = ''; });
                 final idx = List<int>.generate(list.length, (i) => i)..sort((a, b) => (ms[a] ?? 99999).compareTo(ms[b] ?? 99999));
                 final entries = <MapEntry<String, Map>>[
+                  for (final p in wg) MapEntry('🛡 ${p.name}  •  WireGuard  •  ${p.endpoint}', {'protocol': 'wg', 'id': p.id, 'name': p.name}),
                   if (idx.isNotEmpty && ms[idx.first] != null) MapEntry('⚡ الأسرع تلقائياً  •  ${ms[idx.first]} ms', list[idx.first]),
                   for (final i in idx) MapEntry('${list[i]['name']}  •  ${ms[i] == null ? 'غير متاح' : '${ms[i]} ms'}', list[i]),
                 ];
                 if (!mounted) return;
                 final r = await sheet<Map>(context, 'اختر الملف (الأسرع فوق)', entries);
-                if (r != null) setState(() => cfg = r);
+                if (r == null || !mounted) return;
+                if ('${r['protocol']}' == 'wg') {
+                  final p = wg.firstWhere((x) => x.id == '${r['id']}');
+                  await Api.prefSet('wg_sel', p.id);
+                  await Api.prefSet('wg_mode', '1');
+                  if (!mounted) return;
+                  setState(() { wgSel = p; wgMode = true; });
+                  toast(context, 'اتختار ${p.name} — اضغط Connect');
+                } else {
+                  await Api.prefSet('wg_mode', '0');
+                  if (!mounted) return;
+                  setState(() { cfg = r; wgMode = false; });
+                }
               },
             ),
           ]),

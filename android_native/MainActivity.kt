@@ -20,17 +20,37 @@ class MainActivity : FlutterActivity() {
     private var pendingApps: Array<String>? = null
     private var pendingDns: String? = null
     private var pendingResult: MethodChannel.Result? = null
+    // طلب إذن VPN لوضع WireGuard (مختلف عن طلب نفق SSH)
+    private var pendingWgConf: String? = null
+    private var pendingWgName: String? = null
+    private var pendingWgResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "shadow/vpn").setMethodCallHandler { call, result ->
             when (call.method) {
                 "connect" -> connect(call, result)
+                // وضع WireGuard: نفق مستقل بمكتبة WireGuard الرسمية
+                "wgConnect" -> wgConnect(call, result)
+                "wgStatus" -> result.success(mapOf("running" to WgEngine.running, "error" to WgEngine.lastError, "stage" to WgEngine.stage, "version" to WgEngine.version()))
+                "wgDisconnect" -> { WgEngine.disconnect(); result.success(true) }
                 "disconnect" -> {
+                    WgEngine.disconnect()
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
                     result.success(true)
                 }
-                "status" -> result.success(mapOf("running" to ShadowVpnService.running, "error" to ShadowVpnService.lastError, "stage" to ShadowVpnService.stage, "diag" to ShadowVpnService.diag, "lastDrop" to ShadowVpnService.lastDrop))
+                // الحالة واحدة للمستخدم: أي نفق شغال (SSH أو WireGuard) = متصل
+                "status" -> {
+                    val wg = WgEngine.running
+                    val ssh = ShadowVpnService.running
+                    result.success(mapOf(
+                        "running" to (ssh || wg),
+                        "wg" to wg,
+                        "error" to (if (wg) WgEngine.lastError else ShadowVpnService.lastError),
+                        "stage" to (if (wg) WgEngine.stage else ShadowVpnService.stage),
+                        "diag" to (if (wg) "WireGuard ${WgEngine.version()}".trim() else ShadowVpnService.diag),
+                        "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop)))
+                }
                 // حالة الشبكة الحقيقية للشريط اللي فوق: مفيش تخمين، كلها من ConnectivityManager
                 "netInfo" -> result.success(netInfo())
                 "stats" -> result.success(readStats())
@@ -90,7 +110,7 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Throwable) { result.success(false) }
                 }
                 "ping" -> Thread {
-                    val ms = socksPing()
+                    val ms = if (WgEngine.running) WgEngine.ping() else socksPing()
                     runOnUiThread { result.success(ms) }
                 }.start()
                 else -> result.notImplemented()
@@ -148,6 +168,36 @@ class MainActivity : FlutterActivity() {
         catch (e: Throwable) { result.error("PY_ERROR", e.message ?: e.toString(), null) }
     }
 
+    private fun wgConnect(call: MethodCall, result: MethodChannel.Result) {
+        val conf = call.argument<String>("conf")
+        if (conf.isNullOrBlank()) return result.error("NO_CONF", "مفيش ملف WireGuard", null)
+        val name = call.argument<String>("name") ?: "wg0"
+        val prep = VpnService.prepare(this)
+        if (prep != null) {
+            pendingWgConf = conf; pendingWgName = name; pendingWgResult = result
+            startActivityForResult(prep, 101)
+            return
+        }
+        wgBegin(conf, name, result)
+    }
+
+    private fun wgBegin(conf: String, name: String, result: MethodChannel.Result) {
+        Thread {
+            // أندرويد بيسمح بنفق VPN واحد شغال: نقفل نفق SSH الأول ونستنى يقفل فعلاً
+            if (ShadowVpnService.running || ShadowVpnService.starting) {
+                try {
+                    startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
+                } catch (_: Throwable) {}
+                var w = 0
+                while ((ShadowVpnService.running || ShadowVpnService.starting) && w < 80) { Thread.sleep(100); w++ }
+            }
+            val err = WgEngine.connect(this, conf, name)
+            runOnUiThread {
+                if (err == null) result.success(true) else result.error("WG_FAIL", err, null)
+            }
+        }.start()
+    }
+
     private fun connect(call: MethodCall, result: MethodChannel.Result) {
         val link = call.argument<String>("link")
         if (link.isNullOrEmpty()) return result.error("NO_LINK", "مفيش لينك للكونفج", null)
@@ -165,6 +215,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {
+        // نفق VPN واحد بس في نفس الوقت: لو WireGuard شغال بنقفله قبل نفق SSH
+        if (WgEngine.running) WgEngine.disconnect()
         // محاولة تانية وإحنا لسه بنحاول: منبدأش واحدة تانية في ضهره.
         // بنرجّع خطأ فوراً بدل ما نستنى ١٨٠ ثانية وبعدها نبعت STOP يقتل المحاولة الأصلية.
         if (ShadowVpnService.starting && !ShadowVpnService.running) {
@@ -204,6 +256,13 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 101) {
+            val r = pendingWgResult; val c = pendingWgConf; val n = pendingWgName
+            pendingWgResult = null; pendingWgConf = null; pendingWgName = null
+            if (resultCode == Activity.RESULT_OK && r != null && c != null) wgBegin(c, n ?: "wg0", r)
+            else r?.error("DENIED", "رفضت إذن VPN", null)
+            return
+        }
         if (requestCode == 100) {
             val r = pendingResult; val l = pendingLink; val ap = pendingApps; val dn = pendingDns; pendingResult = null; pendingLink = null; pendingApps = null; pendingDns = null
             if (resultCode == Activity.RESULT_OK && r != null && l != null) begin(l, ap, dn, r)
@@ -213,6 +272,11 @@ class MainActivity : FlutterActivity() {
 
     // عداد البيانات من نفق hev: [tx_packets, tx_bytes, rx_packets, rx_bytes]
     private fun readStats(): Map<String, Long>? {
+        // عدادات WireGuard من المكتبة نفسها (tx = اللي رفعناه، rx = اللي نزّلناه)
+        if (WgEngine.running) {
+            val s = WgEngine.stats() ?: return null
+            return mapOf("tx" to s.first, "rx" to s.second)
+        }
         if (!ShadowVpnService.running) return null
         return try {
             val st = TProxyService.TProxyGetStats()

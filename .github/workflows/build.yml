@@ -321,6 +321,32 @@ jobs:
           echo "--- classes in dex ---"
           for f in /tmp/apk/classes*.dex; do strings -a "$f" | grep -E 'TProxyService' | sort -u; done
           echo "--- native libs ---"; ls -la /tmp/apk/lib/*/ | grep -i hev || true
+      # وضع WireGuard: المكتبة الرسمية لازم تكون جوه الـ APK بمكتباتها الأصلية،
+      # وإلا الشاشة بتظهر والزرار بيفشل على الموبايل. الفحص ده بيمنع نشر نسخة ناقصة.
+      - name: Verify WireGuard library inside the APK
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          rm -rf /tmp/wgcheck && mkdir -p /tmp/wgcheck
+          unzip -q -o "$APK" 'lib/*' 'classes*.dex' -d /tmp/wgcheck
+          echo "--- libwg*.so ---"
+          find /tmp/wgcheck/lib -name 'libwg*.so' -printf '%p %s\n' 2>/dev/null | sort || true
+          MISS=""
+          for abi in arm64-v8a armeabi-v7a; do
+            [ -f "/tmp/wgcheck/lib/$abi/libwg-go.so" ] || MISS="$MISS libwg-go:$abi"
+          done
+          if [ -n "$MISS" ]; then
+            echo "::error::مكتبة WireGuard ناقصة من الـ APK:$MISS"
+            echo "### ❌ وضع WireGuard مش هيفتح — wireguard-go مش جوه الـ APK ($MISS)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          if ! grep -qa 'GoBackend' /tmp/wgcheck/classes*.dex; then
+            echo "::error::كلاس GoBackend مش جوه الـ APK — مكتبة WireGuard مش متضمّنة"
+            exit 1
+          fi
+          SZ=$(stat -c%s "$APK")
+          echo "APK size: $SZ bytes ($((SZ/1048576)) MB)"
+          echo "### ✅ WireGuard جوه الـ APK: libwg-go.so للمعماريتين + GoBackend — حجم الـ APK $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
       # حاجز: APK تالف بيتنشر في Releases وأندرويد بيرفضه برسالة «الحزمة تبدو غير صالحة».
       # unzip -t بيقرا كل ملف جوه الـ APK ويتحقق من الـ CRC، فأي تلف بيوقف الـ run قبل النشر.
       - name: Verify APK archive integrity (unzip -t)

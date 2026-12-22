@@ -1,0 +1,312 @@
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// لون WireGuard (أحمر) عشان يبان إنه وضع تاني مش SSH.
+const Color kWgAccent = Color(0xFFB02A2A);
+const Color kWgCard = Color(0xFF161616);
+
+/// ملف WireGuard محفوظ على الجهاز.
+///
+/// الملف نص عادي بنفس صيغة wg-quick:
+///   [Interface]  PrivateKey / Address / DNS / MTU
+///   [Peer]       PublicKey / Endpoint / AllowedIPs / PersistentKeepalive
+/// النفق نفسه بيشتغل بمكتبة WireGuard الرسمية للأندرويد (wireguard-go) جوه التطبيق.
+class WgProfile {
+  final String id;
+  final String name;
+  final String conf;
+
+  const WgProfile({required this.id, required this.name, required this.conf});
+
+  /// السيرفر اللي بنتصل بيه (Endpoint). فاضي لو الملف مش مكتمل.
+  String get endpoint => _field('Endpoint');
+
+  /// عنوان الجهاز جوه النفق (Address).
+  String get address => _field('Address');
+
+  String get dns => _field('DNS');
+
+  String _field(String key) {
+    final m = RegExp('(?im)^\\s*$key\\s*=\\s*(.+?)\\s*\$').firstMatch(conf);
+    if (m == null) return '';
+    final v = m.group(1)!.trim();
+    // AllowedIPs و Address ممكن يكونوا قايمة مفصولة بفواصل — بنعرض أول عنصر
+    return v.split(',').first.trim();
+  }
+
+  /// سبب رفض الملف، أو فاضي لو الملف صالح للاتصال.
+  ///
+  /// بنرفض بدري وبرسالة مفهومة بدل ما المكتبة ترجع خطأ إنجليزي غامض.
+  String get problem {
+    if (!conf.contains('[Interface]')) return 'الملف مش فيه [Interface] — ده مش ملف WireGuard.';
+    if (!conf.contains('[Peer]')) return 'الملف مش فيه [Peer] — ناقص بيانات السيرفر.';
+    if (_field('PrivateKey').isEmpty) return 'ناقص PrivateKey جوه [Interface].';
+    if (_field('PublicKey').isEmpty) return 'ناقص PublicKey بتاع السيرفر جوه [Peer].';
+    if (endpoint.isEmpty) return 'ناقص Endpoint (عنوان السيرفر:البورت) جوه [Peer].';
+    if (!endpoint.contains(':')) return 'الـ Endpoint مكتوب غلط — لازم يكون host:port زي 1.2.3.4:51820.';
+    if (address.isEmpty) return 'ناقص Address جوه [Interface] (عنوان الجهاز جوه النفق، زي 10.0.0.2/32).';
+    return '';
+  }
+
+  bool get ok => problem.isEmpty;
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'conf': conf};
+
+  static WgProfile? fromJson(dynamic j) {
+    if (j is! Map) return null;
+    final conf = '${j['conf'] ?? ''}';
+    if (conf.trim().isEmpty) return null;
+    return WgProfile(
+      id: '${j['id'] ?? 'wg:${conf.hashCode}'}',
+      name: '${j['name'] ?? 'WireGuard'}',
+      conf: conf,
+    );
+  }
+}
+
+/// تخزين ملفات WireGuard على الجهاز (مفيش سيرفر في النص — الملف بيفضل على الموبايل).
+class WgStore {
+  static const _key = 'wg_profiles';
+
+  static Future<List<WgProfile>> load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(_key);
+      if (raw == null || raw.isEmpty) return [];
+      final l = jsonDecode(raw);
+      if (l is! List) return [];
+      return l.map(WgProfile.fromJson).whereType<WgProfile>().toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> save(List<WgProfile> list) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_key, jsonEncode(list.map((e) => e.toJson()).toList()));
+  }
+
+  static Future<void> add(WgProfile x) async {
+    final l = await load();
+    l.removeWhere((e) => e.id == x.id);
+    l.insert(0, x);
+    await save(l);
+  }
+
+  static Future<void> remove(String id) async {
+    final l = await load()..removeWhere((e) => e.id == id);
+    await save(l);
+  }
+}
+
+/// صفحة إدارة ملفات WireGuard: إضافة (لصق أو ملف .conf)، اختيار، حذف.
+class WgPage extends StatefulWidget {
+  const WgPage({super.key});
+
+  @override
+  State<WgPage> createState() => _WgPageState();
+}
+
+class _WgPageState extends State<WgPage> {
+  List<WgProfile> list = [];
+  bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final l = await WgStore.load();
+    if (mounted) setState(() => list = l);
+  }
+
+  Future<void> _msg(String m) async {
+    await showCupertinoDialog(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        content: Text(m),
+        actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('حسناً'))],
+      ),
+    );
+  }
+
+  Future<void> _add() async {
+    final pick = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (d) => CupertinoActionSheet(
+        title: const Text('إضافة ملف WireGuard'),
+        message: const Text('هات الإعداد من مزوّدك: ملف .conf، أو نص بيبدأ بـ [Interface]'),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(d, 'paste'),
+            child: const Text('ألصق الإعداد'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(d, 'file'),
+            child: const Text('اختار ملف .conf'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+      ),
+    );
+    if (pick == null || !mounted) return;
+    String conf = '';
+    if (pick == 'file') {
+      try {
+        final f = await openFile(acceptedTypeGroups: [
+          const XTypeGroup(label: 'WireGuard', extensions: ['conf', 'txt', 'wg']),
+        ]);
+        if (f == null) return;
+        conf = await f.readAsString();
+      } catch (e) {
+        if (mounted) await _msg('مقدرتش أقرا الملف: $e');
+        return;
+      }
+    } else {
+      final ctrl = TextEditingController();
+      final ok = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (d) => CupertinoAlertDialog(
+          title: const Text('ألصق إعداد WireGuard'),
+          content: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: CupertinoTextField(
+              controller: ctrl,
+              placeholder: '[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = 1.2.3.4:51820\nAllowedIPs = 0.0.0.0/0',
+              maxLines: 8,
+              minLines: 5,
+              style: const TextStyle(fontSize: 12),
+              textDirection: TextDirection.ltr,
+            ),
+          ),
+          actions: [
+            CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+            CupertinoDialogAction(onPressed: () => Navigator.pop(d, true), child: const Text('كمّل')),
+          ],
+        ),
+      );
+      conf = ctrl.text;
+      ctrl.dispose();
+      if (ok != true) return;
+    }
+    conf = conf.trim();
+    if (conf.isEmpty) return;
+    final probe = WgProfile(id: 'wg:${DateTime.now().millisecondsSinceEpoch}', name: 'WireGuard', conf: conf);
+    if (!probe.ok) {
+      if (mounted) await _msg(probe.problem);
+      return;
+    }
+    final nameCtrl = TextEditingController(text: probe.endpoint);
+    final save = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        title: const Text('اسم الملف'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(controller: nameCtrl, placeholder: 'اسم يبان في القايمة', style: const TextStyle(fontSize: 13)),
+        ),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, true), child: const Text('حفظ')),
+        ],
+      ),
+    );
+    final nm = nameCtrl.text.trim();
+    nameCtrl.dispose();
+    if (save != true) return;
+    await WgStore.add(WgProfile(id: probe.id, name: nm.isEmpty ? probe.endpoint : nm, conf: conf));
+    await _load();
+  }
+
+  Future<void> _del(WgProfile p) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        title: Text('حذف ${p.name}؟'),
+        content: const Text('الملف هيتشال من الجهاز. تقدر تضيفه تاني في أي وقت.'),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+          CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('حذف')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await WgStore.remove(p.id);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    return CupertinoPageScaffold(
+      backgroundColor: CupertinoColors.black,
+      navigationBar: CupertinoNavigationBar(
+        backgroundColor: kWgCard,
+        middle: const Text('WireGuard'),
+        trailing: CupertinoButton(padding: EdgeInsets.zero, onPressed: _add, child: const Icon(CupertinoIcons.add)),
+      ),
+      child: SafeArea(
+        child: ListView(children: [
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: kWgCard, borderRadius: BorderRadius.circular(14)),
+            child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('وضع WireGuard', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+              SizedBox(height: 6),
+              Text(
+                'أسرع وضع في التطبيق وأقل لاج — مش مبني على SSH خالص، فمش بيتأثر ببطء TCP. '
+                'محتاج ملف إعداد من مزوّد WireGuard (بيبقى فيه PrivateKey و Endpoint). '
+                'ملفات SSH بتاعتك بتفضل زي ما هي؛ ده وضع رابع جنبها.',
+                style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
+              ),
+            ]),
+          ),
+          if (list.isEmpty)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(color: kWgCard, borderRadius: BorderRadius.circular(14)),
+              child: const Text('مفيش ملفات لسه. اضغط + فوق وضيف ملف .conf.', style: TextStyle(fontSize: 13)),
+            ),
+          for (final p in list)
+            GestureDetector(
+              onTap: () => Navigator.pop(context, p),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+                decoration: BoxDecoration(color: kWgCard, borderRadius: BorderRadius.circular(14)),
+                child: Row(children: [
+                  const Icon(CupertinoIcons.shield_lefthalf_fill, color: kWgAccent, size: 22),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                      const SizedBox(height: 2),
+                      Text(p.endpoint.isEmpty ? 'ملف ناقص' : p.endpoint,
+                          textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+                      if (!p.ok)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(p.problem, style: const TextStyle(fontSize: 11, color: CupertinoColors.systemOrange)),
+                        ),
+                    ]),
+                  ),
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () => _del(p),
+                    child: const Icon(CupertinoIcons.trash, color: CupertinoColors.systemGrey, size: 20),
+                  ),
+                ]),
+              ),
+            ),
+          const SizedBox(height: 30),
+        ]),
+      ),
+    );
+  }
+}
