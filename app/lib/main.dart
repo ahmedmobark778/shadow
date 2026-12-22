@@ -892,7 +892,8 @@ class _ConnectPageState extends State<ConnectPage> {
   /// فتح الموقع جوه التطبيق وسحب حساب منه، وبعدها اتصال مباشر بيه.
   Future<void> _pullFromSite() async {
     if (busy) { toast(context, 'في محاولة اتصال شغالة. استنى تخلص أو الغيها الأول.'); return; }
-    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const CarriersPage()));
+    // نفس الشاشة اللي كانت شغالة قبل كده بالحرف: متصفح الموقع وزر «سحب الحساب»
+    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SitePage()));
     if (acc == null || !mounted) return;
     await _log('info', 'حساب من الموقع: ${acc.host} / ${acc.user}');
     final gen = ++connGen;
@@ -1232,10 +1233,31 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
             if (!kLite && Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
-              title: const Text('سيرفرات جاهزة (زر واحد)'),
-              subtitle: const Text('بصّة على السيرفرات، دوس «إنشاء»، والتطبيق يعمل الحساب ويتوصل بيه'),
+              title: const Text('سحب سيرفر من الموقع'),
+              subtitle: const Text('تفتح الموقع جوه التطبيق وتاخد الحساب بزرار'),
               trailing: const CupertinoListTileChevron(),
               onTap: _pullFromSite,
+            ),
+            if (!kLite && Api.isAdmin) CupertinoListTile(
+              leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
+              title: const Text('سيرفرات جاهزة (زر واحد) — تجريبي'),
+              subtitle: const Text('بصّة على السيرفرات، دوس «إنشاء»، والتطبيق يعمل الحساب ويتوصل بيه'),
+              trailing: const CupertinoListTileChevron(),
+              onTap: () async {
+                final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const CarriersPage()));
+                if (acc == null || !mounted) return;
+                await _log('info', 'حساب من الموقع (زر واحد): ${acc.host} / ${acc.user}');
+                final gen = ++connGen;
+                setState(() { busy = true; stage = 'الاتصال بالسيرفر من الموقع...'; });
+                final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع', gen);
+                if (!mounted || gen != connGen) return;
+                if (err == null || err == '__SIM__') {
+                  await _onConnected();
+                } else if (err != '__CANCELLED__') {
+                  toast(context, err);
+                }
+                if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+              },
             ),
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_2_circlepath, color: kAccent),
