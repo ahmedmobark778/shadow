@@ -414,6 +414,49 @@ jobs:
           fi
           echo "### ✅ الملف المنشور سليم — اتنزّل واتفحص ($SZ بايت)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      # المِرور العام: الـ APK بيتنسخ لريبو عام فيه الملف بس، و Vercel بيحوّل عليه،
+      # فمفيش 150 ميجا بتعدي على سيرفر التطبيق (كوتة Fast Origin Transfer كانت بتقفّل المشروع).
+      # الخطوة دي مقصود إنها ما تفشّلش البناء: لو جيت هاب اتلخبط، الـ release الخاص
+      # بينشر عادي والبناء يفضل أخضر، والفشل بيبان كتحذير في اللوج والـ summary.
+      # المِرور بيتأخر بناء واحد — أهون بكتير من بناء أحمر بسبب مشكلة شبكة.
+      - name: Publish APK to the public download mirror
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          MIRROR_REPO: ahmedmobark778/shadow-downloads
+          RUN: ${{ github.run_number }}
+        run: |
+          set -u
+          warn() {
+            echo "::warning::المِرور العام مش اتحدّث: $1"
+            { echo "### ⚠️ المِرور العام مش اتحدّث"; echo; echo "$1"; echo; echo "الـ release الخاص اتنشر عادي، فالتطبيق هيشوف نسخة أقدم لحد البناء الجاي."; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+          # فرع friend ليه نسخته، ما يلمسش مِرور صاحب المشروع
+          case "${{ github.ref_name }}" in friend*) warn "بناء فرع friend — مش بيتبعت للمِرور"; exit 0 ;; esac
+          [ -n "${GH_TOKEN:-}" ] || { warn "سر MIRROR_TOKEN مش متظبط في الريبو"; exit 0; }
+          [ -f shadow-tunnel.apk ] || { warn "مفيش shadow-tunnel.apk في الـ workspace"; exit 0; }
+          T=latest
+          gh release view "$T" -R "$MIRROR_REPO" >/dev/null 2>&1 || \
+            gh release create "$T" -R "$MIRROR_REPO" --title "Shadow Tunnel APK (build $RUN)" \
+              --notes "Public download mirror for the Shadow Tunnel APK. Binary only: no source code here." >/dev/null 2>&1 || true
+          ok=""
+          for i in 1 2 3; do
+            if gh release upload "$T" shadow-tunnel.apk -R "$MIRROR_REPO" --clobber; then ok=1; break; fi
+            sleep 5
+          done
+          [ -n "$ok" ] || { warn "رفع الملف على المِرور فشل بعد 3 محاولات"; exit 0; }
+          # اسم الريلز على المِرور بيقول رقم البناء اللي شايله فعلاً —
+          # والتطبيق بيقرا الرقم ده من /api/app-version، فلازم يطابق الملف.
+          gh release edit "$T" -R "$MIRROR_REPO" --title "Shadow Tunnel APK (build $RUN)" >/dev/null 2>&1 || true
+          SZ=$(stat -c%s shadow-tunnel.apk)
+          {
+            echo "### ✅ المِرور العام شايل بناء $RUN"
+            echo ""
+            echo "- الحجم: $((SZ/1048576)) ميجا ($SZ بايت)"
+            echo "- https://github.com/$MIRROR_REPO/releases/download/$T/shadow-tunnel.apk"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo "mirror updated: build $RUN, $SZ bytes"
+
       # ملفات رموز التشويش: بتحفظ 90 يوم، وبها بنقرا أي crash من النسخة دي.
       - uses: actions/upload-artifact@v4
         continue-on-error: true      # Artifact storage quota ممكن تخلص (النسخة موجودة في الـ release كمان)
