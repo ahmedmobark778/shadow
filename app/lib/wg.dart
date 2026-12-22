@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// لون WireGuard (أحمر) عشان يبان إنه وضع تاني مش SSH.
@@ -19,7 +20,10 @@ class WgProfile {
   final String name;
   final String conf;
 
-  const WgProfile({required this.id, required this.name, required this.conf});
+  /// بروفايل جوه التطبيق نفسه (مش ملف المستخدم): بيظهر دايماً ومش بيتشال.
+  final bool builtin;
+
+  const WgProfile({required this.id, required this.name, required this.conf, this.builtin = false});
 
   /// السيرفر اللي بنتصل بيه (Endpoint). فاضي لو الملف مش مكتمل.
   String get endpoint => _field('Endpoint');
@@ -70,6 +74,35 @@ class WgProfile {
 /// تخزين ملفات WireGuard على الجهاز (مفيش سيرفر في النص — الملف بيفضل على الموبايل).
 class WgStore {
   static const _key = 'wg_profiles';
+
+  /// البروفايلات الجاهزة اللي بتتحمّل من ملفات جوه التطبيق (assets/wg/).
+  /// مش من عند المستخدم: بيشوفها من أول تشغيل وجاهزة للاتصال.
+  static const _builtinSpecs = <List<String>>[
+    ['builtin:warp', 'Shadow WARP — جاهز', 'assets/wg/warp.conf'],
+    ['builtin:warp-alt', 'Shadow WARP — بورت بديل', 'assets/wg/warp-alt.conf'],
+  ];
+
+  /// الجاهزة اللي ملفاتها موجودة فعلاً في البناء (اللي مش موجود بيتخطى من غير فشل).
+  static Future<List<WgProfile>> builtins() async {
+    final out = <WgProfile>[];
+    for (final spec in _builtinSpecs) {
+      try {
+        final conf = (await rootBundle.loadString(spec[2])).trim();
+        if (conf.isEmpty) continue;
+        out.add(WgProfile(id: spec[0], name: spec[1], conf: conf, builtin: true));
+      } catch (_) {
+        // الملف مش موجود في البناء ده — مفيش بروفايل جاهز، ومفيش فشل
+      }
+    }
+    return out;
+  }
+
+  /// كل البروفايلات: الجاهزة الأول، وبعدها ملفات المستخدم.
+  static Future<List<WgProfile>> all() async {
+    final b = await builtins();
+    final u = await load();
+    return [...b, ...u];
+  }
 
   static Future<List<WgProfile>> load() async {
     try {
