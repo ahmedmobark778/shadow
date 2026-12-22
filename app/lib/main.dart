@@ -392,53 +392,16 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
               if (busy && !useUser) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
-              if (!useUser && needCode) ...[
-                const SizedBox(height: 20),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(14)),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    const Row(children: [
-                      Icon(CupertinoIcons.chat_bubble_text_fill, color: kAccent, size: 18),
-                      SizedBox(width: 8),
-                      Expanded(child: Text('البوت بعتلك كود الدخول في الشات', style: TextStyle(fontWeight: FontWeight.w600))),
-                    ]),
-                    const SizedBox(height: 8),
-                    const Text('افتح رسايل البوت في تليجرام، هتلاقي رسالة فيها «كود الدخول: 123456». اكتب الستة أرقام هنا عشان تكمّل.',
-                        style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
-                    const SizedBox(height: 12),
-                    CupertinoTextField(
-                      controller: _codeCtl,
-                      keyboardType: TextInputType.number,
-                      textAlign: TextAlign.center,
-                      maxLength: 6,
-                      placeholder: 'كود الدخول (6 أرقام)',
-                      style: const TextStyle(fontSize: 22, letterSpacing: 8, fontWeight: FontWeight.w700),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      decoration: BoxDecoration(
-                        color: kField,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: badCode ? kRed : CupertinoColors.transparent),
-                      ),
-                      onSubmitted: (_) => _check(submit: true),
-                    ),
-                    if (badCode) const Padding(
-                      padding: EdgeInsets.only(bottom: 6),
-                      child: Text('الكود مش مطابق — جرّب اللي في آخر رسالة.', style: TextStyle(color: kRed, fontSize: 12)),
-                    ),
-                    CupertinoButton.filled(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      onPressed: () => _check(submit: true),
-                      child: const Text('تأكيد الكود'),
-                    ),
-                    CupertinoButton(
-                      padding: const EdgeInsets.only(top: 2),
-                      onPressed: _openBot,
-                      child: const Text('افتح الشات تاني', style: TextStyle(fontSize: 13)),
-                    ),
-                  ]),
-                ),
-              ],
+              if (!useUser && !busy) const Padding(
+                padding: EdgeInsets.only(top: 14),
+                child: Column(children: [
+                  Text('هيفتح تليجرام على شات البوت. هيبعتلك سؤال حساب صغير زي «كام 3 + 5 ؟»، دوس على الإجابة الصح وارجع للتطبيق وهيدخل لوحده.',
+                      textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                  SizedBox(height: 6),
+                  Text('مش عندك تليجرام؟ بدّل التاب اللي فوق لـ «يوزر» واعمل حساب بيوزر وباسورد، من غير رقم.',
+                      textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                ]),
+              ),
               const SizedBox(height: 40),
               const SizedBox(height: 26),
               const Center(child: Text('© ahmedmobark • ShadowExploit', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
