@@ -864,14 +864,20 @@ class _ConnectPageState extends State<ConnectPage> {
   // ---------- WireGuard ----------
   /// بيقرا ملفات WireGuard المحفوظة على الجهاز، وآخر ملف اتختار.
   Future<void> _loadWg() async {
-    final l = await WgStore.load();
+    // الجاهز الأول وبعدها ملفات المستخدم
+    final l = await WgStore.all();
     final selId = await Api.prefGet('wg_sel');
-    final on = (await Api.prefGet('wg_mode')) == '1';
+    final modePref = await Api.prefGet('wg_mode');
+    final lastCfg = await Api.cacheGet('last_cfg');
     if (!mounted) return;
     setState(() {
       wg = l;
       wgSel = l.isEmpty ? null : l.firstWhere((x) => x.id == selId, orElse: () => l.first);
-      wgMode = on && wgSel != null;
+      // البروفايل الجاهز يبقى هو الافتراضي في تثبيت جديد بس: مفيش وضع محفوظ،
+      // ومفيش ملف WireGuard اتختار، ومفيش سيرفر SSH اتختار قبل كده.
+      // أي اختيار محفوظ بيكسب — التحديث مش بيغيّر سيرفر حد من تحت إيده.
+      final fresh = modePref == null && selId == null && lastCfg == null;
+      wgMode = wgSel != null && (fresh || modePref == '1');
     });
   }
 
@@ -1384,7 +1390,7 @@ class _ConnectPageState extends State<ConnectPage> {
               title: const Text('WireGuard (أقل لاج)'),
               subtitle: Text(wg.isEmpty
                   ? 'ضيف ملف .conf — ده الوضع اللي بيحل اللاج في الألعاب'
-                  : (wgMode && wgSel != null ? 'مختار: ${wgSel!.name}' : '${wg.length} ملف محفوظ — اضغط للاختيار')),
+                  : (wgMode && wgSel != null ? 'مختار: ${wgSel!.name}' : '${wg.length} بروفايل — اضغط للاختيار')),
               trailing: const CupertinoListTileChevron(),
               onTap: connected ? null : _openWg,
             ),

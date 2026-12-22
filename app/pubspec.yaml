@@ -26,4 +26,6 @@ flutter:
   assets:
     - assets/images/
     - assets/server.json
+    # ملفات WireGuard الجاهزة (بروفايل جاهز من أول تشغيل). لو مش موجودة، التطبيق بيفتح عادي.
+    - assets/wg/
 

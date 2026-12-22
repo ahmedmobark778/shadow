@@ -96,9 +96,13 @@ class WgStore {
     await save(l);
   }
 
-  static Future<void> remove(String id) async {
-    final l = await load()..removeWhere((e) => e.id == id);
+  static Future<bool> remove(String id) async {
+    // البروفايل الجاهز مش بيتشال: هو اللي بيخلي وضع WireGuard شغال من أول تشغيل
+    if (id.startsWith('builtin:')) return false;
+    final l = await load();
+    l.removeWhere((e) => e.id == id);
     await save(l);
+    return true;
   }
 }
 
@@ -121,7 +125,8 @@ class _WgPageState extends State<WgPage> {
   }
 
   Future<void> _load() async {
-    final l = await WgStore.load();
+    // الجاهزة الأول وبعدها ملفات المستخدم — عشان تبقى ظاهرة من أول تشغيل
+    final l = await WgStore.all();
     if (mounted) setState(() => list = l);
   }
 
@@ -224,6 +229,10 @@ class _WgPageState extends State<WgPage> {
   }
 
   Future<void> _del(WgProfile p) async {
+    if (p.builtin) {
+      await _msg('البروفايل الجاهز مش بيتشال — ده اللي بيخلي وضع WireGuard يشتغل من أول مرة. تقدر تضيف بروفايلات تانية جنبه.');
+      return;
+    }
     final ok = await showCupertinoDialog<bool>(
       context: context,
       builder: (d) => CupertinoAlertDialog(
@@ -296,11 +305,17 @@ class _WgPageState extends State<WgPage> {
                         ),
                     ]),
                   ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    onPressed: () => _del(p),
-                    child: const Icon(CupertinoIcons.trash, color: CupertinoColors.systemGrey, size: 20),
-                  ),
+                  if (p.builtin)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12),
+                      child: Icon(CupertinoIcons.lock_fill, color: CupertinoColors.systemGrey, size: 16),
+                    )
+                  else
+                    CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      onPressed: () => _del(p),
+                      child: const Icon(CupertinoIcons.trash, color: CupertinoColors.systemGrey, size: 20),
+                    ),
                 ]),
               ),
             ),
