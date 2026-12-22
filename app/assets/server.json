@@ -1,8 +1,6 @@
 {
   "servers": [
-    "https://shadow-backend-ten.vercel.app",
-    "https://shadow.spcfy.eu",
-    "http://de28.spaceify.eu:26255"
+    "https://shadow-backend-ten.vercel.app"
   ],
   "remote": ""
 }
