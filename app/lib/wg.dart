@@ -174,6 +174,7 @@ class _WgPageState extends State<WgPage> {
     );
   }
 
+  /// الإضافة من زر + فوق: قايمة صغيرة تختار بين ملف ولصق.
   Future<void> _add() async {
     final pick = await showCupertinoModalPopup<String>(
       context: context,
@@ -181,67 +182,81 @@ class _WgPageState extends State<WgPage> {
         title: const Text('إضافة ملف WireGuard'),
         message: const Text('هات الإعداد من مزوّدك: ملف .conf، أو نص بيبدأ بـ [Interface]'),
         actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(d, 'paste'),
-            child: const Text('ألصق الإعداد'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(d, 'file'),
-            child: const Text('اختار ملف .conf'),
-          ),
+          CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'file'), child: const Text('اختار ملف .conf')),
+          CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'paste'), child: const Text('ألصق الإعداد')),
         ],
         cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
       ),
     );
-    if (pick == null || !mounted) return;
-    String conf = '';
-    if (pick == 'file') {
-      try {
-        // مفيش فلتر امتدادات: أندرويد بيفلتر بالـ MIME، وملف .conf مالهوش MIME،
-        // فالفلتر كان بيخلي القايمة فاضية وميقدرش يختار. بنقبل أي ملف وبنتحقق من محتواه بعدين.
-        final f = await openFile();
-        if (f == null) {
-          if (mounted) await _msg('مفيش ملف اتختار. لو المتصفح/المنتقي فتح وقفل على طول، جرّب «ألصق الإعداد» بدل كده.');
-          return;
-        }
-        conf = await f.readAsString();
-        if (conf.trim().isEmpty) {
-          if (mounted) await _msg('الملف اللي اتختار فاضي (${f.name}). جرّب ملف تاني أو الصق الإعداد.');
-          return;
-        }
-      } catch (e) {
-        if (mounted) await _msg('مقدرتش أقرا الملف: $e');
-        return;
-      }
-    } else {
-      final ctrl = TextEditingController();
-      final ok = await showCupertinoDialog<bool>(
-        context: context,
-        builder: (d) => CupertinoAlertDialog(
-          title: const Text('ألصق إعداد WireGuard'),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: CupertinoTextField(
-              controller: ctrl,
-              placeholder: '[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = 1.2.3.4:51820\nAllowedIPs = 0.0.0.0/0',
-              maxLines: 8,
-              minLines: 5,
-              style: const TextStyle(fontSize: 12),
-              textDirection: TextDirection.ltr,
-            ),
-          ),
-          actions: [
-            CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
-            CupertinoDialogAction(onPressed: () => Navigator.pop(d, true), child: const Text('كمّل')),
-          ],
-        ),
-      );
-      conf = ctrl.text;
-      ctrl.dispose();
-      if (ok != true) return;
+    if (pick == 'file') return _addFromFile();
+    if (pick == 'paste') return _addFromPaste();
+  }
+
+  /// اختيار ملف من الجهاز. مفيش فلتر امتدادات: أندرويد بيفلتر بالـ MIME،
+  /// وملف .conf مالهوش MIME، فالفلتر كان بيخلي القايمة فاضية وميقدرش يختار.
+  Future<void> _addFromFile() async {
+    XFile? f;
+    try {
+      f = await openFile();
+    } catch (e) {
+      if (mounted) await _msg('منتقي الملفات مش راضي يفتح: $e\nجرّب «ألصق الإعداد» بدل كده.');
+      return;
     }
-    conf = conf.trim();
-    if (conf.isEmpty) return;
+    if (f == null) {
+      if (mounted) await _msg('مفيش ملف اتختار. لو المنتقي فتح وقفل على طول، استخدم «ألصق الإعداد».');
+      return;
+    }
+    String conf = '';
+    try {
+      conf = await f.readAsString();
+    } catch (e) {
+      if (mounted) await _msg('مقدرتش أقرا الملف (${f.name}): $e');
+      return;
+    }
+    if (conf.trim().isEmpty) {
+      if (mounted) await _msg('الملف اللي اتختار فاضي (${f.name}). جرّب ملف تاني أو الصق الإعداد.');
+      return;
+    }
+    await _saveConf(conf);
+  }
+
+  /// اللصق: بيشتغل دايماً، حتى لو منتقي الملفات مش راضي يفتح.
+  Future<void> _addFromPaste() async {
+    final ctrl = TextEditingController();
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        title: const Text('ألصق إعداد WireGuard'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: ctrl,
+            placeholder: '[Interface]\nPrivateKey = ...\nAddress = 10.0.0.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = 1.2.3.4:51820\nAllowedIPs = 0.0.0.0/0',
+            maxLines: 8,
+            minLines: 5,
+            style: const TextStyle(fontSize: 12),
+            textDirection: TextDirection.ltr,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, true), child: const Text('كمّل')),
+        ],
+      ),
+    );
+    final conf = ctrl.text;
+    ctrl.dispose();
+    if (ok != true) return;
+    if (conf.trim().isEmpty) {
+      if (mounted) await _msg('مفيش نص ملزوق.');
+      return;
+    }
+    await _saveConf(conf);
+  }
+
+  /// تحقق وحفظ: أي ملف غلط بيقول ناقص إيه بالعربي بدل ما يختفي من غير كلام.
+  Future<void> _saveConf(String raw) async {
+    final conf = raw.trim();
     final probe = WgProfile(id: 'wg:${DateTime.now().millisecondsSinceEpoch}', name: 'WireGuard', conf: conf);
     if (!probe.ok) {
       if (mounted) await _msg(probe.problem);
@@ -315,6 +330,29 @@ class _WgPageState extends State<WgPage> {
                 'محتاج ملف إعداد من مزوّد WireGuard (بيبقى فيه PrivateKey و Endpoint). '
                 'ملفات SSH بتاعتك بتفضل زي ما هي؛ ده وضع رابع جنبها.',
                 style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
+              ),
+            ]),
+          ),
+          // زرارين واضحين بدل ما الإضافة تكون مخبّاة في + فوق
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: Row(children: [
+              Expanded(
+                child: CupertinoButton(
+                  color: kWgAccent,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  onPressed: _addFromFile,
+                  child: const Text('إضافة ملف .conf', style: TextStyle(fontSize: 13, color: CupertinoColors.white)),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: CupertinoButton(
+                  color: kWgCard,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  onPressed: _addFromPaste,
+                  child: const Text('ألصق الإعداد', style: TextStyle(fontSize: 13)),
+                ),
               ),
             ]),
           ),

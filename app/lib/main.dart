@@ -692,37 +692,6 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) { return null; }
   }
 
-  // اختبار سرعة التنزيل (من خلال النفق لو متصل)
-  Future<void> _speedTest() async {
-    if (busy) return;
-    setState(() { busy = true; stage = 'بقيس السرعة...'; });
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-    try {
-      final sw = Stopwatch()..start();
-      final req = await client.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=4000000'));
-      final res = await req.close().timeout(const Duration(seconds: 12));
-      var got = 0;
-      int? first;
-      await for (final chunk in res.timeout(const Duration(seconds: 15))) {
-        first ??= sw.elapsedMilliseconds;
-        got += chunk.length;
-        if (sw.elapsed.inSeconds >= 12) break;
-      }
-      sw.stop();
-      final secs = (sw.elapsedMilliseconds - (first ?? 0)) / 1000.0;
-      final mbps = secs > 0 ? got * 8 / secs / 1e6 : 0.0;
-      if (mounted) {
-        showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
-          title: const Text('نتيجة السرعة'),
-          content: Text('التنزيل: ${mbps.toStringAsFixed(1)} Mbps\nأول بايت: ${first ?? 0} ms\nالحجم: ${(got / 1e6).toStringAsFixed(1)} MB'),
-          actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('حسناً'))]));
-      }
-    } catch (e) {
-      if (mounted) toast(context, Api.isNetworkError(e) ? 'مفيش نت يشتغل دلوقتي لاختبار السرعة.' : errText(e));
-    } finally { client.close(force: true); }
-    if (mounted) setState(() { busy = false; stage = ''; });
-  }
-
   // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
   Future<void> _checkUpdate({bool loud = false}) async {
     if (kBuild <= 0) return;
@@ -1149,58 +1118,29 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// بيقرأ حالة الشبكة الحقيقية: هل فيه شبكة أصلاً، هل النظام شايفها متصلة (validated)،
   /// وهل السيرفر بيرد فعلاً — وبعدين يقول للمستخدم يعمل إيه لو فيه مشكلة.
-  int netN = 0;
-
   Future<void> _checkNet() async {
     // أثناء محاولة اتصال مش بنعمل فحوصات: بتزاحم النفق على نفس الشبكة
     if (busy && !connected) return;
-    netN++;
     Map info = {};
     try { final r = await ch.invokeMethod('netInfo'); if (r is Map) info = r; } catch (_) {}
+    // الشريط بقى بيقول الحالة بس — مفيش أي قياس سرعة أو زمن استجابة،
+    // ومفيش أي طلب شبكة من التطبيق نفسه (كان ده بيزاحم النفق على الشبكة الضعيفة).
     final has = info['hasNetwork'] == true;
     final validated = info['validated'] == true;
     final tr = (info['transports'] is List) ? (info['transports'] as List).where((x) => '$x'.isNotEmpty).join(' + ') : '';
-    final local = '${info['localIp'] ?? ''}';
+    final ip = '${info['localIp'] ?? ''}';
     var level = 1; var title = ''; var hint = '';
     if (!has) {
       title = 'مفيش شبكة';
       hint = 'شغّل الواي فاي أو الداتا، وبعدين اضغط Connect.';
+    } else if (!validated) {
+      title = 'الشبكة موجودة بس مش متصلة بالإنترنت${tr.isNotEmpty ? ' • $tr' : ''}';
+      hint = 'اقفل وضع الطيران ١٠ ثواني وشغّله تاني، أو بدّل بين الواي فاي والداتا، وبعدين جرّب Connect.';
     } else {
-      final t0 = DateTime.now();
-      var ok = false;
-      try { await Api.get('/health', timeout: const Duration(seconds: 4)); ok = true; } catch (_) {}
-      final ms = DateTime.now().difference(t0).inMilliseconds;
-      if (ok) {
-        level = 2;
-        title = 'الشبكة كويسة${tr.isNotEmpty ? ' • $tr' : ''} • $ms ms';
-        hint = '';
-      } else if (connected && validated) {
-        // الشبكة سليمة والنفق شغال، يبقى المشكلة في النفق نفسه مش في الشبكة
-        title = 'النفق شغال بس مش بيوصّل نت';
-        hint = 'اضغط Disconnect وبعدها Connect تاني. لو رجع تاني، جرّب سيرفر أو وضع اتصال تاني.';
-      } else if (!validated) {
-        title = 'الشبكة مش متصلة بالإنترنت';
-        hint = 'اقفل وضع الطيران ١٠ ثواني وشغّله تاني، أو بدّل بين الواي فاي والداتا، وبعدين جرّب Connect.';
-      } else {
-        title = 'الشبكة موجودة بس مش بترد';
-        hint = 'اقفل وضع الطيران ١٠ ثواني وشغّله تاني، وبعدين جرّب Connect.';
-      }
+      level = 2;
+      title = 'الشبكة متصلة${tr.isNotEmpty ? ' • $tr' : ''}';
+      hint = connected ? '' : '';
     }
-    // العنوان اللي بيشوفه العالم: والنفق شغال ده عنوان الخروج مش عنوان الجهاز
-    var ip = local;
-    // فحص الـ IP كل تانية مرة بس (كل دقيقة) — مش محتاجينه كل ٣٠ ثانية
-    if (netN % 2 == 1 && netIp.isNotEmpty) {
-      ip = netIp;
-    } else
-    try {
-      final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
-      final req = await c.getUrl(Uri.parse('https://api.ipify.org?format=json'));
-      final res = await req.close().timeout(const Duration(seconds: 5));
-      final body = await res.transform(utf8.decoder).join();
-      final j = jsonDecode(body);
-      if (j is Map && '${j['ip'] ?? ''}'.isNotEmpty) ip = '${j['ip']}';
-      c.close(force: true);
-    } catch (_) {}
     final now = DateTime.now();
     final at = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
     if (mounted) setState(() { netLevel = level; netTitle = title; netHint = hint; netIp = ip; netAt = at; });
@@ -1323,13 +1263,6 @@ class _ConnectPageState extends State<ConnectPage> {
               title: Text(tr('تحديث الملفات')),
               subtitle: syncText.isEmpty ? null : Text(syncText),
               onTap: () => load(force: true),
-            ),
-            CupertinoListTile(
-              leading: const Icon(CupertinoIcons.speedometer, color: kAccent),
-              title: Text(tr('اختبار السرعة')),
-              subtitle: const Text('بيقيس سرعة التنزيل (من خلال النفق لو متصل)'),
-              trailing: const CupertinoListTileChevron(),
-              onTap: _speedTest,
             ),
             if (!kLite && Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.compass_fill, color: kAccent),
