@@ -604,9 +604,6 @@ class _ConnectPageState extends State<ConnectPage> {
   int newBuild = 0;
   bool upFail = false;   // فحص النسخة فشل (مش معناها إنك على آخر نسخة)
   // وضع WireGuard: ملفات محلية على الجهاز، والاتصال بمكتبة WireGuard الرسمية مش SSH
-  // رسم بياني حي للسرعة (آخر ~80 ثانية) + اختيار أسرع سيرفر تلقائياً
-  final List<double> histDown = <double>[];
-  final List<double> histUp = <double>[];
   bool autoPick = false;   // مقفول لحد ما يثبت على شبكة ضعيفة
   List<WgProfile> wg = [];
   WgProfile? wgSel;
@@ -840,16 +837,13 @@ class _ConnectPageState extends State<ConnectPage> {
     final l = await WgStore.all();
     final selId = await Api.prefGet('wg_sel');
     final modePref = await Api.prefGet('wg_mode');
-    final lastCfg = await Api.cacheGet('last_cfg');
     if (!mounted) return;
     setState(() {
       wg = l;
       wgSel = l.isEmpty ? null : l.firstWhere((x) => x.id == selId, orElse: () => l.first);
-      // البروفايل الجاهز يبقى هو الافتراضي في تثبيت جديد بس: مفيش وضع محفوظ،
-      // ومفيش ملف WireGuard اتختار، ومفيش سيرفر SSH اتختار قبل كده.
-      // أي اختيار محفوظ بيكسب — التحديث مش بيغيّر سيرفر حد من تحت إيده.
-      final fresh = modePref == null && selId == null && lastCfg == null;
-      wgMode = wgSel != null && (fresh || modePref == '1');
+      // WireGuard مش بيبقى الوضع الافتراضي أبداً: بيتفعّل بس لو المستخدم اختاره بنفسه.
+      // البروفايل الجاهز موجود وجاهز، بس التطبيق مش بيحوّل حد لوضع تاني لوحده.
+      wgMode = wgSel != null && modePref == '1';
     });
   }
 
@@ -1119,7 +1113,6 @@ class _ConnectPageState extends State<ConnectPage> {
       sw..reset()..start();
       tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
       ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0;
-      histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
     } else {
       sw.stop();
@@ -1139,10 +1132,6 @@ class _ConnectPageState extends State<ConnectPage> {
         lastUp = tx; lastDown = rx; up = tx; down = rx;
         totalBytes += dUp + dDown;
         spUp = dUp / 2; spDown = dDown / 2;
-        // آخر 40 عيّنة (كل 2 ثانية) = ~80 ثانية من الحركة
-        histDown.add(spDown); histUp.add(spUp);
-        if (histDown.length > 40) histDown.removeAt(0);
-        if (histUp.length > 40) histUp.removeAt(0);
         if (mounted) setState(() {});
       }
     } catch (_) {}
@@ -1452,7 +1441,6 @@ class _ConnectPageState extends State<ConnectPage> {
                 if (mounted) setState(() { busy = false; stage = ''; });
                 final idx = List<int>.generate(list.length, (i) => i)..sort((a, b) => (ms[a] ?? 99999).compareTo(ms[b] ?? 99999));
                 final entries = <MapEntry<String, Map>>[
-                  for (final p in wg) MapEntry('🛡 ${p.name}  •  WireGuard  •  ${p.endpoint}', {'protocol': 'wg', 'id': p.id, 'name': p.name}),
                   if (idx.isNotEmpty && ms[idx.first] != null) MapEntry('⚡ الأسرع تلقائياً  •  ${ms[idx.first]} ms', list[idx.first]),
                   for (final i in idx) MapEntry('${list[i]['name']}  •  ${ms[i] == null ? 'غير متاح' : '${ms[i]} ms'}', list[i]),
                 ];
@@ -1515,24 +1503,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s'),
                 _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s'),
               ]),
-              const SizedBox(height: 10),
-              // رسم بياني حي: التنزيل أخضر والرفع أزرق، آخر ~80 ثانية
-              SizedBox(
-                height: 46,
-                width: double.infinity,
-                child: CustomPaint(painter: TrafficGraph(histDown, histUp)),
-              ),
-              const SizedBox(height: 6),
-              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Container(width: 8, height: 8, decoration: const BoxDecoration(color: kGreen, shape: BoxShape.circle)),
-                const SizedBox(width: 5),
-                Text(tr('تنزيل'), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-                const SizedBox(width: 14),
-                Container(width: 8, height: 8, decoration: const BoxDecoration(color: kAccent, shape: BoxShape.circle)),
-                const SizedBox(width: 5),
-                Text(tr('رفع'), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
-              ]),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Text('${tr('استهلاك الجلسة')}: ${fmtBytes(up + down)}   •   ${tr('الإجمالي')}: ${fmtBytes(totalBytes)}',
                   textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
             ])),
@@ -4068,56 +4039,5 @@ class PrefsPage extends StatelessWidget {
         ]),
       ])),
     );
-  }
-}
-
-/// رسم بياني صغير للسرعة: خطين (تنزيل ورفع) بيتحركوا مع كل عيّنة.
-/// مش بيقيس حاجة بنفسه — بيرسم اللي _sample جمعه من عدادات النفق.
-class TrafficGraph extends CustomPainter {
-  TrafficGraph(this.down, this.up);
-  final List<double> down;
-  final List<double> up;
-
-  @override
-  void paint(Canvas c, Size size) {
-    final bg = Paint()..color = const Color(0xFF0E0E0E);
-    final r = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(8));
-    c.drawRRect(r, bg);
-    var max = 1.0;
-    for (final v in [...down, ...up]) {
-      if (v > max) max = v;
-    }
-    void line(List<double> pts, Color col) {
-      if (pts.length < 2) return;
-      final p = Paint()
-        ..color = col
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeCap = StrokeCap.round;
-      final path = Path();
-      final dx = size.width / (pts.length - 1);
-      for (var i = 0; i < pts.length; i++) {
-        final x = i * dx;
-        final y = size.height - (pts[i] / max) * (size.height - 6) - 3;
-        if (i == 0) {
-          path.moveTo(x, y);
-        } else {
-          path.lineTo(x, y);
-        }
-      }
-      c.drawPath(path, p);
-    }
-    line(down, kGreen);
-    line(up, kAccent);
-  }
-
-  @override
-  bool shouldRepaint(covariant TrafficGraph old) {
-    // بنعيد الرسم بس لما الأرقام تتغير فعلاً، مش مع كل إعادة بناء للصفحة
-    if (old.down.length != down.length || old.up.length != up.length) return true;
-    for (var i = 0; i < down.length; i++) {
-      if (old.down[i] != down[i] || old.up[i] != up[i]) return true;
-    }
-    return false;
   }
 }
