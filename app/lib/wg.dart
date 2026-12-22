@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// لون WireGuard (أحمر) عشان يبان إنه وضع تاني مش SSH.
 const Color kWgAccent = Color(0xFFB02A2A);
 const Color kWgCard = Color(0xFF161616);
+const Color kRedSoft = Color(0xFF3A1515);
 
 /// ملف WireGuard محفوظ على الجهاز.
 ///
@@ -196,11 +197,18 @@ class _WgPageState extends State<WgPage> {
     String conf = '';
     if (pick == 'file') {
       try {
-        final f = await openFile(acceptedTypeGroups: [
-          const XTypeGroup(label: 'WireGuard', extensions: ['conf', 'txt', 'wg']),
-        ]);
-        if (f == null) return;
+        // مفيش فلتر امتدادات: أندرويد بيفلتر بالـ MIME، وملف .conf مالهوش MIME،
+        // فالفلتر كان بيخلي القايمة فاضية وميقدرش يختار. بنقبل أي ملف وبنتحقق من محتواه بعدين.
+        final f = await openFile();
+        if (f == null) {
+          if (mounted) await _msg('مفيش ملف اتختار. لو المتصفح/المنتقي فتح وقفل على طول، جرّب «ألصق الإعداد» بدل كده.');
+          return;
+        }
         conf = await f.readAsString();
+        if (conf.trim().isEmpty) {
+          if (mounted) await _msg('الملف اللي اتختار فاضي (${f.name}). جرّب ملف تاني أو الصق الإعداد.');
+          return;
+        }
       } catch (e) {
         if (mounted) await _msg('مقدرتش أقرا الملف: $e');
         return;
@@ -284,6 +292,8 @@ class _WgPageState extends State<WgPage> {
 
   @override
   Widget build(BuildContext c) {
+    final builtins = list.where((p) => p.builtin).toList();
+    final mine = list.where((p) => !p.builtin).toList();
     return CupertinoPageScaffold(
       backgroundColor: CupertinoColors.black,
       navigationBar: CupertinoNavigationBar(
@@ -308,14 +318,54 @@ class _WgPageState extends State<WgPage> {
               ),
             ]),
           ),
-          if (list.isEmpty)
+          if (builtins.isEmpty)
             Container(
               margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(color: kWgCard, borderRadius: BorderRadius.circular(14)),
-              child: const Text('مفيش ملفات لسه. اضغط + فوق وضيف ملف .conf.', style: TextStyle(fontSize: 13)),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: kRedSoft, borderRadius: BorderRadius.circular(14)),
+              child: const Text(
+                'البروفايل الجاهز مش موجود في النسخة دي — ملف الإعداد مش متضمّن في البناء. '
+                'ضيف ملف .conf بنفسك من + فوق، أو الصق الإعداد.',
+                style: TextStyle(fontSize: 12),
+              ),
+            )
+          else ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 10, 20, 4),
+              child: Text('جاهز من التطبيق — دوس عليه ووصّل', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: CupertinoColors.systemGrey)),
             ),
-          for (final p in list)
+            for (final p in builtins)
+              GestureDetector(
+                onTap: () => Navigator.pop(context, p),
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(color: kWgCard, borderRadius: BorderRadius.circular(14), border: Border.all(color: kWgAccent.withOpacity(.5))),
+                  child: Row(children: [
+                    const Icon(CupertinoIcons.checkmark_shield_fill, color: kWgAccent, size: 22),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                        const SizedBox(height: 2),
+                        Text(p.endpoint, textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+                      ]),
+                    ),
+                    const Text('توصيل', style: TextStyle(fontSize: 12, color: kWgAccent, fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 14, 20, 2),
+              child: Text('ملفاتك', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: CupertinoColors.systemGrey)),
+            ),
+            if (mine.isEmpty)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 4, 20, 0),
+                child: Text('مفيش ملفات من عندك — اضغط + فوق لو عندك إعداد تاني.', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+              ),
+          ],
+          for (final p in mine)
             GestureDetector(
               onTap: () => Navigator.pop(context, p),
               child: Container(

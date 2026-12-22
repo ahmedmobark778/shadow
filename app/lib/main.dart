@@ -607,7 +607,7 @@ class _ConnectPageState extends State<ConnectPage> {
   // رسم بياني حي للسرعة (آخر ~80 ثانية) + اختيار أسرع سيرفر تلقائياً
   final List<double> histDown = <double>[];
   final List<double> histUp = <double>[];
-  bool autoPick = true;
+  bool autoPick = false;   // مقفول لحد ما يثبت على شبكة ضعيفة
   List<WgProfile> wg = [];
   WgProfile? wgSel;
   bool wgMode = false;
@@ -636,7 +636,8 @@ class _ConnectPageState extends State<ConnectPage> {
     Api.prefGet('autoswitch').then((v) { if (mounted) setState(() => autoSwitch = v != '0'); });
     Api.prefGet('share').then((v) { if (mounted) setState(() => share = v == '1'); });
     Api.prefGet('bigbuf').then((v) { if (mounted) setState(() => bigBuf = v == '1'); });
-    Api.prefGet('autopick').then((v) { if (mounted) setState(() => autoPick = v != '0'); });
+    // مقفول افتراضياً: بيتفعّل بس لو المستخدم قال '1' بنفسه
+    Api.prefGet('autopick').then((v) { if (mounted) setState(() => autoPick = v == '1'); });
     ch.invokeMethod('hotspotIp').then((v) { if (mounted && v is String) setState(() => hotIp = v); }).catchError((_) => null);
     load().then((_) => _autoConnect());
     _sync();
@@ -646,7 +647,9 @@ class _ConnectPageState extends State<ConnectPage> {
     syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
     _checkNet();
     _loadWg();
-    netCheck = Timer.periodic(const Duration(seconds: 10), (_) => _checkNet());
+    // كل ٣٠ ثانية: كان كل ١٠ ثواني، وكل فحص بيعمل طلبين حقيقيين على الشبكة —
+    // على شبكة ضعيفة ده كان بيزاحم النفق نفسه
+    netCheck = Timer.periodic(const Duration(seconds: 30), (_) => _checkNet());
   }
 
   @override
@@ -679,14 +682,14 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   // زمن الوصول للسيرفر (TCP connect). null = مش متاح
-  Future<int?> _ping(Map c) async {
+  Future<int?> _ping(Map c, {Duration timeout = const Duration(seconds: 3)}) async {
     final viaProxy = '${c['mode'] ?? ''}'.contains('payload') && '${c['proxyHost'] ?? ''}'.isNotEmpty;
     final h = '${viaProxy ? c['proxyHost'] : (c['address'] ?? '')}';
     final p = int.tryParse('${viaProxy ? (c['proxyPort'] ?? 80) : (c['port'] ?? '')}') ?? 443;
     if (h.isEmpty) return null;
     final sw = Stopwatch()..start();
     try {
-      final s = await Socket.connect(h, p, timeout: const Duration(seconds: 3));
+      final s = await Socket.connect(h, p, timeout: timeout);
       sw.stop(); s.destroy();
       return sw.elapsedMilliseconds;
     } catch (_) { return null; }
@@ -982,6 +985,8 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _onConnected() async {
     _set(true);
     Api.cacheSet('last_cfg', cfg?['id']);
+    // آخر سيرفر اشتغل فعلاً — الاختيار التلقائي مش بيبدّله من غير سبب
+    if (cfg?['id'] != null) Api.prefSet('last_ok', '${cfg!['id']}');
     Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
   }
 
@@ -992,19 +997,28 @@ class _ConnectPageState extends State<ConnectPage> {
     // اختيار أسرع سيرفر: نقيس زمن الوصول لكل السيرفرات ونبدأ بالأسرع.
     // (المستخدم لسه يقدر يختار بنفسه من القايمة — ده بيوفر عليه الخطوة)
     if (!kLite && autoPick) {
-      final cand = configs.whereType<Map>().where((x) => '${x['link'] ?? ''}'.isNotEmpty).take(10).toList();
+      final cand = configs.whereType<Map>().where((x) => '${x['link'] ?? ''}'.isNotEmpty).take(5).toList();
       if (cand.length > 1) {
         if (mounted) setState(() => stage = 'بختار أسرع سيرفر...');
-        final pings = await Future.wait(cand.map(_ping));
+        // سقف واضح: ١.٥ ثانية للسيرفر، و٣ ثواني للمرحلة كلها. شبكة ضعيفة مش هتعلّق الاتصال.
+        final pings = await Future.wait(cand.map((c) => _ping(c, timeout: const Duration(milliseconds: 1500))))
+            .timeout(const Duration(seconds: 3), onTimeout: () => List<int?>.filled(cand.length, null));
         if (gen != connGen) return;
         var best = 0;
         for (var i = 1; i < pings.length; i++) {
           if ((pings[i] ?? 99999) < (pings[best] ?? 99999)) best = i;
         }
-        if ((pings[best] ?? 99999) < 99999 && '${cand[best]['id']}' != '${start['id']}') {
+        final curIdx = cand.indexWhere((x) => '${x['id']}' == '${start['id']}');
+        final curPing = curIdx >= 0 ? pings[curIdx] : null;
+        final lastOk = await Api.prefGet('last_ok');
+        final curIsLastOk = lastOk != null && '${start['id']}' == lastOk;
+        // بنبدّل بس لو: السيرفر الحالي رد، مش هو اللي اشتغل آخر مرة،
+        // والأسرع أحسن منه بـ٤٠ مللي ثانية على الأقل. غير كده نسيب اختياره.
+        final better = pings[best];
+        if (better != null && curPing != null && !curIsLastOk && better + 40 < curPing) {
           start = cand[best];
           if (mounted) setState(() => cfg = start);
-          await _log('info', 'اختيار تلقائي: ${start['name'] ?? start['address']} (${pings[best]} ms)');
+          await _log('info', 'اختيار تلقائي: ${start['name'] ?? start['address']} ($better ms بدل $curPing ms)');
         }
       }
     }
@@ -1146,7 +1160,12 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// بيقرأ حالة الشبكة الحقيقية: هل فيه شبكة أصلاً، هل النظام شايفها متصلة (validated)،
   /// وهل السيرفر بيرد فعلاً — وبعدين يقول للمستخدم يعمل إيه لو فيه مشكلة.
+  int netN = 0;
+
   Future<void> _checkNet() async {
+    // أثناء محاولة اتصال مش بنعمل فحوصات: بتزاحم النفق على نفس الشبكة
+    if (busy && !connected) return;
+    netN++;
     Map info = {};
     try { final r = await ch.invokeMethod('netInfo'); if (r is Map) info = r; } catch (_) {}
     final has = info['hasNetwork'] == true;
@@ -1180,6 +1199,10 @@ class _ConnectPageState extends State<ConnectPage> {
     }
     // العنوان اللي بيشوفه العالم: والنفق شغال ده عنوان الخروج مش عنوان الجهاز
     var ip = local;
+    // فحص الـ IP كل تانية مرة بس (كل دقيقة) — مش محتاجينه كل ٣٠ ثانية
+    if (netN % 2 == 1 && netIp.isNotEmpty) {
+      ip = netIp;
+    } else
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 4);
       final req = await c.getUrl(Uri.parse('https://api.ipify.org?format=json'));
@@ -4089,5 +4112,12 @@ class TrafficGraph extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant TrafficGraph old) => true;
+  bool shouldRepaint(covariant TrafficGraph old) {
+    // بنعيد الرسم بس لما الأرقام تتغير فعلاً، مش مع كل إعادة بناء للصفحة
+    if (old.down.length != down.length || old.up.length != up.length) return true;
+    for (var i = 0; i < down.length; i++) {
+      if (old.down[i] != down[i] || old.up[i] != up[i]) return true;
+    }
+    return false;
+  }
 }
