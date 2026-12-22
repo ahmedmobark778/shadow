@@ -213,6 +213,28 @@ jobs:
           ( cd "$SYMBOLS" && zip -q -r "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip" . )
           ls -l "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip"
 
+      # كوتة الـ artifacts على الريبو ده بتخلص (جرّبناها في بناء 96 وطلعت
+      # "Artifact storage quota has been hit")، والـ release بيتعمل له re-create كل بناء
+      # فبيمسح رموز اللي قبله. عشان كده بنحفظ نسخة دايمة في فرع symbols.
+      - name: Keep Dart symbols in the symbols branch
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
+        run: |
+          Z="symbols-build-${RUN}.zip"
+          [ -f "$GITHUB_WORKSPACE/$Z" ] || { echo "::warning::مفيش $Z — مش هحفظ رموز"; exit 0; }
+          rm -rf /tmp/symout
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${REPO}.git" /tmp/symout || exit 0
+          cd /tmp/symout
+          git checkout -q --orphan symbols 2>/dev/null || git checkout -q symbols
+          cp "$GITHUB_WORKSPACE/$Z" .
+          git add "$Z"
+          git -c user.name=ci -c user.email=ci@local commit -q -m "dart symbols for build ${RUN}" || exit 0
+          git push -q -f origin symbols || exit 0
+          echo "symbols saved on branch symbols as $Z"
+
       # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
       - name: Check APK is real and from this run
         run: |
