@@ -125,7 +125,58 @@ const MAX_APK = 200 * 1024 * 1024;
 const readMeta = () => { try { return JSON.parse(_fs.readFileSync(APK_META, 'utf8')) || {}; } catch { return {}; } };
 const writeMeta = m => { _fs.mkdirSync(PUB_DIR, { recursive: true }); _fs.writeFileSync(APK_META, JSON.stringify(m)); };
 
-let ghCheck = { at: 0, asset: null }, ghBusy = null;
+// ---------- جيت هاب: الريلز الحالية + تنزيل مباشر للعميل ----------
+// الـ workflow بيمسح الريلز ويعيد إنشاءها مع كل build، فالـ asset id اللي في الكاش
+// بيبقى مش موجود والتنزيل يرد 502 لحد ما الكاش يخلص. الكاش دلوقتي مربوط بالـ release
+// نفسه (id + updated_at) والـ asset (id + size)، وأي فشل في التنزيل = cache miss
+// بنسأل بعده جيت هاب من الأول، مش عطل.
+const GH_TTL = 5 * 60e3;
+let ghCheck = { at: 0, asset: null, releaseId: 0, releaseUpdated: '', build: 0, status: 0, error: '' }, ghBusy = null;
+const ghReset = () => { ghCheck = { at: 0, asset: null, releaseId: 0, releaseUpdated: '', build: 0, status: 0, error: '' }; };
+const ghHeaders = (accept = 'application/vnd.github+json') => ({
+  Authorization: `Bearer ${process.env.GH_TOKEN}`,
+  'User-Agent': 'shadow-tunnel',
+  Accept: accept,
+});
+const ghBuildOf = rel => +((/build\s*(\d+)/i.exec((rel && (rel.name || rel.tag_name)) || '') || [])[1] || 0);
+const ghPick = rel => (rel && (rel.assets || []).find(a => /\.apk$/i.test(a.name))) || null;
+
+// بيجيب الريلز الحالية من جيت هاب. بيجرّب التاج "latest" الأول، ولو مش موجود
+// (الريلز اتمسح ولسه ما اتعملش، أو بقى draft) بياخد أحدث ريلز فيه APK.
+async function ghFetchRelease() {
+  const repo = process.env.GH_REPO, tok = process.env.GH_TOKEN;
+  if (!repo || !tok) { const e = new Error('GH_REPO/GH_TOKEN مش مضبوطين'); e.status = 0; throw e; }
+  const base = `https://api.github.com/repos/${repo}/releases`;
+  const r = await fetch(`${base}/tags/latest`, { headers: ghHeaders(), redirect: 'follow' });
+  if (r.ok) {
+    const rel = await r.json();
+    return { releaseId: rel.id, releaseUpdated: rel.updated_at || rel.published_at || '', build: ghBuildOf(rel), asset: ghPick(rel), via: 'tag' };
+  }
+  const firstStatus = r.status;
+  const list = await fetch(`${base}?per_page=10`, { headers: ghHeaders(), redirect: 'follow' });
+  if (!list.ok) {
+    const lt = await list.text().catch(() => '');
+    const e = new Error(`github ${list.status}${lt ? ' ' + lt.slice(0, 120) : ''}`);
+    e.status = list.status; e.firstStatus = firstStatus; throw e;
+  }
+  const rels = await list.json();
+  const rel = (rels || []).find(x => ghPick(x));
+  if (!rel) { const e = new Error(`github ${firstStatus} · مفيش ريلز فيه APK`); e.status = firstStatus || 404; throw e; }
+  return { releaseId: rel.id, releaseUpdated: rel.updated_at || rel.published_at || '', build: ghBuildOf(rel), asset: ghPick(rel), via: 'list' };
+}
+
+// بيرجع الـ asset الحالي. force = اسأل جيت هاب من الأول من غير كاش.
+async function currentAsset(force) {
+  if (!force && ghCheck.asset && Date.now() - ghCheck.at < GH_TTL) return ghCheck.asset;
+  try {
+    const r = await ghFetchRelease();
+    ghCheck = { at: Date.now(), asset: r.asset, releaseId: r.releaseId, releaseUpdated: r.releaseUpdated, build: r.build, status: 200, error: '', via: r.via };
+    return r.asset;
+  } catch (e) {
+    ghCheck = { ...ghCheck, at: Date.now(), status: e.status || 0, error: e.message };
+    throw e;
+  }
+}
 
 async function syncApkFromGithub() {
   const repo = process.env.GH_REPO, tok = process.env.GH_TOKEN;
@@ -133,24 +184,18 @@ async function syncApkFromGithub() {
   // ملف مرفوع من لوحة الأدمن ليه الأولوية دايماً، ومفيش حاجة تغلبه
   const cur = readMeta();
   if (cur.source === 'upload' && _fs.existsSync(APK_FILE)) return;
-  const H = { Authorization: `Bearer ${tok}`, 'User-Agent': 'shadow-tunnel', Accept: 'application/vnd.github+json' };
-  if (Date.now() - ghCheck.at > 5 * 60e3 || !ghCheck.asset) {
-    const r = await fetch(`https://api.github.com/repos/${repo}/releases/tags/latest`, { headers: H });
-    if (!r.ok) throw new Error('github ' + r.status);
-    const rel = await r.json();
-    ghCheck = { at: Date.now(), build: +((/build\s*(\d+)/i.exec(rel.name || '') || [])[1] || 0), asset: (rel.assets || []).find(a => /\.apk$/i.test(a.name)) || null };
-  }
-  const a = ghCheck.asset; if (!a) throw new Error('no apk in latest release');
+  const a = await currentAsset(false);
+  if (!a) throw new Error('no apk in latest release');
   const meta = readMeta();
-  if (meta.id === a.id && meta.source === 'github') {
+  // المفتاح بقى (release + asset + size): لو الريلز اتعملها recreate، المفتاح بيتغير وبنحدّث.
+  if (meta.source === 'github' && meta.id === a.id && meta.size === a.size && meta.releaseId === ghCheck.releaseId) {
     if ((meta.build || 0) !== (ghCheck.build || 0)) { meta.build = ghCheck.build || 0; writeMeta(meta); }
     return;
   }
-  // مش بننزّل الـ APK على ديسك السيرفر: مساحته 82 ميجا والكونتينر مساحته محدودة،
-  // وكانت بتفشل بـ ENOSPC فصفحة التحميل تفضل 404. بنحفظ بيانات الإصدار بس،
-  // والملف بيتبعت للعميل مباشرة من جيت هاب وقت ما يطلبه.
-  _fs.mkdirSync(PUB_DIR, { recursive: true });
-  writeMeta({ id: a.id, size: a.size, updated: a.updated_at, build: ghCheck.build || 0, source: 'github' });
+  // مش بننزّل الـ APK على ديسك السيرفر: الكونتينر مساحته محدودة والملف ~150 ميجا.
+  // بنحفظ بيانات الإصدار بس، والملف بيتبعت للعميل من جيت هاب وقت ما يطلبه.
+  try { _fs.mkdirSync(PUB_DIR, { recursive: true }); } catch (e) { console.log('[meta] مجلد عام غير قابل للكتابة:', e.message); }
+  writeMeta({ id: a.id, size: a.size, updated: a.updated_at, build: ghCheck.build || 0, releaseId: ghCheck.releaseId, source: 'github' });
 }
 const ensureApk = () => (ghBusy ||= syncApkFromGithub().finally(() => { ghBusy = null; }));
 
@@ -170,33 +215,73 @@ app.get('/api/app-version', async (req, res) => {
   res.json({ ...apkInfo(), url: '/download' });
 });
 
-app.get('/download', async (req, res) => {
+// محاولة تنزيل الـ asset وتمريره للعميل. بترجع {ok:true} لو السطريم بدأ،
+// أو {ok:false, status, msg} لو جيت هاب رفض قبل ما نكتب أي حاجة في الرد.
+async function ghStreamAsset(asset, url, res) {
+  const r = await fetch(url, { headers: ghHeaders('application/octet-stream'), redirect: 'follow' });
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    return { ok: false, status: r.status, msg: txt.slice(0, 160) };
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="Shadow-Tunnel.apk"');
+  const len = r.headers.get('content-length') || asset.size;
+  if (len) res.setHeader('Content-Length', String(len));
+  Readable.fromWeb(r.body).pipe(res);
+  return { ok: true };
+}
+
+const serveApk = async (req, res) => {
   try { await ensureApk(); } catch (e) { console.log('[apk]', e.message); }
   if (_fs.existsSync(APK_FILE)) {
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     return res.download(APK_FILE, 'Shadow-Tunnel.apk');
   }
-  const m = readMeta();
-  if (m.source !== 'github' || !ghCheck.asset || !process.env.GH_TOKEN) {
+  if (!process.env.GH_TOKEN || !process.env.GH_REPO) {
     return res.status(404).type('text').send('ملف التطبيق لسه مش مرفوع على السيرفر.');
   }
-  try {
-    const r = await fetch(ghCheck.asset.url, {
-      headers: { Authorization: `Bearer ${process.env.GH_TOKEN}`, 'User-Agent': 'shadow-tunnel', Accept: 'application/octet-stream' },
-      redirect: 'follow',
-    });
-    if (!r.ok) throw new Error('github ' + r.status);
-    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="Shadow-Tunnel.apk"');
-    const len = r.headers.get('content-length') || m.size;
-    if (len) res.setHeader('Content-Length', String(len));
-    Readable.fromWeb(r.body).pipe(res);
-  } catch (e) {
-    console.log('[apk] تنزيل مباشر فشل:', e.message);
-    res.status(502).type('text').send('مقدرتش أجيب الملف من جيت هاب دلوقتي.');
+  // محاولة 1 بالكاش، محاولة 2 بعد ما ننسى الكاش ونسأل جيت هاب من الأول.
+  // يعني asset قديم بقى cache miss، مش عطل.
+  const tries = [];
+  const seen = { release: null, asset: null };
+  const snap = () => {
+    seen.release = { id: ghCheck.releaseId, updated: ghCheck.releaseUpdated, build: ghCheck.build, via: ghCheck.via, status: ghCheck.status, error: ghCheck.error };
+    seen.asset = ghCheck.asset ? { id: ghCheck.asset.id, size: ghCheck.asset.size, updated: ghCheck.asset.updated_at } : null;
+  };
+  for (let i = 0; i < 2; i++) {
+    let asset;
+    try { asset = await currentAsset(i > 0); }
+    catch (e) {
+      tries.push({ step: 'release', attempt: i + 1, status: e.status || 0, msg: e.message });
+      snap(); ghReset();
+      continue;
+    }
+    if (!asset) {
+      tries.push({ step: 'release', attempt: i + 1, status: 0, msg: 'no apk asset in release' });
+      snap(); ghReset();
+      continue;
+    }
+    for (const url of [asset.url, asset.browser_download_url].filter(Boolean)) {
+      let r;
+      try { r = await ghStreamAsset(asset, url, res); }
+      catch (e) { r = { ok: false, status: 0, msg: e.message }; }
+      if (r.ok) return;
+      tries.push({ step: 'download', attempt: i + 1, status: r.status, msg: r.msg, assetId: asset.id, size: asset.size, via: /api\.github\.com/.test(url) ? 'api' : 'browser' });
+    }
+    snap(); ghReset();
   }
-});
-
+  // الحالة اللي بتهم اللي بيقرا: رد جيت هاب على الـ API نفسه (مش على رابط المتصفح).
+  const primary = tries.find(t => t.step === 'download' && t.via === 'api') || tries[tries.length - 1] || {};
+  const status = primary.status || ghCheck.status || 0;
+  const diag = JSON.stringify({
+    status, tries,
+    release: seen.release, asset: seen.asset,
+  });
+  console.log('[apk] تنزيل مباشر فشل:', diag);
+  res.status(502).set('X-Apk-Diag', diag.slice(0, 950)).type('text')
+    .send(`مقدرتش أجيب الملف من جيت هاب دلوقتي. (github ${status || '?'}${primary.step === 'download' ? ' · asset' : ' · release'})`);
+};
+app.get('/download', async (req, res) => serveApk(req, res));
 app.get('/get', (req, res) => {
   let size = '', date = '';
   const ai = apkInfo(); const ver = ai.build; const vname = ai.version;
