@@ -3,7 +3,7 @@ import 'dart:convert';
 /// بيفكّ لينك vless:// vmess:// trojan:// ssh:// لحقول الكونفج. الحقول الناقصة بتفضل فاضية.
 /// بيستخرج اللينك من أي نص ملزوق، ومبيعتمدش على Uri.parse (اللي بيفشل مع الإيموجي والرموز الغريبة).
 Map<String, String>? parseConfigLink(String text) {
-  final m = RegExp(r'(vless|vmess|trojan|ssh)://[^\r\n]+', unicode: true).firstMatch(text.trim());
+  final m = RegExp(r'(vless|vmess|trojan|ssh|ss)://[^\r\n]+', unicode: true).firstMatch(text.trim());
   if (m == null) return null;
   var raw = m.group(0)!.trim();
   // الجزء اللي قبل # مينفعش يكون فيه مسافات (يعني اللينك خلص). الاسم بعد # ممكن يكون فيه مسافات.
@@ -13,6 +13,47 @@ Map<String, String>? parseConfigLink(String text) {
   String dec(String x) { try { return Uri.decodeComponent(x); } catch (_) { return x; } }
   try {
     final scheme = raw.substring(0, raw.indexOf('://'));
+    if (scheme == 'ss') {
+      // Shadowsocks — الشكلين المدعومين:
+      //   ss://BASE64(method:password)@host:port?plugin=...#tag   (SIP002)
+      //   ss://BASE64(method:password@host:port)#tag              (القديم)
+      // وفي الحالتين ممكن الجزء الأول يبقى نص عادي مش base64.
+      String unb64(String x) {
+        var t = x.trim().replaceAll('-', '+').replaceAll('_', '/');
+        while (t.length % 4 != 0) { t += '='; }
+        try { return utf8.decode(base64.decode(t)); } catch (_) { return x; }
+      }
+      final body = raw.substring(raw.indexOf('://') + 3);
+      final fragS = body.contains('#') ? dec(body.substring(body.indexOf('#') + 1)) : '';
+      final coreS = body.split('#').first.split('?').first;
+      final qS = body.contains('?') ? body.substring(body.indexOf('?') + 1).split('#').first : '';
+      String method = '', pass = '', hostS = '', portS = '';
+      final atS = coreS.lastIndexOf('@');
+      if (atS > 0) {
+        var ui = coreS.substring(0, atS);
+        if (!ui.contains(':')) ui = unb64(ui);          // SIP002: base64
+        if (!ui.contains(':')) ui = dec(ui);
+        method = ui.contains(':') ? ui.substring(0, ui.indexOf(':')) : ui;
+        pass = ui.contains(':') ? ui.substring(ui.indexOf(':') + 1) : '';
+        final hpS = coreS.substring(atS + 1);
+        hostS = hpS.contains(':') ? hpS.substring(0, hpS.lastIndexOf(':')) : hpS;
+        portS = hpS.contains(':') ? hpS.substring(hpS.lastIndexOf(':') + 1) : '8388';
+      } else {
+        final dS = unb64(coreS);
+        method = dS.contains(':') ? dS.substring(0, dS.indexOf(':')) : '';
+        final rS = dS.contains(':') ? dS.substring(dS.indexOf(':') + 1) : '';
+        pass = rS.contains('@') ? rS.substring(0, rS.indexOf('@')) : rS;
+        final hpS = rS.contains('@') ? rS.substring(rS.indexOf('@') + 1) : '';
+        hostS = hpS.contains(':') ? hpS.substring(0, hpS.lastIndexOf(':')) : hpS;
+        portS = hpS.contains(':') ? hpS.substring(hpS.lastIndexOf(':') + 1) : '8388';
+      }
+      if (hostS.isEmpty || method.isEmpty) return null;
+      return {
+        'protocol': 'ss', 'name': fragS.isNotEmpty ? fragS : hostS, 'address': hostS,
+        'port': portS.isNotEmpty ? portS : '8388', 'method': method, 'password': pass,
+        'plugin': qS.contains('plugin=') ? dec(qS.substring(qS.indexOf('plugin=') + 7).split('&').first) : '',
+      };
+    }
     if (scheme == 'vmess') {
       var b = raw.substring(8).split('#').first.replaceAll('-', '+').replaceAll('_', '/');
       while (b.length % 4 != 0) { b += '='; }

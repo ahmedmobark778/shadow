@@ -11,6 +11,7 @@ object LinkParser {
 
     fun toXrayConfig(link: String, dns: String = "1.1.1.1"): String {
         val outbound = when {
+            link.startsWith("ss://") -> shadowsocks(link)
             link.startsWith("vmess://") -> vmess(link)
             link.startsWith("vless://") -> uriBased(link, "vless")
             link.startsWith("trojan://") -> uriBased(link, "trojan")
@@ -82,6 +83,39 @@ object LinkParser {
         var t = s.trim().replace('-', '+').replace('_', '/')
         if (t.length % 4 != 0) t += "=".repeat(4 - t.length % 4)
         return String(Base64.decode(t, Base64.DEFAULT), Charsets.UTF_8)
+    }
+
+    // Shadowsocks: Xray بيدعمها أصلاً، الناقص كان قراءة اللينك بس.
+    // الشكلين المدعومين:
+    //   ss://BASE64(method:password)@host:port#tag      (SIP002)
+    //   ss://BASE64(method:password@host:port)#tag      (القديم)
+    private fun shadowsocks(link: String): JSONObject {
+        val body = link.removePrefix("ss://")
+        val core = body.substringBefore('#').substringBefore('?')
+        var method = ""; var pass = ""; var host = ""; var port = "8388"
+        val at = core.lastIndexOf('@')
+        if (at > 0) {
+            val ui = b64decode(core.substring(0, at))
+            method = ui.substringBefore(':')
+            pass = ui.substringAfter(':', "")
+            val hp = core.substring(at + 1)
+            host = hp.substringBeforeLast(':', hp)
+            port = hp.substringAfterLast(':', "8388")
+        } else {
+            val dec = b64decode(core)
+            method = dec.substringBefore(':')
+            pass = dec.substringAfter(':', "").substringBefore('@')
+            val hp = dec.substringAfter('@', "")
+            host = hp.substringBeforeLast(':', hp)
+            port = hp.substringAfterLast(':', "8388")
+        }
+        if (host.isBlank() || method.isBlank()) throw IllegalArgumentException("لينك Shadowsocks ناقص — لازم يكون فيه النوع والباسورد والسيرفر")
+        val settings = JSONObject().put("servers", JSONArray().put(JSONObject()
+            .put("address", host)
+            .put("port", port.filter { it.isDigit() }.toIntOrNull() ?: 8388)
+            .put("method", method)
+            .put("password", pass)))
+        return JSONObject().put("protocol", "shadowsocks").put("settings", settings)
     }
 
     private fun vmess(link: String): JSONObject {
