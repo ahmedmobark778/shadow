@@ -83,13 +83,23 @@ Map<String, String>? parseConfigLink(String text) {
       return {
         'protocol': 'ssh', 'name': frag.isNotEmpty ? frag : host, 'address': host, 'port': port.isNotEmpty ? port : '22',
         'sshUser': dec(u), 'sshPass': dec(pw),
-        'mode': g(['mode'], 'ssl'), 'sni': g(['sni']), 'payload': g(['payload']),
+        // الوضع الافتراضي حسب البورت، مش SSL دايماً:
+        // لينك ssh:// من غير ?mode= على بورت 22 كان بياخد SSL، فالمصافحة بتروح
+        // لبورت SSH وبتفشل على طول — وده اللي كان بيخلّي "SSL مش بيتصل".
+        'mode': g(['mode'], _defaultSshMode(port)), 'sni': g(['sni']), 'payload': g(['payload']),
         'proxyHost': px.contains(':') ? px.substring(0, px.lastIndexOf(':')) : '',
         'proxyPort': px.contains(':') ? px.substring(px.lastIndexOf(':') + 1) : '80',
       };
     }
   } catch (_) {}
   return null;
+}
+
+/// الوضع الافتراضي للينك SSH اللي مش محدد وضع: 443 وأخواته SSL، وغير كده مباشر.
+String _defaultSshMode(String port) {
+  const tlsPorts = {'443', '8443', '2053', '2083', '2087', '2096'};
+  final p = port.trim();
+  return tlsPorts.contains(p) ? 'ssl' : 'direct';
 }
 
 /// أسماء الحقول الناقصة (بالعربي) عشان تتعرض بعد الاستيراد
