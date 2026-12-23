@@ -135,7 +135,10 @@ class SshEngine(
                 s.setConfig("compression_level", "6")
             }
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
-            s.setServerAliveCountMax(4)
+            // العدّاد مفتوح: سيرفرات SSH المجانية كتير مش بترد على keepalive@jcraft.com،
+            // وJSch بيقفل الجلسة لوحده لما العدّاد يوصل للحد (كان بيقطع كل ~200 ثانية).
+            // مطابق لفرع fix/site — الجلسة الميتة بتتكشف من الفحص الحقيقي، مش من عدّاد.
+            s.setServerAliveCountMax(Int.MAX_VALUE)
             s.connect(25000)
             session = s
         } catch (e: Throwable) {
