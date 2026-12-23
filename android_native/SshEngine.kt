@@ -795,7 +795,9 @@ class SshEngine(
     }
 
     private fun poolFor(s: Session, srv: String): Array<DnsConn> =
-        dnsPools.getOrPut(srv) { Array(2) { DnsConn(s, srv) } }
+        // ٤ قنوات مش ٢: كل قناة بتسلسل استعلاماتها، ولما قناة تعلّق (السيرفر ساكت)
+        // كانت التانية لوحدها بتحمل كل الـ DNS. ٤ بتقلل الاصطفاف من غير ما نفتح قنوات كتير.
+        dnsPools.getOrPut(srv) { Array(4) { DnsConn(s, srv) } }
 
     // بيحل الاسم لـ IPv4 من خلال النفق. null = فشل (وساعتها بنسيب السيرفر يحله زي الأول)
     private fun resolveViaTunnel(s: Session, name: String): String? {
@@ -823,7 +825,9 @@ class SshEngine(
                 }
             }
             if (dnsNeg.size > 2000) dnsNeg.clear()
-            dnsNeg[name] = System.currentTimeMillis() + 30_000L   // فشل: منعيدش خلال 30 ثانية
+            // ٨ ثواني مش ٣٠: فشل واحد كان بيقفل الاسم نص دقيقة كاملة، فموقع بيبان
+            // "مش بيفتح" حتى بعد ما الـ DNS رجع. ٨ كفاية عشان ما نزنّش على سيرفر تعبان.
+            dnsNeg[name] = System.currentTimeMillis() + 8_000L
             dnsFail++
             return null
         }
