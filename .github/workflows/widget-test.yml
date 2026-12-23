@@ -1,0 +1,30 @@
+name: Widget tests (no emulator)
+# فحص سريع من غير محاكي: التطبيق بيتبني، شاشة الدخول بتترسم، والـ WireGuard
+# مقفول على غير الأدمن. مش بينشر أي حاجة ومش بيوقف بناء النسخة.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+jobs:
+  widget:
+    name: flutter test (no emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: flutter test
+        run: |
+          set -e
+          cd app
+          flutter pub get
+          flutter test --reporter expanded 2>&1 | tee /tmp/test.log
