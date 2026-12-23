@@ -944,14 +944,16 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<String?> _tryConnect(Map c, String link, String label, int gen) async {
     if (mounted) setState(() => stage = label);
     final name = '${c['name'] ?? c['address']}';
+    final args = <String, dynamic>{
+      'link': link,
+      'dns': await Api.prefGet('dns'),
+      'reconnect': reconnect,
+      'compress': (await Api.prefGet('compress')) != '0',
+      'tdns': (await Api.prefGet('tdns')) != '0',
+    };
+    bool busyMsg(String m) => m.contains('محاولة اتصال شغالة') || m.contains('BUSY');
     try {
-      await ch.invokeMethod('connect', {
-        'link': link,
-        'dns': await Api.prefGet('dns'),
-        'reconnect': reconnect,
-        'compress': (await Api.prefGet('compress')) != '0',
-        'tdns': (await Api.prefGet('tdns')) != '0',
-      }).timeout(const Duration(seconds: 200));
+      await ch.invokeMethod('connect', args).timeout(const Duration(seconds: 200));
       if (gen != connGen) return '__CANCELLED__';
       await _log('info', 'تم الاتصال ($label) — $name');
       return null;
@@ -963,7 +965,32 @@ class _ConnectPageState extends State<ConnectPage> {
       return 'المحاولة علّقت أكتر من ٣ دقايق، قفلتها وبجرّب غيرها.';
     } on PlatformException catch (e) {
       if (gen != connGen) return '__CANCELLED__';
-      final m = e.message ?? 'خطأ غير معروف';
+      var m = e.message ?? 'خطأ غير معروف';
+      // "في محاولة اتصال شغالة" مش فشل اتصال: المحاولة اللي قبلها لسه بتقفل عند الخدمة.
+      // قبل كده كنا بنسجّلها فشل أحمر وبنحسبها محاولة جديدة، والخدمة كانت بترفضها
+      // (ده اللي كان بيطلع في السجل: فشل — 300 اتصالات: في محاولة شغالة بالفعل).
+      if (busyMsg(m)) {
+        for (var i = 0; i < 6; i++) {
+          await Future.delayed(const Duration(milliseconds: 800));
+          if (gen != connGen) return '__CANCELLED__';
+          try {
+            await ch.invokeMethod('connect', args).timeout(const Duration(seconds: 200));
+            if (gen != connGen) return '__CANCELLED__';
+            await _log('info', 'تم الاتصال ($label) — $name');
+            return null;
+          } on PlatformException catch (e2) {
+            m = e2.message ?? m;
+            if (!busyMsg(m)) break;
+          } on TimeoutException {
+            if (gen != connGen) return '__CANCELLED__';
+            try { await ch.invokeMethod('disconnect'); } catch (_) {}
+            return 'المحاولة علّقت أكتر من ٣ دقايق، قفلتها وبجرّب غيرها.';
+          }
+        }
+        if (gen != connGen) return '__CANCELLED__';
+        await _log('warn', 'المحاولة اللي قبلها لسه بتقفل — $label ($name)');
+        return 'في محاولة اتصال شغالة بالفعل. استنى تخلص أو الغيها الأول.';
+      }
       await _log('error', 'فشل ($label) — $name: $m');
       return m;
     } catch (e) {

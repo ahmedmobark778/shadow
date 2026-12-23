@@ -762,6 +762,7 @@ class SshEngine(
 
         // الاستعلامات على نفس القناة بتتسلسل (TCP/DNS مفيش فيه pipelining مضمون على كل السيرفرات)
         fun query(q: ByteArray): String? = synchronized(lock) {
+            var watchdog: java.util.Timer? = null
             try {
                 if (ch?.isConnected != true) open()
                 val o = rout ?: return null
@@ -770,12 +771,24 @@ class SshEngine(
                 framed[0] = (q.size shr 8).toByte(); framed[1] = (q.size and 0xff).toByte()
                 System.arraycopy(q, 0, framed, 2, q.size)
                 o.write(framed); o.flush()
+                // مهلة قراءة: قناة مفتوحة والسيرفر ساكت كانت بتخلّي الاستعلام يعلّق للأبد
+                // (JSch ملهاش read timeout). القناة الواحدة المعلّقة كانت بتقفل نص الـ DNS،
+                // فالتطبيقات تشوف "متصل ومفيش نت". بعد ٤ ثواني بنقفل القناة، القراءة تفك، ونجرّب تاني.
+                watchdog = java.util.Timer(true).apply {
+                    schedule(object : java.util.TimerTask() {
+                        override fun run() { try { close() } catch (_: Throwable) {} }
+                    }, 4000)
+                }
                 val lb = readN(i, 2)
+                watchdog.cancel()
                 val len = ((lb[0].toInt() and 0xff) shl 8) or (lb[1].toInt() and 0xff)
-                if (len <= 0 || len > 4096) { close(); return null }
-                return parseDnsA(readN(i, len))
+                if (len <= 0 || len > 4096) { watchdog.cancel(); close(); return null }
+                val body = readN(i, len)
+                watchdog.cancel()
+                return parseDnsA(body)
             } catch (_: Throwable) {
-                close()   // القناة اتقطعت: المرة الجاية بتتفتح من جديد
+                try { watchdog?.cancel() } catch (_: Throwable) {}
+                close()   // القناة اتقطعت (أو عدّت المهلة): المرة الجاية بتتفتح من جديد
                 return null
             }
         }
