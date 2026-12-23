@@ -41,6 +41,23 @@ void main() async {
     Api.token = null; Api.user = null; Api.save();
     rootNav.currentState?.pushAndRemoveUntil(CupertinoPageRoute(builder: (_) => const LoginPage()), (_) => false);
   };
+  // أي استثناء وقت بناء شاشة كان بيعرض مستطيل رمادي فاضي في النسخة الريليز،
+  // ومحدش يعرف إيه اللي حصل. دلوقتي بيقول للمستخدم حاجة مفهومة، وبيتسجل في
+  // سجل الأخطاء عشان يبعته للإدارة ويتصلح.
+  ErrorWidget.builder = (d) {
+    try { Logbook.add('error', 'ui', 'خطأ في بناء شاشة: ${d.exception}'); } catch (_) {}
+    return Container(
+      color: const Color(0xFF1C1C1E),
+      padding: const EdgeInsets.all(22),
+      alignment: Alignment.center,
+      child: const Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Text('حصل خطأ في الشاشة دي', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        SizedBox(height: 8),
+        Text('الشاشة مش قادرة تترسم. افتح «سجل الأخطاء» وابعت آخر سطر للإدارة عشان يتصلح.',
+            textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+      ]),
+    );
+  };
   runApp(const ShadowApp());
 }
 

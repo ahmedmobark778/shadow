@@ -35,7 +35,11 @@ class WgProfile {
   String get dns => _field('DNS');
 
   String _field(String key) {
-    final m = RegExp('(?im)^\\s*$key\\s*=\\s*(.+?)\\s*\$').firstMatch(conf);
+    // ملاحظة: Dart مش بيفهم (?im) جوه النمط — لازم Flags كباراميترز.
+    // قبل كده السطر ده كان بيرمي FormatException وقت بناء صفحة WireGuard،
+    // فالنسخة الريليز كانت بتعرض مستطيل رمادي فاضي بدل الصفحة.
+    final m = RegExp('^\\s*$key\\s*=\\s*(.+?)\\s*\$', multiLine: true, caseSensitive: false)
+        .firstMatch(conf);
     if (m == null) return '';
     final v = m.group(1)!.trim();
     // AllowedIPs و Address ممكن يكونوا قايمة مفصولة بفواصل — بنعرض أول عنصر

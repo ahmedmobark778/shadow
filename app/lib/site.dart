@@ -268,7 +268,7 @@ class _SitePageState extends State<SitePage> {
     final lines = raw.split(RegExp(r'[\r\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     String? host;
     // 1) اللي مكتوب جنب Host / IP / Server هو الأدق (صفحة الحساب بتكتبه كده)
-    final lm = RegExp(r'(?i)\b(?:host|hostname|ip|server)\b\s*[:\-]?\s*((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,})').firstMatch(raw);
+    final lm = RegExp(r'\b(?:host|hostname|ip|server)\b\s*[:\-]?\s*((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,})', caseSensitive: false).firstMatch(raw);
     if (lm != null) host = lm.group(1);
     // 2) أول IP في الصفحة
     if (host == null) {
@@ -317,11 +317,11 @@ class _SitePageState extends State<SitePage> {
     // سطر قصير زي «Port: 80» هو الأدق (مقالات الموقع فيها كلام كتير عن البورتات)
     for (final l in lines) {
       if (l.length > 30) continue;
-      final m = RegExp(r'(?i)^(?:ssh\s*|ws\s*)?port\s*[:=\-]?\s*(\d{2,5})$').firstMatch(l);
+      final m = RegExp(r'^(?:ssh\s*|ws\s*)?port\s*[:=\-]?\s*(\d{2,5})$', caseSensitive: false).firstMatch(l);
       if (m != null) { port = int.parse(m.group(1)!); break; }
     }
     if (port == (ws ? 80 : 443)) {
-      final pm = RegExp(r'(?i)\bport\b[^0-9]{0,8}(\d{2,5})').firstMatch(raw);
+      final pm = RegExp(r'\bport\b[^0-9]{0,8}(\d{2,5})', caseSensitive: false).firstMatch(raw);
       if (pm != null) port = int.parse(pm.group(1)!);
     }
     // مفيش اختراع باسورد من اليوزر: اللي مش موجود في الصفحة بيفضل فاضي والمستخدم يكتبه
