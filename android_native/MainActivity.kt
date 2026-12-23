@@ -214,7 +214,33 @@ class MainActivity : FlutterActivity() {
         } else begin(link, apps, dns, result)
     }
 
+    /// الخلفية: من غير إذن الإشعارات (أندرويد 13+) إشعار النفق ما بيظهرش،
+    /// وده اللي بيخلّي المستخدم حاسس إن مفيش حاجة شغالة في الخلفية.
+    /// ومن غير استثناء البطارية، الشركات (شاومي/سامسونج/أوبو) بتقتل النفق لما الشاشة تقفل.
+    /// بنسأل مرة واحدة بس، ولو رفض ما بنزنّش عليه كل مرة.
+    private fun ensureBackgroundPermissions() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 200)
+            }
+        } catch (_: Throwable) {}
+        try {
+            val prefs = getSharedPreferences("shadow", MODE_PRIVATE)
+            if (Build.VERSION.SDK_INT >= 23 && !prefs.getBoolean("asked_battery", false)) {
+                val pm = getSystemService(android.os.PowerManager::class.java)
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                    prefs.edit().putBoolean("asked_battery", true).apply()
+                    startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:$packageName")))
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
     private fun begin(link: String, apps: Array<String>?, dns: String?, result: MethodChannel.Result) {
+        // قبل ما نشغّل النفق: إذن الإشعارات واستثناء البطارية، وإلا الاتصال بيموت في الخلفية
+        ensureBackgroundPermissions()
         // نفق VPN واحد بس في نفس الوقت: لو WireGuard شغال بنقفله قبل نفق SSH
         if (WgEngine.running) WgEngine.disconnect()
         // محاولة تانية وإحنا لسه بنحاول: منبدأش واحدة تانية في ضهره.

@@ -552,7 +552,8 @@ class ShadowVpnService : VpnService() {
         val pi = PendingIntent.getActivity(this, 0, packageManager.getLaunchIntentForPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE)
         val n = builder.setContentTitle("Shadow Tunnel Plus")
-            .setContentText("متصل").setSmallIcon(android.R.drawable.ic_lock_lock).setContentIntent(pi).build()
+            .setContentText("النفق شغال في الخلفية").setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentIntent(pi).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
     }
