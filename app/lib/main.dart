@@ -2647,6 +2647,7 @@ class _ConfigsTabState extends State<ConfigsTab> {
     'uuid': 'UUID / كلمة السر', 'host': 'الهوست (شركة)', 'sni': 'SNI', 'path': 'Path', 'network': 'ws / tcp / grpc',
     'security': 'tls / none (فاضي = تلقائي حسب البورت)', 'headerType': 'http لو payload على tcp (اختياري)',
     'serverId': 'serverId (اختياري)', 'sshUser': 'يوزر SSH', 'sshPass': 'باسورد SSH',
+    'method': 'طريقة التشفير (Shadowsocks: aes-256-gcm …)', 'password': 'باسورد Shadowsocks',
     'payload': 'Payload — التوكنات: [crlf] [host] [port] [sni] [ua] [random] [method] [protocol] [ws] [split] — مثال: GET / HTTP/1.1[crlf]Host: [sni][crlf]Upgrade: websocket[crlf][crlf]', 'proxyHost': 'هوست نفق البروكسي', 'proxyPort': 'بورت البروكسي (مثال 80)',
   };
 
@@ -2666,6 +2667,8 @@ class _ConfigsTabState extends State<ConfigsTab> {
   static const _configKeys = [
     'name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security',
     'headerType', 'serverId', 'sshUser', 'sshPass', 'payload', 'proxyHost', 'proxyPort',
+    // Shadowsocks: من غيرهم الكونفج بيتبعت من غير باسورد، وXray مش بيقدر يتصل
+    'method', 'password',
     'category', 'mode', 'enabled',
   ];
 
@@ -2822,7 +2825,8 @@ class _ConfigsTabState extends State<ConfigsTab> {
     final ssh = type == 'ssh';
     final allKeys = ssh
         ? ['name', 'address', 'port', 'sshUser', 'sshPass', 'sni', 'payload', 'proxyHost', 'proxyPort']
-        : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType'];
+        : ['name', 'protocol', 'address', 'port', 'uuid', 'host', 'sni', 'path', 'network', 'security', 'headerType',
+           'method', 'password'];
     final defs = {'port': ssh ? '22' : '443', 'protocol': 'vless', 'path': '/', 'network': 'ws', 'proxyPort': '80'};
     // القيم اللي الخانات بتبدأ بيها: من اللينك المستورد، أو من الملف اللي بنعدّله
     final cur = <String, String>{...init};
@@ -2895,7 +2899,7 @@ class _ConfigsTabState extends State<ConfigsTab> {
     final c = TextEditingController();
     final ok = await showCupertinoDialog<bool>(context: context, builder: (d) => CupertinoAlertDialog(
       title: const Text('استيراد لينك'),
-      content: Padding(padding: const EdgeInsets.only(top: 10), child: CupertinoTextField(controller: c, maxLines: 5, placeholder: 'vless:// vmess:// trojan:// ssh://')),
+      content: Padding(padding: const EdgeInsets.only(top: 10), child: CupertinoTextField(controller: c, maxLines: 5, placeholder: 'vless:// vmess:// trojan:// ss:// ssh://')),
       actions: [
         CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
         CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('تفكيك')),

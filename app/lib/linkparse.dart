@@ -154,6 +154,11 @@ List<String> missingFields(Map<String, String> r) {
     final mode = r['mode'] ?? 'ssl';
     if ((mode == 'ssl' || mode == 'ssl_payload') && e('sni')) m.add('SNI');
     if ((mode == 'payload' || mode == 'ssl_payload') && e('payload')) m.add('Payload');
+  } else if (r['protocol'] == 'ss') {
+    // Shadowsocks: المطلوب طريقة التشفير والباسورد مش UUID
+    if (e('address')) m.add('عنوان السيرفر');
+    if (e('method')) m.add('طريقة التشفير (method)');
+    if (e('password')) m.add('باسورد Shadowsocks');
   } else {
     if (e('address')) m.add('عنوان السيرفر');
     if (e('uuid')) m.add('UUID / كلمة السر');
