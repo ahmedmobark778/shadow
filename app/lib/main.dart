@@ -263,7 +263,17 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       code = s['code'];
       botLink = s['botLink'];
       await Logbook.add('info', 'login', 'بدأ تسجيل دخول جديد', push: false);
-      await launchUrl(Uri.parse(s['botLink']), mode: LaunchMode.externalApplication);
+      // فتح تليجرام مش شرط: لو مفيش تليجرام على الجهاز، الكود لسه بيتعمل على السيرفر
+      // وبيفضل مستني — بنكمّل المتابعة بدل ما نلغي المحاولة.
+      final link = '${s['botLink'] ?? ''}';
+      if (link.isNotEmpty) {
+        try {
+          await launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication);
+        } catch (e) {
+          await Logbook.add('warn', 'login', 'مقدرتش أفتح تليجرام: $e', push: false);
+          if (mounted) toast(context, 'مفيش تليجرام على الجهاز؟ اضغط «افتح البوت» تحت، الكود بيظهر في الشات.');
+        }
+      }
       timer?.cancel();
       timer = Timer.periodic(const Duration(seconds: 2), (_) => _check());
     } catch (e) {
@@ -392,6 +402,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                       ? const Row(mainAxisAlignment: MainAxisAlignment.center, children: [CupertinoActivityIndicator(), SizedBox(width: 10), Text('في انتظار التحقق من تليجرام...')])
                       : const Row(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(CupertinoIcons.paperplane_fill, size: 18), SizedBox(width: 8), Text('تسجيل دخول بالتليجرام')])),
               if (busy && !useUser) CupertinoButton(onPressed: _stop, child: const Text('إلغاء')),
+              if (busy && !useUser && (botLink ?? '').isNotEmpty)
+                CupertinoButton(onPressed: _openBot, child: const Text('افتح البوت')),
               if (!useUser && !busy) const Padding(
                 padding: EdgeInsets.only(top: 14),
                 child: Column(children: [
@@ -1361,7 +1373,12 @@ class _ConnectPageState extends State<ConnectPage> {
                 final r = await sheet<Map>(context, 'اختر الملف (الأسرع فوق)', entries);
                 if (r == null || !mounted) return;
                 if ('${r['protocol']}' == 'wg') {
-                  final p = wg.firstWhere((x) => x.id == '${r['id']}');
+                  final match = wg.where((x) => x.id == '${r['id']}');
+                  if (match.isEmpty) {
+                    if (mounted) toast(context, 'الملف ده مش موجود على الجهاز. ضيفه من صفحة WireGuard الأول.');
+                    return;
+                  }
+                  final p = match.first;
                   await Api.prefSet('wg_sel', p.id);
                   await Api.prefSet('wg_mode', '1');
                   if (!mounted) return;
