@@ -13,7 +13,7 @@ import sys
 
 CHAQUOPY_VERSION = "17.2.0"   # آخر نسخة منشورة على Maven Central (اتأكدت منها)
 PYTHON_VERSION = "3.11"       # آخر نسخة عندها 32-بت في Chaquopy (3.12+ مالهاش armeabi-v7a)
-ABIS = ("armeabi-v7a", "arm64-v8a")  # 32-بت و64-بت
+ABIS = tuple(_os.environ.get("SHADOW_ABIS", "armeabi-v7a,arm64-v8a").split(","))  # 32-بت و64-بت، أو من SHADOW_ABIS (نسخة الاختبار)
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 android = os.path.join(root, "app", "android")
