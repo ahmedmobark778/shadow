@@ -160,7 +160,17 @@ class SshEngine(
         } catch (e: Throwable) {
             try { sock.close() } catch (_: Throwable) {}   // ما نسيبش سوكيت مفتوح لما الاتصال يفشل
             // السيرفر قفل بعد الـ Payload: نرفق اللي رد بيه عشان نعرف السبب (صفحة ويب؟ رسالة حظر؟)
-            if ((e.message ?: "").contains("closed by foreign host", true) && (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())) {
+            // TLS اشتغل والسيرفر قفل قبل أي بايت SSH: البورت ده مش SSH على السيرفر،
+            // وده اللي بيخلي وضع SSL يفشل على بورتات 443 عند مزودين كتير.
+            val m0 = e.message ?: ""
+            if (useSsl && !usePayload && payloadPeek.isEmpty() && payloadReply.isEmpty() &&
+                (m0.contains("closed by foreign host", true) || m0.contains("EOF", true) || m0.contains("End of IO Stream", true))) {
+                throw java.io.IOException(
+                    "TLS اشتغل، وبعدها السيرفر قفل الاتصال قبل ما يبعت SSH — البورت $port مش SSH على السيرفر ده.\n" +
+                    "👉 استخدم بورت 22 (مباشر) مع السيرفر ده، أو خلّي صاحب السيرفر يفتح SSH على 443."
+                )
+            }
+            if (m0.contains("closed by foreign host", true) && (payloadReply.isNotEmpty() || payloadPeek.isNotEmpty())) {
                 throw java.io.IOException("connection is closed by foreign host | HTTP: ${payloadReply.ifEmpty { "-" }} | الرد: ${payloadPeek.ifEmpty { "-" }}")
             }
             throw e
