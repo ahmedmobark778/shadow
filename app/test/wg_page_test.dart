@@ -35,3 +35,4 @@ void main() {
     expect(p.problem, '');   // ملف كامل: مفيش سبب رفض
   });
 }
+// trigger: run the widget tests on the fixed tree
