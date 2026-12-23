@@ -1,0 +1,20 @@
+name: Analyze (ci only)
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: flutter analyze
+        run: |
+          cd app
+          flutter pub get
+          flutter analyze --no-fatal-infos 2>&1 | tee /tmp/an.log | tail -120
