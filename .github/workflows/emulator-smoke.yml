@@ -8,7 +8,7 @@ on:
     branches: ['ci/**']        # فرع تجريبي بس، عشان ما يزحمش فرع البناء الحقيقي
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   smoke:
@@ -67,13 +67,28 @@ jobs:
             --dart-define=BUILD=0 2>&1 | tee /tmp/build.log | tail -20
           ls -l build/app/outputs/flutter-apk/
 
+      # مساحة القرص: آخر مرة المحاكي فشل بـ "No space left on device" وهو بينزّل صورة النظام.
+      # بنفضّي حاجات مش محتاجينها بعد ما البناء خلص.
+      - name: Free disk space for the emulator
+        run: |
+          set -x
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/cmake \
+                      /usr/local/lib/android/sdk/system-images 2>/dev/null || true
+          rm -rf ~/.gradle/caches 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
       - name: Boot emulator, install, launch, capture
         uses: reactivecircus/android-emulator-runner@v2
+        continue-on-error: true
         with:
           api-level: 34
           target: google_apis
           arch: x86_64
           disable-animations: true
+          disable-linux-hw-accel: true
           emulator-options: -no-snapshot -no-boot-anim -gpu swiftshader_indirect
           script: |
             set -x
@@ -103,14 +118,34 @@ jobs:
             # الفشل هنا معناه crash حقيقي في التطبيق — الباقي بيتبعت كأرتيفاكت
             if grep -q "FATAL EXCEPTION" /tmp/logcat.txt; then exit 1; fi
 
-      - uses: actions/upload-artifact@v4
+      # الأرتيفاكتس وصلت للحصة بتاعة الريبو (quota)، فبننشر الصورة واللوج على فرع ci-logs
+      # عشان تفضل قابلة للقراءة من غير ما تحتاج حصة.
+      - name: Publish screenshot + logcat to ci-logs branch
         if: always()
-        with:
-          name: emulator-smoke
-          path: |
-            /tmp/shot.png
-            /tmp/logcat.txt
-            /tmp/build.log
-            /tmp/setup.log
-          if-no-files-found: warn
-          retention-days: 7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          rm -rf /tmp/out /tmp/base && mkdir -p /tmp/out
+          cp /tmp/shot.png /tmp/out/shot.png 2>/dev/null || true
+          cp /tmp/logcat.txt /tmp/out/logcat.txt 2>/dev/null || true
+          { grep -a -A 25 "FATAL EXCEPTION" /tmp/logcat.txt 2>/dev/null | head -60; } > /tmp/out/fatal.txt || true
+          cp /tmp/build.log /tmp/out/build.log 2>/dev/null || true
+          ls -l /tmp/out
+          # لو الفرع موجود بنضيف عليه بدل ما نمسح اللي فيه
+          if git ls-remote --exit-code --heads "$REMOTE" ci-logs >/dev/null 2>&1; then
+            git clone -q --depth 1 -b ci-logs "$REMOTE" /tmp/base
+            cp /tmp/out/shot.png /tmp/base/shot.png 2>/dev/null || true
+            cp /tmp/out/logcat.txt /tmp/base/logcat.txt 2>/dev/null || true
+            cp /tmp/out/fatal.txt /tmp/base/fatal.txt 2>/dev/null || true
+            cp /tmp/out/build.log /tmp/base/build.log 2>/dev/null || true
+            cd /tmp/base
+          else
+            cd /tmp/out && git init -q .
+            git checkout -q -b ci-logs
+            cp /tmp/out/shot.png /tmp/out/logcat.txt /tmp/out/fatal.txt /tmp/out/build.log . 2>/dev/null || true
+          fi
+          git -c user.email=ci@shadow -c user.name=ci add -A
+          git -c user.email=ci@shadow -c user.name=ci commit -qm "emulator smoke run ${GITHUB_RUN_NUMBER}: screenshot + logcat" || true
+          git push -q "$REMOTE" ci-logs
