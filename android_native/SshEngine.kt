@@ -83,7 +83,9 @@ class SshEngine(
         val enc = u.encodedUserInfo ?: ""
         val user = Uri.decode(enc.substringBefore(':'))
         val pass = Uri.decode(enc.substringAfter(':', ""))
-        val mode = u.getQueryParameter("mode") ?: "ssl"
+        // الوضع الافتراضي حسب البورت، مش SSL دايماً: كونفج من غير mode على بورت 22
+        // كان بيعمل TLS على بورت SSH — يفشل من أول محاولة ومن محاولة الإعادة كمان.
+        val mode = u.getQueryParameter("mode") ?: if (port in setOf(443, 8443, 2053, 2083, 2087, 2096)) "ssl" else "direct"
         val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
         // بايلودات NetMod / HTTP Custom بتتكتب بـ + بدل المسافات (زي GET+/cdn-cgi/trace+HTTP/1.1).
         // لو بعتناها زي ما هي، أول سطر بيطلع مش طلب HTTP صحيح والسيرفر بيرد 400 غامض.
@@ -813,7 +815,7 @@ class SshEngine(
             for ((idx, srv) in servers.withIndex()) {
                 val pool = poolFor(s, srv)
                 // توزيع على القناتين عشان استعلامين في نفس اللحظة ما يستنّوش بعض
-                val pick = if (idx == 0) dnsRR.getAndIncrement() and 1 else 0
+                val pick = if (idx == 0) dnsRR.getAndIncrement() and 3 else 0   // ٤ قنوات: القناع لازم يغطيها كلها
                 val ip = pool[pick].query(q)
                 if (ip != null) {
                     if (dnsCache.size > 2000) dnsCache.clear()   // الكاش كان بيتمسح كله عند 500

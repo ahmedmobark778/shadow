@@ -910,7 +910,10 @@ class _ConnectPageState extends State<ConnectPage> {
   String _withoutProxy(String link) {
     final u = Uri.tryParse(link);
     if (u == null) return link;
-    final mode = '${u.queryParameters['mode'] ?? 'ssl'}';
+    // لو اللينك مش محدد وضع: حسب البورت مش SSL دايماً (22 = مباشر)
+    final pnum = u.hasPort ? u.port : int.tryParse('${u.queryParameters['port'] ?? ''}') ?? 0;
+    const tlsPorts = {443, 8443, 2053, 2083, 2087, 2096};
+    final mode = '${u.queryParameters['mode'] ?? (tlsPorts.contains(pnum) ? 'ssl' : 'direct')}';
     final q = <String, String>{'mode': mode.contains('ssl') ? 'ssl' : 'direct'};
     final sni = u.queryParameters['sni'] ?? '';
     if (sni.isNotEmpty) q['sni'] = sni;
