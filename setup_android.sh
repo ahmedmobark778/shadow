@@ -165,6 +165,16 @@ for g in glob.glob('android/app/build.gradle*'):
              else '\n// shadow-r8\nandroid {\n    buildTypes {\n        release {\n            minifyEnabled false\n            shrinkResources false\n            proguardFiles "proguard-rules.pro"\n        }\n    }\n}\n')
         s=s+blk
         open(g,'w').write(s)
+    # shadow-pack: ضغط المكتبات الأصلية (.so) جوه الـ APK.
+    # قبل كده كانت متخزّنة من غير ضغط (extractNativeLibs=false) فالملف كان 151 ميجا.
+    # الضغط بينزّل الحجم لنصّه تقريباً من غير ما نشيل أي معمارية أو أي مكتبة؛
+    # أندرويد بيفكّها وقت التثبيت زي أي تطبيق عادي.
+    if 'shadow-pack' not in s:
+        iskp=g.endswith('.kts')
+        pack=('\n// shadow-pack\nandroid {\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n}\n' if iskp
+              else '\n// shadow-pack\nandroid {\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n}\n')
+        s=s+pack
+        open(g,'w').write(s)
     if 'shadow-sign' not in s:
         isk3=g.endswith('.kts')
         sign=('\n// shadow-sign\nval ksPath: String? = System.getenv("KS_PATH")\nif (ksPath != null && file(ksPath).exists()) {\n    android {\n        signingConfigs {\n            create("shadowRelease") {\n                storeFile = file(ksPath)\n                storePassword = System.getenv("KS_PASS")\n                keyAlias = "shadow"\n                keyPassword = System.getenv("KS_PASS")\n            }\n        }\n        buildTypes {\n            getByName("release") { signingConfig = signingConfigs.getByName("shadowRelease") }\n        }\n    }\n}\n' if isk3
