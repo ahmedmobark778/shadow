@@ -32,6 +32,23 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
 
+      # AAR بتاع Xray: الكود بيعتمد عليه وقت الترجمة (مش وقت التشغيل)،
+      # فمن غيره الـ Kotlin مش هيترجم. مش بنسحب مكتبات النفق الأصلية التانية.
+      - name: Fetch libv2ray.aar (compile-only dependency)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p native
+          for tag in $(gh release list -R 2dust/AndroidLibXrayLite --limit 10 --json tagName -q '.[].tagName'); do
+            name=$(gh release view "$tag" -R 2dust/AndroidLibXrayLite --json assets -q '.assets[].name' | grep -E '\.aar$' | head -n1 || true)
+            if [ -n "$name" ]; then
+              gh release download "$tag" -R 2dust/AndroidLibXrayLite --pattern "$name" --dir native --clobber
+              break
+            fi
+          done
+          ls -l native/
+
       # نسخة الاختبار: بايثون مدمج لـ x86_64 بس (المحاكي)، من غير مكتبات النفق الأصلية.
       # مش محتاجينها عشان نشوف هل التطبيق بيفتح وبيعرض شاشة الدخول ولا لأ.
       - name: Prepare android project (x86_64 test variant)
