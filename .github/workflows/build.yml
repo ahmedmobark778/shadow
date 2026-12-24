@@ -8,6 +8,8 @@ on:
     # main + أي فرع تحت fix/ — كده الـ push على فرع الإصلاح بيبني لوحده
     # من غير ما تحتاج تدوس Run workflow من الموبايل
     branches: [main, 'fix/**']
+    # تعديل الباك-إند مش محتاج يبني APK جديد ويحرق رقم إصدار
+    paths-ignore: ['backend/**', '**.md']
 permissions:
   contents: write   # لنشر الـ APK في Releases
 # تشغيلين على نفس الفرع ما يزحمش بعض على release اسمه latest

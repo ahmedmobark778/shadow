@@ -215,7 +215,7 @@ app.get('/api/app-version', async (req, res) => {
   const base = apkInfo();
   // اللي بيتخدم فعلاً هو ملف المِرور العام، فالتطبيق لازم يشوف نفس رقمه —
   // لو المِرور اتأخر بناء واحد، التطبيق يقول "آخر إصدار" بدل ما يفضل يطلب تحديث مش موجود.
-  const pub = await publicApkMeta();
+  const pub = await publicApkMeta(!!req.query.t);
   if (pub.meta) return res.json({ ...base, build: pub.meta.build || base.build, size: pub.meta.size || base.size, updated: pub.meta.updated || base.updated, source: 'github', url: '/download' });
   res.json({ ...base, url: '/download' });
 });
@@ -227,8 +227,12 @@ const PUBLIC_REPO = process.env.PUBLIC_APK_REPO || 'ahmedmobark778/shadow-downlo
 const PUBLIC_TAG = process.env.PUBLIC_APK_TAG || 'latest';
 const PUBLIC_APK = `https://github.com/${PUBLIC_REPO}/releases/download/${PUBLIC_TAG}/shadow-tunnel.apk`;
 let pubCheck = { at: 0, meta: null, missing: false };
-async function publicApkMeta() {
-  if (Date.now() - pubCheck.at < 5 * 60e3) return pubCheck;
+async function publicApkMeta(force = false) {
+  // ٣٠ ثانية بدل ٥ دقايق: بعد ما ننشر نسخة، التطبيق لازم يشوفها بسرعة.
+  // ومع ?t= (اللي التطبيق بيبعته) بنتخطى الكاش خالص، بس بحد أدنى ١٠ ثواني
+  // عشان كل فحص ما يبقاش طلب لجيت هاب (٦٠ طلب في الساعة من غير توكن).
+  const ttl = force ? 10e3 : 30e3;
+  if (Date.now() - pubCheck.at < ttl) return pubCheck;
   try {
     const r = await fetch(`https://api.github.com/repos/${PUBLIC_REPO}/releases/tags/${PUBLIC_TAG}`, {
       headers: { 'User-Agent': 'shadow-tunnel', Accept: 'application/vnd.github+json' }, redirect: 'follow',
