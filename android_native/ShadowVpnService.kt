@@ -74,7 +74,16 @@ class ShadowVpnService : VpnService() {
             ACTION_START -> {
                 startFg()
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
-                if (starting || running) return START_NOT_STICKY   // اتصال شغال بالفعل: منبدأش واحد تاني فوقه
+                if (starting) return START_NOT_STICKY   // محاولة شغالة بالفعل: منبدأش واحدة فوقها
+                if (running) {
+                    // نفق قديم لسه شغال (التطبيق اتقفل أو اتقتل قبل ما يقفله). قبل كده كنا
+                    // بنرفض الأمر بصمت، والتطبيق كان يفتكر إنه اتصل وهو لسه على النفق الميت
+                    // القديم — وده اللي كان بيخلي أي محاولة جديدة "مش بتشتغل خالص".
+                    Log.w("ShadowVpn", "stale tunnel still running — clearing it before the new attempt")
+                    lastDrop = "كان فيه نفق قديم شغال — قفلته قبل المحاولة الجديدة"
+                    try { stopAll(stopSelfToo = false) } catch (_: Throwable) {}
+                    try { Thread.sleep(400) } catch (_: InterruptedException) {}
+                }
                 starting = true; lastError = null; stage = "جاري التحضير..."
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
@@ -520,7 +529,7 @@ class ShadowVpnService : VpnService() {
         }.start()
     }
 
-    private fun stopAll() {
+    private fun stopAll(stopSelfToo: Boolean = true) {
         running = false
         starting = false
         diag = ""
@@ -535,7 +544,7 @@ class ShadowVpnService : VpnService() {
         try { tun?.close() } catch (_: Throwable) {}
         tun = null
         stopForeground(true)
-        stopSelf()
+        if (stopSelfToo) stopSelf()
     }
 
     override fun onRevoke() { stopAll() }

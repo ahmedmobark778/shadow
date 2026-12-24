@@ -953,6 +953,12 @@ class _ConnectPageState extends State<ConnectPage> {
       await ch.invokeMethod('connect', args).timeout(const Duration(seconds: 200));
       if (gen != connGen) return '__CANCELLED__';
       await _log('info', 'تم الاتصال ($label) — $name');
+      // الخدمة بتحكيلنا لو لقيت نفق قديم شغال وقفلته قبل المحاولة دي — بنسجّلها في السجل
+      try {
+        final st = await ch.invokeMethod('status');
+        final d = st is Map ? '${st['lastDrop'] ?? ''}' : '';
+        if (d.contains('نفق قديم')) await _log('info', d);
+      } catch (_) {}
       return null;
     } on MissingPluginException {
       return '__SIM__';
@@ -1428,8 +1434,34 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ]),
           const SizedBox(height: 40),
+          // وهو متصل: الدايرة الحمراء الكبيرة بتتشال خالص (طلبه)، وبيفضل مؤشر صغير
+          // "متصل" وزرار صغير بسيط لقطع الاتصال جنبه.
+          if (connected)
+            Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                    color: kGreen.withOpacity(.12),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: kGreen.withOpacity(.45))),
+                child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(CupertinoIcons.checkmark_shield_fill, size: 16, color: kGreen),
+                  SizedBox(width: 6),
+                  Text('متصل', style: TextStyle(fontSize: 13, color: kGreen, fontWeight: FontWeight.w600)),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                minSize: 0,
+                onPressed: busy ? null : toggle,
+                child: const Text('قطع الاتصال', style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+              ),
+            ])),
+          if (!connected)
           Center(child: GestureDetector(
-            onTap: (busy && connected) ? null : toggle,
+            // الدايرة دي بتظهر بس وهو مش متصل: دوسة = اتصال، ولما يكون بيثصل = إلغاء
+            onTap: toggle,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 350),
               width: 176, height: 176,
