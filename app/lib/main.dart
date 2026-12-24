@@ -721,9 +721,20 @@ class _ConnectPageState extends State<ConnectPage> {
     if (kBuild <= 0) return;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        final r = await Api.get('/app-version', timeout: const Duration(seconds: 8));
+        // كاش-باستنغ: بعد ما ننشر نسخة، الرد المخزّن على السيرفر أو على الطريق كان
+        // بيرجّع رقم قديم، فالتطبيق يقول «إنت على آخر نسخة» وهو مش كده (حصل مع ١٣٣).
+        final r = await Api.get('/app-version?t=${DateTime.now().millisecondsSinceEpoch}',
+            timeout: const Duration(seconds: 8),
+            extra: {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'});
         final b = r is Map && r['build'] is int ? r['build'] as int : 0;
         if (!mounted) return;
+        if (b <= 0 || b < kBuild) {
+          // رد قديم/ناقص مش معناه «إنت على آخر نسخة»: بنقول للمستخدم إننا مش متأكدين
+          setState(() { upFail = true; newBuild = 0; });
+          Logbook.add('warn', 'update', 'رد إصدار مش موثوق: build=$b ونسختي $kBuild');
+          if (loud && mounted) toast(context, 'السيرفر لسه بيرجّع رقم إصدار قديم ($b) — جرّب تاني بعد شوية.');
+          return;
+        }
         setState(() { upFail = false; newBuild = b > kBuild ? b : 0; });
         return;
       } catch (e) {
@@ -1495,7 +1506,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: 2.0 (بناء $kBuild)' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: 3.0 (بناء $kBuild)' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -3997,7 +4008,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.info, color: kAccent),
             title: const Text('الإصدار'),
-            additionalInfo: Text(kBuild > 0 ? 'النسخة 2.0 (بناء $kBuild)' : 'نسخة تجريبية'),
+            additionalInfo: Text(kBuild > 0 ? 'النسخة 3.0 (بناء $kBuild)' : 'نسخة تجريبية'),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),

@@ -180,7 +180,7 @@ jobs:
           SYMBOLS="$GITHUB_WORKSPACE/symbols"
           rm -rf "$SYMBOLS"; mkdir -p "$SYMBOLS"
           if ! flutter build apk --release --target-platform android-arm64,android-arm \
-               --build-name=2.0 --build-number=${{ github.run_number }} \
+               --build-name=3.0 --build-number=${{ github.run_number }} \
                --obfuscate --split-debug-info="$SYMBOLS" \
                --dart-define=BUILD=${{ github.run_number }} \
                --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \

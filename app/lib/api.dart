@@ -213,7 +213,8 @@ class Api {
     return body;
   }
 
-  static Future get(String p, {Duration? timeout}) => _go(() => http.get(Uri.parse('$base/api$p'), headers: _h), timeout);
+  static Future get(String p, {Duration? timeout, Map<String, String>? extra}) =>
+      _go(() => http.get(Uri.parse('$base/api$p'), headers: {..._h, ...?extra}), timeout);
 
   // ---- تفضيلات المستخدم (اتصال تلقائي، DNS) ----
   static Future<String?> prefGet(String k) async => (await SharedPreferences.getInstance()).getString('pref:$k');
