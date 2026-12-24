@@ -6,7 +6,7 @@ PKG="com.shadow.shadow_terminal_plus"
 [ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
-for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine HostResolver; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
 # PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
 # و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
