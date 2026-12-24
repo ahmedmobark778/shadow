@@ -76,7 +76,7 @@ object WgEngine {
             val until = System.currentTimeMillis() + 12_000L
             while (System.currentTimeMillis() < until) {
                 handshake = try {
-                    if (peerKey == null) 0L else be.getStatistics(t).peer(peerKey).latestHandshakeEpochMillis
+                    if (peerKey == null) 0L else (be.getStatistics(t).peer(peerKey)?.latestHandshakeEpochMillis ?: 0L)
                 } catch (_: Throwable) { 0L }
                 if (handshake > 0L) break
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
