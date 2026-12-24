@@ -92,38 +92,96 @@ class Sshs8 {
     return [];
   }
 
-  /// بنقرا صفحات الأقسام وبنطلّع منها لينكات السيرفرات نفسها:
-  ///   https://vpneurope.sshs8.com/accounts/SSH_DROPBEAR/105
-  /// يعني القايمة دي بتيجي من الموقع نفسه، مش مكتوبة عندنا — لو اتغيرت بتتحدّث لوحدها.
+  static const _ua = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36';
+
+  /// الموقع غيّر شكله (٢٤/١٢): صفحة القسم بقت بتوصل لصفحة المنطقة، والمنطقة للدولة،
+  /// ولينكات الحسابات بقت في صفحة الدولة بس. القراءة القديمة كانت بتدور على اللينكات
+  /// في صفحة القسم فطلعت فاضية («مقدرتش أقرا قايمة السيرفرات»).
+  ///
+  /// الطريقة الجديدة: فهرس صفحات الموقع من WordPress REST (طلب صغير)، وبعدين صفحات
+  /// الدول المطلوبة بس (dropbear + websocket) بالتوازي، ومنها لينكات الحسابات.
   static Future<List<Carrier>> _fetch() async {
     final out = <Carrier>[];
     final seen = <String>{};
-    for (final proto in _pages.keys) {
-      try {
-        final r = await http
-            .get(Uri.parse(_pages[proto]!))
-            .timeout(const Duration(seconds: 12));
-        if (r.statusCode != 200) continue;
-        final body = r.body;
-        final re = RegExp(r'https://(vp[a-z0-9]+)\.sshs8\.com/accounts/(SSH_[A-Z]+)/(\d+)');
-        for (final m in re.allMatches(body)) {
-          final sub = m.group(1)!, pr = m.group(2)!, id = m.group(3)!;
-          final key = '$sub/$pr/$id';
-          if (!seen.add(key)) continue;
-          out.add(Carrier(
-            region: _regionOf(sub),
-            proto: pr,
-            id: id,
-            sub: sub,
-            label: '${_regionOf(sub)} • $id',
-          ));
-        }
-      } catch (_) {
-        // قسم مش متاح دلوقتي — مش مشكلة، باقي الأقسام بتتحاول
+    final pages = await _configPages();
+    const re = r'https://(vp[a-z0-9]+)\.sshs8\.com/accounts/(SSH_[A-Z]+)/(\d+)';
+    final rx = RegExp(re);
+    void take(String body) {
+      for (final m in rx.allMatches(body)) {
+        final sub = m.group(1)!, pr = m.group(2)!, id = m.group(3)!;
+        if (!seen.add('$sub/$pr/$id')) continue;
+        out.add(Carrier(region: _regionOf(sub), proto: pr, id: id, sub: sub, label: '${_regionOf(sub)} • $id'));
       }
+    }
+
+    // ٦ صفحات في نفس الوقت: القايمة بتظهر أسرع من غير ما نغرق الموقع
+    for (var i = 0; i < pages.length; i += 6) {
+      final chunk = pages.skip(i).take(6).toList();
+      final bodies = await Future.wait(chunk.map((u) async {
+        try {
+          final r = await http.get(Uri.parse(u), headers: {'User-Agent': _ua}).timeout(const Duration(seconds: 12));
+          return r.statusCode == 200 ? r.body : '';
+        } catch (_) { return ''; }
+      }));
+      for (final b in bodies) { if (b.isNotEmpty) take(b); }
     }
     out.sort((a, b) => a.region == b.region ? a.id.compareTo(b.id) : a.region.compareTo(b.region));
     return out;
+  }
+
+  /// صفحات الدول اللي فيها لينكات الحسابات. المصدر الأول فهرس WordPress،
+  /// ولو مش متاح بنلف على الأقسام والمناطق زي الأول.
+  static Future<List<String>> _configPages() async {
+    final pages = <String>[];
+    for (var page = 1; page <= 3; page++) {
+      try {
+        final r = await http
+            .get(Uri.parse('https://sshs8.com/wp-json/wp/v2/pages?per_page=100&page=$page&_fields=link'),
+                headers: {'User-Agent': _ua})
+            .timeout(const Duration(seconds: 12));
+        if (r.statusCode != 200) break;
+        final l = jsonDecode(r.body);
+        if (l is! List || l.isEmpty) break;
+        for (final x in l) {
+          final link = '${(x as Map)['link'] ?? ''}';
+          if (_isCountryPage(link)) pages.add(link);
+        }
+        if (l.length < 100) break;
+      } catch (_) { break; }
+    }
+    if (pages.isNotEmpty) return pages;
+    return _crawlPages();
+  }
+
+  static bool _isCountryPage(String link) {
+    final l = link.toLowerCase();
+    return l.contains('-config-') && (l.contains('ssh-dropbear') || l.contains('ssh-websocket'));
+  }
+
+  /// خطة بديلة لو الـ API اتقفل: قسم ← منطقة ← دولة.
+  static Future<List<String>> _crawlPages() async {
+    final regions = <String>{};
+    for (final u in _pages.values) {
+      try {
+        final r = await http.get(Uri.parse(u), headers: {'User-Agent': _ua}).timeout(const Duration(seconds: 12));
+        if (r.statusCode != 200) continue;
+        for (final m in RegExp(r'href="(https://sshs8\.com/[^"]*-(Europe|Asia|North-America|South-America|Africa)/)"').allMatches(r.body)) {
+          regions.add(m.group(1)!);
+        }
+      } catch (_) {}
+    }
+    final countries = <String>{};
+    for (final u in regions) {
+      try {
+        final r = await http.get(Uri.parse(u), headers: {'User-Agent': _ua}).timeout(const Duration(seconds: 12));
+        if (r.statusCode != 200) continue;
+        for (final m in RegExp(r'href="(https://sshs8\.com/[^"]*-config-[^"]*free-servers)"').allMatches(r.body)) {
+          final l = m.group(1)!;
+          if (_isCountryPage(l)) countries.add(l);
+        }
+      } catch (_) {}
+    }
+    return countries.toList();
   }
 
   static String _regionOf(String sub) {

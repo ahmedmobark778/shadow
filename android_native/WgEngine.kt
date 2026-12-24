@@ -45,9 +45,16 @@ object WgEngine {
     fun connect(ctx: Context, conf: String, label: String): String? {
         lastError = null
         try {
+            // ملفات WARP الجاهزة كلها بمفتاح واحد، ولو اتقفل النفق بيسكت تماماً على أي شبكة.
+            // بنسجّل جهاز WARP للجهاز ده بمفتاح طازه، والملف الأصلي بيفضل شبكة أمان لو التسجيل فشل.
+            var text = conf
+            if (WarpRegistrar.isWarp(conf)) {
+                stage = "WireGuard: بجهّز مفتاح WARP..."
+                WarpRegistrar.config(ctx)?.let { text = it }
+            }
             stage = "WireGuard: بقرا الملف..."
             val cfg: Config = try {
-                Config.parse(BufferedReader(StringReader(conf)))
+                Config.parse(BufferedReader(StringReader(text)))
             } catch (e: BadConfigException) {
                 lastError = "ملف WireGuard مرفوض: ${e.message ?: "الصيغة غلط"}"
                 stage = ""
@@ -80,6 +87,28 @@ object WgEngine {
                 } catch (_: Throwable) { 0L }
                 if (handshake > 0L) break
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            // بورت بديل: ناس كتير على شبكات بتمنع ٢٤٠٨، وWARP نفسه بيسمع على ٥٠٠ و١٧٠١.
+            // قبل ما نقول للمستخدم «فشل» بنجرّبهم — نفس المفتاح، نفس السيرفر، بورت تاني.
+            if (handshake <= 0L) {
+                for (port in listOf(500, 1701)) {
+                    val alt = withPort(text, port) ?: break
+                    val c2 = try {
+                        Config.parse(BufferedReader(StringReader(alt)))
+                    } catch (_: Throwable) { null } ?: break
+                    stage = "WireGuard: بجرّب البورت $port..."
+                    try { be.setState(t, Tunnel.State.UP, c2) } catch (_: Throwable) { break }
+                    val k2 = c2.peers.firstOrNull()?.publicKey
+                    val until2 = System.currentTimeMillis() + 8_000L
+                    while (System.currentTimeMillis() < until2) {
+                        handshake = try {
+                            if (k2 == null) 0L else (be.getStatistics(t).peer(k2)?.latestHandshakeEpochMillis ?: 0L)
+                        } catch (_: Throwable) { 0L }
+                        if (handshake > 0L) break
+                        try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+                    }
+                    if (handshake > 0L) break
+                }
             }
             if (handshake <= 0L) {
                 // الأرقام دي أهم من أي رسالة: طالع > ٠ ونازل ٠ معناها إن إحنا بنبعت والسيرفر
@@ -116,6 +145,13 @@ object WgEngine {
             lastError = "فشل WireGuard: ${e.message ?: e.toString()}"
             return lastError
         }
+    }
+
+    /** نفس الملف ببورت تاني في الـ Endpoint. null = مفيش Endpoint مقروء. */
+    private fun withPort(conf: String, port: Int): String? {
+        val re = Regex("(?m)^(\\s*Endpoint\\s*=\\s*)(\\[[0-9a-fA-F:]+\\]|[^\\s:]+)(?::\\d+)?\\s*$")
+        if (!re.containsMatchIn(conf)) return null
+        return re.replace(conf) { m -> m.groupValues[1] + m.groupValues[2] + ":" + port }
     }
 
     @Synchronized
