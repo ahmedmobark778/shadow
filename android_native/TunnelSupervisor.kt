@@ -38,6 +38,8 @@ class TunnelSupervisor(
     private val teardown: () -> Unit,
     /** كام مللي من آخر حركة حقيقية على النفق. */
     private val idleMs: () -> Long,
+    /** بيتنادى كل لفتين (تحديث التشخيص مثلًا). */
+    private val onTick: () -> Unit = {},
     /** ملخص تشخيصي قصير يتضاف لسبب الانقطاع (اختياري). */
     private val reasonText: () -> String = { "" },
     /** سكوت قبل ما نبدأ نسأل «إنت عايش؟» */
@@ -82,6 +84,7 @@ class TunnelSupervisor(
             while (alive.get()) {
                 try { Thread.sleep(2_000) } catch (_: InterruptedException) { break }
                 if (!alive.get()) break
+                try { onTick() } catch (_: Throwable) {}
 
                 if (state == State.RECOVERING) {
                     if (!hasNetwork()) { onStage("مفيش شبكة — بستنى رجوعها..."); continue }

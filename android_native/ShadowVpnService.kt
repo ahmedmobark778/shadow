@@ -58,7 +58,7 @@ class ShadowVpnService : VpnService() {
     @Volatile private var sshLink = ""
     @Volatile private var fatalMsg: String? = null     // خطأ مفيش فايدة من إعادة المحاولة بعده (باسورد غلط...)
     @Volatile private var lastAttempt = ""
-    @Volatile private var forceReconnect = false
+    @Volatile private var sup: TunnelSupervisor? = null
     @Volatile private var fastOk = true     // بعد أول فشل بنرجع للشفرات الافتراضية
     private var netCb: ConnectivityManager.NetworkCallback? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -229,7 +229,9 @@ class ShadowVpnService : VpnService() {
             // خطة وقعت بسرعة المرة اللي فاتت: بتتأخر لآخر القايمة بدل ما نبدأ بيها تاني
             if (good.isNotEmpty() && good == avoidPlan) out.add(g) else out.add(0, g)
         }
-        return out
+        // وضعين لكل سيرفر، وبعدها التطبيق يروح لسيرفر تاني. قبل كده خمس أوضاع على نفس
+        // السيرفر الميت كانت تاكل ٩٠ ثانية (شوف سجله 16:24) والسيرفر اللي بعده ما يتجرّبش خالص.
+        return out.take(2)
     }
 
     private fun rememberGood(label: String) {
@@ -254,7 +256,7 @@ class ShadowVpnService : VpnService() {
             tried.add(at.label + ": " + (lastAttempt.lineSequence().firstOrNull() ?: "فشل").take(140))
             if (fatalMsg != null) break
             // ميزانية كلية للخطة: بدل ما التطبيق يفضل دقيقة وهو بيجرّب، بنقف ونقول الحقيقة
-            if (System.currentTimeMillis() - started > 75_000) break
+            if (System.currentTimeMillis() - started > 40_000) break
             // 900 مللي كانت بتضيّع ~4 ثواني في الخطة كلها. الثلاث محاولات بتفشل بسرعة أصلاً
             // (كل واحدة ليها مهلة TCP/TLS/SSH خاصة بيها)، فالتأخير بينهم ماله لازمة.
             if (i < plan.size - 1) { try { Thread.sleep(250) } catch (_: InterruptedException) {} }
@@ -280,7 +282,9 @@ class ShadowVpnService : VpnService() {
                 // فيبقى شكله متصل ومفيش أي حاجة بتوصّل الترافيك = "متصل ومفيش نت".
                 // 90 ثانية + أطول خطة (75 ثانية) = أقل من مهلة MainActivity (180 ثانية)،
                 // فالمستخدم بيشوف سبب حقيقي بدل "انتهت المهلة".
-                val deadline = System.currentTimeMillis() + 90_000L
+                // ٤٥ ثانية بدل ٩٠: سيرفر ميت كان بياكل الميزانية كلها في أوضاعه،
+                // والمستخدم يستنى دقيقة ونص على سيرفر واحد.
+                val deadline = System.currentTimeMillis() + 45_000L
                 var round = 0
                 while (true) {
                     if (!hasUnderlyingNetwork()) {
@@ -291,7 +295,7 @@ class ShadowVpnService : VpnService() {
                     }
                     if (round > 0 && System.currentTimeMillis() > deadline)
                         throw IllegalStateException((if (lastAttempt.isBlank()) "السيرفر مش بيرد." else lastAttempt) +
-                            "\n\nمقدرتش أفتح النفق في دقيقة ونص. جرّب سيرفر تاني أو شبكة تانية.")
+                            "\n\nمقدرتش أفتح النفق في ٤٥ ثانية. جرّب سيرفر تاني أو شبكة تانية.")
                     round++
                     stage = if (round == 1) "جاري الاتصال بالسيرفر..." else "السيرفر ما ردّش، بحاول تاني ($round)..."
                     if (connectWithPlan(link)) break
@@ -371,7 +375,7 @@ class ShadowVpnService : VpnService() {
             stage = "متصل"
             holdWake()
             starting = false
-            if (isSsh) supervisor()
+            if (isSsh) startSupervisor()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
             // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
@@ -449,9 +453,10 @@ class ShadowVpnService : VpnService() {
             val cm = getSystemService(ConnectivityManager::class.java)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 // شبكة اتفصلت (مثلاً قفلت الداتا): نجبر إعادة اتصال بدل ما نستنى مهلة SSH
-                override fun onLost(network: android.net.Network) { if (running) forceReconnect = true }
+                // الاسترجاع بقى بيلاحظ الشبكة بنفسه كل لفتين؛ الكولباك هنا مش محتاج يقرر حاجة
+                override fun onLost(network: android.net.Network) { }
                 // شبكة رجعت والنفق مش قايم: منستناش، بنحاول على طول
-                override fun onAvailable(network: android.net.Network) { if (running && ssh == null) forceReconnect = true }
+                override fun onAvailable(network: android.net.Network) { }
             }
             cm.registerNetworkCallback(NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -465,95 +470,38 @@ class ShadowVpnService : VpnService() {
         netCb = null
     }
 
-    // بيراقب نفق SSH: لو وقع أو الشبكة اتقطعت بيعيد الاتصال لوحده (من غير ما يقفل الـ VPN).
-    // إعادة الاتصال بباك أوف وليها سقف: السبب المؤقت (بروكسي رفض، شبكة بتتنقل) بيترجع منه،
-    // والسبب النهائي (باسورد غلط / بايلود ناقص) بيوقف على طول.
-    private fun supervisor() {
-        registerNetCb()
-        Thread {
-            var backoff = 2000L
-            var rounds = 0        // محاولات إعادة اتصال فاشلة ورا بعض
-            var probeFails = 0    // فحوصات حياة فاشلة ورا بعض
-            var lastProbe = 0L
-            // انقطاع سببه فحصنا إحنا مش السيرفر: مش بنحسبه على السيرفر
-            var probeDrop = false
-            while (running) {
-                try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
-                val s = ssh
-                if (s != null && s.isAlive() && !forceReconnect) {
-                    diag = s.diag() + (if (lastDrop.isBlank()) "" else "\nآخر انقطاع: " + lastDrop); backoff = 2000L; rounds = 0
-                    val now = System.currentTimeMillis()
-                    if (connectedAt > 0 && now - connectedAt > 120_000) avoidPlan = ""
-                    // نفق ساكت: بنتأكد إنه فعلاً عايش. من غير الفحص ده الجلسة الميتة
-                    // (شبكة قطعت من غير إشارة) تفضل شكلها متصلة والترافيك كله بيروح في الأرض.
-                    // الفحص بياخد ١٢ ثانية بدل ٥: على خط بزمن وصول ~١.٢ ثانية
-                    // الـ٥ ثواني كانت بتحكم على نفق سليم إنه ميت. وبنستنى ٤ فحوصات
-                    // فاشلة ورا بعض (حوالي ٤٥ ثانية سكوت) قبل ما نقرر نفصل.
-                    // ٣ دقايق سكوت بدل دقيقة، ومهلة فحص ٢٥ ثانية بدل ١٢، و٦ فحوصات فاشلة
-                    // بدل ٤ قبل ما نقرر إن النفق مات. على سيرفر بطيء (فتح القناة ٣.٧ ثانية،
-                    // زمن وصول ١.٢ ثانية) الأرقام القديمة كانت بتقتل نفق سليم وهو شغال،
-                    // وده اللي كان بيخلي الاتصال يفصل كل شوية من غير سبب من السيرفر.
-                    if (s.idleMs() > 180_000 && now - lastProbe > 15_000) {
-                        lastProbe = now
-                        if (s.probeAlive(25000)) probeFails = 0
-                        else if (++probeFails >= 6) {
-                            diag = "النفق ساكت ومش بيرد، بيعيد الاتصال..."
-                            probeDrop = true
-                            // بنسجّل السبب هنا بالظبط: ده انقطاع سببه فحصنا إحنا،
-                            // والرقم ده هو اللي بيقول لنا إن الشبكة كانت بطيئة مش السيرفر
-                            drops++
-                            val upNow = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
-                            lastDrop = "انقطاع #$drops بعد ${upNow}ث • ساكت ${s.idleMs() / 1000}ث • فحص الحياة فشل ٦ مرات"
-                            Log.w("ShadowVpn", "probe drop: $lastDrop")
-                            try { s.stop() } catch (_: Throwable) {}
-                            ssh = null; probeFails = 0
-                            continue
-                        }
-                    }
-                    continue
+    // المراقبة كلها بقت في TunnelSupervisor: آلة حالة واحدة بتقرر إمتى تعيد الاتصال،
+    // وبتحسب السكوت والفحص والباك أوف، وبتسجّل السبب. هنا بنوصلها بالمحرك بس.
+    private fun startSupervisor() {
+        sup?.stop()
+        sup = TunnelSupervisor(
+            onStage = { stage = it },
+            onDrop = { msg -> lastDrop = msg; drops++; Log.w("ShadowVpn", msg) },
+            onState = { st ->
+                if (st == TunnelSupervisor.State.DOWN) {
+                    // مفيش استرجاع ممكن: بنقفل الخدمة بنفسها بدل ما تسيب النفق معلّق
+                    try { stopAll() } catch (_: Throwable) {}
                 }
-                if (!autoReconnect) {
-                    lastError = "انقطع نفق SSH (الشبكة أو السيرفر). اضغط Connect تاني."
-                    stopAll(); return@Thread
-                }
-                forceReconnect = false
-                if (s != null) {
-                    val up = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
-                    drops++
-                    lastDrop = "انقطاع #$drops بعد ${up}ث • ساكت ${s.idleMs() / 1000}ث • " +
-                        s.diag().lineSequence().take(2).joinToString(" • ")
-                    Log.w("ShadowVpn", "drop: $lastDrop")
-                }
-                // اتصال وقع في أقل من دقيقتين = الطريق ده مش ثابت، المرة الجاية بندور على غيره.
-                // إلا لو اللي فصله فحصنا إحنا (شبكة بطيئة) — ساعتها السيرفر مالوش ذنب،
-                // وإحنا مش عايزين نلف على سيرفرات تانية كل شوية.
-                if (!probeDrop && s != null && connectedAt > 0 && System.currentTimeMillis() - connectedAt < 120_000 && goodLabel.isNotEmpty())
-                    avoidPlan = goodLabel
-                probeDrop = false
-                try { s?.stop() } catch (_: Throwable) {}
+            },
+            hasNetwork = { hasUnderlyingNetwork() },
+            connectOnce = { connectWithPlan(sshLink) },
+            healthCheck = { budget -> ssh?.probeAlive(budget.toInt()) ?: false },
+            teardown = {
+                try { ssh?.stop() } catch (_: Throwable) {}
                 ssh = null
                 connectedAt = 0L
-                probeFails = 0
-                if (!hasUnderlyingNetwork()) { stage = "مفيش شبكة، مستنّي رجوعها..."; diag = stage; continue }
-                stage = "انقطع النفق، بيعيد الاتصال..."
-                diag = stage
-                if (connectWithPlan(sshLink)) { stage = "متصل"; backoff = 2000L; rounds = 0; continue }
-                val fm = fatalMsg
-                if (fm != null) { lastError = fm; stopAll(); return@Thread }
-                rounds++
-                if (rounds > 6) {
-                    lastError = "مش قادر يرجع الاتصال بعد " + rounds + " محاولات.\nآخر خطأ: " + lastAttempt +
-                        (if (lastDrop.isBlank()) "" else "\nالانقطاع: " + lastDrop) + "\n👉 جرّب سيرفر تاني، أو اضغط Connect لما الشبكة تتحسن."
-                    stopAll(); return@Thread
-                }
-                diag = "فشلت إعادة الاتصال: " + lastAttempt + "\nمحاولة تانية بعد " + (backoff / 1000) + " ثانية..."
-                try { Thread.sleep(backoff) } catch (_: InterruptedException) { break }
-                backoff = minOf(backoff * 2, 60000L)
+            },
+            idleMs = { ssh?.idleMs() ?: Long.MAX_VALUE },
+            onTick = { diag = try { ssh?.diag() ?: diag } catch (_: Throwable) { diag } },
+            reasonText = {
+                try { ssh?.diag()?.lineSequence()?.take(2)?.joinToString(" • ") ?: "" } catch (_: Throwable) { "" }
             }
-        }.start()
+        ).also { it.attach() }
     }
 
     private fun stopAll(stopSelfToo: Boolean = true) {
+        try { sup?.stop() } catch (_: Throwable) {}
+        sup = null
         running = false
         starting = false
         diag = ""
