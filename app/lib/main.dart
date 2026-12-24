@@ -655,6 +655,8 @@ class _ConnectPageState extends State<ConnectPage> {
   int? ms; // null = بيفحص، -1 = مفيش إشارة
   int up = 0, down = 0, lastUp = 0, lastDown = 0, totalBytes = 0, samples = 0;
   double spUp = 0, spDown = 0;
+  // عدّاد النفق بيرجّع أرقام؟ لو لأ الشاشة تقول "بدون بيانات" بدل ٠ بايت/ثانية
+  bool statsOk = true;
 
   @override
   void initState() {
@@ -1110,7 +1112,7 @@ class _ConnectPageState extends State<ConnectPage> {
     if (v) {
       sw..reset()..start();
       tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
-      ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0;
+      ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0; statsOk = true;
       histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
     } else {
@@ -1135,9 +1137,15 @@ class _ConnectPageState extends State<ConnectPage> {
         histDown.add(spDown); histUp.add(spUp);
         if (histDown.length > 40) histDown.removeAt(0);
         if (histUp.length > 40) histUp.removeAt(0);
+        statsOk = true;
         if (mounted) setState(() {});
+      } else if (statsOk && mounted) {
+        // العداد رجّع null: النفق مش بيرجّع أرقام — ودي حاجة تانية عن "السرعة صفر"
+        setState(() => statsOk = false);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (statsOk && mounted) setState(() => statsOk = false);
+    }
     samples++;
     if (samples % 3 == 1) _pingOnce();
     if (samples % 5 == 0) _saveTotal();
@@ -1497,8 +1505,8 @@ class _ConnectPageState extends State<ConnectPage> {
             card(Column(children: [
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 _stat('الإشارة', _bars(), ms == null ? '...' : (ms! < 0 ? tr('بدون إشارة') : '$ms ms\n${tr(const ['', 'ضعيفة', 'متوسطة', 'جيدة', 'ممتازة'][_level])}')),
-                _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s'),
-                _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s'),
+                _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), statsOk ? '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s' : 'بدون بيانات'),
+                _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), statsOk ? '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s' : 'بدون بيانات'),
               ]),
               const SizedBox(height: 10),
               // رسم بياني حي: التنزيل أخضر والرفع أزرق، آخر ~80 ثانية
