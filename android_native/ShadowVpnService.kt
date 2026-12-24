@@ -73,6 +73,7 @@ class ShadowVpnService : VpnService() {
             ACTION_STOP -> { stopAll(); return START_NOT_STICKY }
             ACTION_START -> {
                 startFg()
+                lastDrop = ""   // محاولة جديدة = سطر انقطاع فاضي (كان بيفضل من المحاولة اللي قبلها)
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
                 if (starting) return START_NOT_STICKY   // محاولة شغالة بالفعل: منبدأش واحدة فوقها
                 if (running) {
@@ -91,6 +92,29 @@ class ShadowVpnService : VpnService() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    // عنوان السيرفر الحقيقي: بيتحل من الشبكة الحقيقية (مش من النفق) وبيتكاش.
+    // التطبيق نفسه جوه النفق، فمحلّل النظام بيرجّع عنوان وهمي من 198.18.0.0/15،
+    // وأي إعادة اتصال كانت بتفشل على «عنوان السيرفر: 198.18.0.22» وتقعد ٩٠ ثانية على الفاضي.
+    private val resolvedIps = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun resolveRealAddress(host: String): String? {
+        resolvedIps[host]?.let { return it }
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            var found: String? = null
+            for (n in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(n) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                try {
+                    val a = n.getAllByName(host).firstOrNull { it is java.net.Inet4Address }
+                    if (a != null) { found = a.hostAddress; break }
+                } catch (_: Throwable) {}
+            }
+            if (found != null) resolvedIps[host] = found!!
+            found
+        } catch (_: Throwable) { null }
     }
 
     // فيه شبكة فعلية (واي فاي / داتا) غير نفق الـ VPN نفسه؟
@@ -360,7 +384,7 @@ class ShadowVpnService : VpnService() {
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
     private fun trySsh(link: String): Boolean {
         fatalMsg = null
-        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns)
+        val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns, ::resolveRealAddress)
         // مهلة صارمة للمحاولة الواحدة: سيرفر بيقبل TCP وبيسكت في نص المصادقة كان
         // بيسيب المحاولة معلّقة للأبد والواجهة على "جاري الاتصال" لحد ما يقفل التطبيق.
         // بنشغّل المحاولة في ثريد، ولو عدّت المهلة بنقفل السوكيت ونعتبرها فاشلة ونكمّل للي بعدها.

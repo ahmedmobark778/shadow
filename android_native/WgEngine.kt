@@ -58,7 +58,9 @@ object WgEngine {
             // اسم النفق: المكتبة بترفض أي حاجة غير حروف إنجليزي وأرقام و - و _
             val nm = label.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifEmpty { "wg0" }
             val t = TunnelImpl(nm)
-            be.setState(t, Tunnel.State.UP, null)
+            // cfg كان بيتحل وميتلغيش: المكتبة كانت بتاخد null فتقع بـ TUNNEL_MISSING_CONFIG
+            // («الملف مفيهوش إعداد كامل») على أي ملف، حتى الملفات الجاهزة اللي جوه التطبيق.
+            be.setState(t, Tunnel.State.UP, cfg)
             tunnel = t
             running = be.getState(t) == Tunnel.State.UP
             stage = ""

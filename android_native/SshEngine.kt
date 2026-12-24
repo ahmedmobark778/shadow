@@ -41,7 +41,10 @@ class SshEngine(
     private val compress: Boolean = true,
     // حل الأسماء عند العميل من خلال النفق (زي NetMod) بدل ما السيرفر يحلها بـ DNS بتاعه البطيء
     private val dnsServer: String = "1.1.1.1",
-    private val tunnelDns: Boolean = true
+    private val tunnelDns: Boolean = true,
+    // حل الاسم من الشبكة الحقيقية (مش من النفق). التطبيق نفسه جوه النفق، فمحلّل النظام
+    // بيرجّع عنوان وهمي من 198.18.0.0/15، والاتصال بعنوان وهمي بيفضل معلّق.
+    private val resolveReal: ((String) -> String?)? = null
 ) {
     companion object {
         const val SOCKS_PORT = 10808
@@ -239,7 +242,7 @@ class SshEngine(
     fun diag(): String =
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
             // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
-            "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax() ?: -1} • نبضة كل 20ث" +
+            "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
@@ -463,10 +466,27 @@ class SshEngine(
 
     private fun resolveHost(h: String): String {
         if (isIpLiteral(h)) return h
+        // ١) الشبكة الحقيقية (bind على غير النفق): العنوان الحقيقي الوحيد الموثوق
+        resolveReal?.invoke(h)?.takeIf { it.isNotBlank() && !isFakeIp(it) }?.let { return it }
+        // ٢) DNS مباشر على سوكيت محمي (مش جوه النفق)
         for (sv in listOf(dnsServer.ifBlank { "1.1.1.1" }, "1.1.1.1", "8.8.8.8").distinct()) {
-            dnsOverTcp(h, sv)?.let { return it }
+            dnsOverTcp(h, sv)?.takeIf { !isFakeIp(it) }?.let { return it }
         }
-        return try { InetAddress.getByName(h).hostAddress } catch (_: Throwable) { h }
+        // ٣) محلل النظام — بس مش لو رجّع عنوان وهمي
+        val sys = try { InetAddress.getByName(h).hostAddress } catch (_: Throwable) { null }
+        if (sys != null && !isFakeIp(sys)) return sys
+        return h
+    }
+
+    /// عناوين 198.18.0.0/15 (مدى الـ benchmark) و100.64.0.0/10 مش عناوين سيرفرات حقيقية:
+    /// دي عناوين وهمية بيرجّعها mapdns بتاع hev جوه النفق. الاتصال بيها بيفضل معلّق للأبد،
+    /// وده اللي كان بيخلي كل محاولات إعادة الاتصال تفشل على «عنوان السيرفر: 198.18.0.22».
+    private fun isFakeIp(ip: String): Boolean {
+        val p = ip.split('.')
+        if (p.size != 4) return false
+        val a = p[0].toIntOrNull() ?: return false
+        val b = p[1].toIntOrNull() ?: return false
+        return (a == 198 && (b == 18 || b == 19)) || (a == 100 && b in 64..127)
     }
 
     private fun payloadProblem(src: String): String? {
