@@ -456,17 +456,21 @@ class ShadowVpnService : VpnService() {
                     // الفحص بياخد ١٢ ثانية بدل ٥: على خط بزمن وصول ~١.٢ ثانية
                     // الـ٥ ثواني كانت بتحكم على نفق سليم إنه ميت. وبنستنى ٤ فحوصات
                     // فاشلة ورا بعض (حوالي ٤٥ ثانية سكوت) قبل ما نقرر نفصل.
-                    if (s.idleMs() > 60_000 && now - lastProbe > 15_000) {
+                    // ٣ دقايق سكوت بدل دقيقة، ومهلة فحص ٢٥ ثانية بدل ١٢، و٦ فحوصات فاشلة
+                    // بدل ٤ قبل ما نقرر إن النفق مات. على سيرفر بطيء (فتح القناة ٣.٧ ثانية،
+                    // زمن وصول ١.٢ ثانية) الأرقام القديمة كانت بتقتل نفق سليم وهو شغال،
+                    // وده اللي كان بيخلي الاتصال يفصل كل شوية من غير سبب من السيرفر.
+                    if (s.idleMs() > 180_000 && now - lastProbe > 15_000) {
                         lastProbe = now
-                        if (s.probeAlive(12000)) probeFails = 0
-                        else if (++probeFails >= 4) {
+                        if (s.probeAlive(25000)) probeFails = 0
+                        else if (++probeFails >= 6) {
                             diag = "النفق ساكت ومش بيرد، بيعيد الاتصال..."
                             probeDrop = true
                             // بنسجّل السبب هنا بالظبط: ده انقطاع سببه فحصنا إحنا،
                             // والرقم ده هو اللي بيقول لنا إن الشبكة كانت بطيئة مش السيرفر
                             drops++
                             val upNow = if (connectedAt > 0) (System.currentTimeMillis() - connectedAt) / 1000 else 0
-                            lastDrop = "انقطاع #$drops بعد ${upNow}ث • ساكت ${s.idleMs() / 1000}ث • فحص الحياة فشل ٤ مرات"
+                            lastDrop = "انقطاع #$drops بعد ${upNow}ث • ساكت ${s.idleMs() / 1000}ث • فحص الحياة فشل ٦ مرات"
                             Log.w("ShadowVpn", "probe drop: $lastDrop")
                             try { s.stop() } catch (_: Throwable) {}
                             ssh = null; probeFails = 0
@@ -535,6 +539,15 @@ class ShadowVpnService : VpnService() {
     }
 
     override fun onRevoke() { stopAll() }
+
+    // قفل التطبيق (سحبه من قايمة التطبيقات) = قفل النفق. قبل كده الـ VPN كان بيفضل شغال
+    // في الخلفية بعد القفل، وأول ما يفتح التطبيق تاني الخدمة القديمة بترفض الاتصال الجديد
+    // (فيه واحد شغال بالفعل)، فيفضل لازم يقتل العملية بإيده قبل ما أي حاجة تشتغل.
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try { stopAll() } catch (_: Throwable) {}
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() { stopAll(); super.onDestroy() }
 
     private fun startFg() {

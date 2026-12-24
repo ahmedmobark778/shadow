@@ -682,9 +682,17 @@ class _ConnectPageState extends State<ConnectPage> {
 
   // اتصال تلقائي عند فتح التطبيق (من الإعدادات) بآخر ملف استخدمته
   Future<void> _autoConnect() async {
+    // نفق كان شغال من قبل ما التطبيق يتقفل: بنتبنّاه بدل ما الواجهة تفضل فاكرة إنه مقفول
+    // (كانت بتعمل اتصال جديد والخدمة بترفض لأن فيه واحد شغال، فيفضل لازم يقتله بإيده).
+    try {
+      final r = await ch.invokeMethod('status');
+      if (r is Map && r['running'] == true) {
+        if (mounted && !connected) { await _log('info', 'النفق كان شغال قبل القفل — اتبنّيته بدل اتصال جديد'); _set(true); }
+        return;
+      }
+    } catch (_) {}
     if ((await Api.prefGet('auto')) != '1') return;
     await Future.delayed(const Duration(milliseconds: 800));
-    try { final r = await ch.invokeMethod('status'); if (r is Map && r['running'] == true) return; } catch (_) {}
     if (mounted && !connected && !busy && cfg != null) toggle();
   }
 
@@ -704,20 +712,6 @@ class _ConnectPageState extends State<ConnectPage> {
     for (final x in notices) { if (x is Map && (x['at'] ?? 0) > s0) n++; }
     final ls = await Api.lastSync();
     if (mounted) setState(() { unread = n; syncText = 'آخر تحديث: ${_fmtTime(ls)}'; });
-  }
-
-  // زمن الوصول للسيرفر (TCP connect). null = مش متاح
-  Future<int?> _ping(Map c, {Duration timeout = const Duration(seconds: 3)}) async {
-    final viaProxy = '${c['mode'] ?? ''}'.contains('payload') && '${c['proxyHost'] ?? ''}'.isNotEmpty;
-    final h = '${viaProxy ? c['proxyHost'] : (c['address'] ?? '')}';
-    final p = int.tryParse('${viaProxy ? (c['proxyPort'] ?? 80) : (c['port'] ?? '')}') ?? 443;
-    if (h.isEmpty) return null;
-    final sw = Stopwatch()..start();
-    try {
-      final s = await Socket.connect(h, p, timeout: timeout);
-      sw.stop(); s.destroy();
-      return sw.elapsedMilliseconds;
-    } catch (_) { return null; }
   }
 
   // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
@@ -1403,21 +1397,15 @@ class _ConnectPageState extends State<ConnectPage> {
                 await _loadWg();
                 if (!mounted) return;
                 if (configs.isEmpty && wg.isEmpty) { toast(context, 'لا يوجد عناصر. افتح النت مرة واحدة لتحميل الملفات، أو ضيف ملف WireGuard.'); return; }
-                // بنقيس سرعة الوصول لكل سيرفر (ping) ونرتّبهم، عشان تختار الأسرع.
-                // ملفات WireGuard مش بتتقاس بالطريقة دي: زمنها الحقيقي بيبان بعد ما تتصل.
-                setState(() { busy = true; stage = 'بقيس سرعة السيرفرات...'; });
-                // ٨ سيرفرات بس: فتح القايمة كان بيقيس ٢٥ سيرفر على شبكة ضعيفة،
-                // وده كان بيخلي القايمة تاخد وقت قبل ما تظهر
-                final list = configs.whereType<Map>().take(8).toList();
-                final ms = await Future.wait(list.map(_ping));
-                if (mounted) setState(() { busy = false; stage = ''; });
-                final idx = List<int>.generate(list.length, (i) => i)..sort((a, b) => (ms[a] ?? 99999).compareTo(ms[b] ?? 99999));
+                // قياس سرعة السيرفرات اتشال بطلب المستخدم: كان بيعمل ping لكل ملف قبل ما
+                // القايمة تفتح، فالقايمة كانت تتعلّق ثواني على شبكة ضعيفة (وبعدين تقول "غير متاح").
+                // دلوقتي القايمة بتفتح على طول بالترتيب.
+                final list = configs.whereType<Map>().toList();
                 final entries = <MapEntry<String, Map>>[
-                  if (idx.isNotEmpty && ms[idx.first] != null) MapEntry('⚡ الأسرع تلقائياً  •  ${ms[idx.first]} ms', list[idx.first]),
-                  for (final i in idx) MapEntry('${list[i]['name']}  •  ${ms[i] == null ? 'غير متاح' : '${ms[i]} ms'}', list[i]),
+                  for (final c in list) MapEntry('${c['name']}', c),
                 ];
                 if (!mounted) return;
-                final r = await sheet<Map>(context, 'اختر الملف (الأسرع فوق)', entries);
+                final r = await sheet<Map>(context, 'اختر الملف', entries);
                 if (r == null || !mounted) return;
                 if ('${r['protocol']}' == 'wg') {
                   final match = wg.where((x) => x.id == '${r['id']}');
@@ -3969,7 +3957,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.info, color: kAccent),
             title: const Text('الإصدار'),
-            additionalInfo: Text(kBuild > 0 ? '1.0.$kBuild' : 'تجريبي'),
+            additionalInfo: Text(kBuild > 0 ? 'النسخة 1.0 (بناء $kBuild)' : 'نسخة تجريبية'),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),

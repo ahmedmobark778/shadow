@@ -34,12 +34,27 @@ class WgProfile {
 
   String get dns => _field('DNS');
 
+  /// الملف بعد التطبيع: BOM في أول الملف أو سطور ويندوز (CRLF) كانت بتخلّي الحقول
+  /// تبان "ناقصة" وهي موجودة، والملف يترفض وهو سليم.
+  String get _clean => conf.replaceAll('\r\n', '\n').replaceAll('\r', '\n').replaceAll('\uFEFF', '').trim();
+
+  /// اسم القسم موجود؟ من غير حساسية لحالة الحروف ولا لمسافات جوه الأقواس.
+  bool _hasSection(String name) {
+    final want = name.toLowerCase();
+    for (final l in _clean.split('\n')) {
+      final t = l.trim();
+      if (t.length > 2 && t.startsWith('[') && t.endsWith(']') &&
+          t.substring(1, t.length - 1).trim().toLowerCase() == want) return true;
+    }
+    return false;
+  }
+
   String _field(String key) {
     // ملاحظة: Dart مش بيفهم (?im) جوه النمط — لازم Flags كباراميترز.
     // قبل كده السطر ده كان بيرمي FormatException وقت بناء صفحة WireGuard،
     // فالنسخة الريليز كانت بتعرض مستطيل رمادي فاضي بدل الصفحة.
-    final m = RegExp('^\\s*$key\\s*=\\s*(.+?)\\s*\$', multiLine: true, caseSensitive: false)
-        .firstMatch(conf);
+    final m = RegExp('^\\s*' + RegExp.escape(key) + '\\s*=\\s*(.+?)\\s*\$', multiLine: true, caseSensitive: false)
+        .firstMatch(_clean);
     if (m == null) return '';
     final v = m.group(1)!.trim();
     // AllowedIPs و Address ممكن يكونوا قايمة مفصولة بفواصل — بنعرض أول عنصر
@@ -50,8 +65,8 @@ class WgProfile {
   ///
   /// بنرفض بدري وبرسالة مفهومة بدل ما المكتبة ترجع خطأ إنجليزي غامض.
   String get problem {
-    if (!conf.contains('[Interface]')) return 'الملف مش فيه [Interface] — ده مش ملف WireGuard.';
-    if (!conf.contains('[Peer]')) return 'الملف مش فيه [Peer] — ناقص بيانات السيرفر.';
+    if (!_hasSection('Interface')) return 'الملف مش فيه [Interface] — ده مش ملف WireGuard.';
+    if (!_hasSection('Peer')) return 'الملف مش فيه [Peer] — ناقص بيانات السيرفر.';
     if (_field('PrivateKey').isEmpty) return 'ناقص PrivateKey جوه [Interface].';
     if (_field('PublicKey').isEmpty) return 'ناقص PublicKey بتاع السيرفر جوه [Peer].';
     if (endpoint.isEmpty) return 'ناقص Endpoint (عنوان السيرفر:البورت) جوه [Peer].';
