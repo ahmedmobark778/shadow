@@ -82,11 +82,17 @@ object WgEngine {
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
             }
             if (handshake <= 0L) {
+                // الأرقام دي أهم من أي رسالة: طالع > ٠ ونازل ٠ معناها إن إحنا بنبعت والسيرفر
+                // ساكت خالص (مفتاح مش مسجّل، أو UDP متمنوع). نازل > ٠ معناها السيرفر بيرد
+                // والمشكلة في حاجة تانية. عشان كده بنقراها قبل ما نقفل النفق.
+                val st = try { be.getStatistics(t) } catch (_: Throwable) { null }
+                val tx = try { st?.totalTx() ?: 0L } catch (_: Throwable) { 0L }
+                val rx = try { st?.totalRx() ?: 0L } catch (_: Throwable) { 0L }
                 try { be.setState(t, Tunnel.State.DOWN, null) } catch (_: Throwable) {}
                 running = false
                 tunnel = null
                 stage = ""
-                lastError = "المصافحة ما اكتملتش: السيرفر مردّش على WireGuard (٠ بايت نازل).\n" +
+                lastError = "المصافحة ما اكتملتش: السيرفر مردّش على WireGuard (طلع $tx بايت، نزل $rx بايت).\n" +
                     "الأسباب المعتادة: المفتاح اللي في الملف مش مسجّل عند مزوّد السيرفر (ملف جاهز قديم)، " +
                     "أو الشبكة بتمنع UDP على البورت ده.\n" +
                     "👉 جرّب «بورت بديل»، أو ملف WARP جديد، أو شبكة تانية."
