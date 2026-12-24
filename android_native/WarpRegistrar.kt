@@ -47,7 +47,7 @@ object WarpRegistrar {
     }
 
     private fun register(): String? = try {
-        val kp = KeyPair.newKeyPair()
+        val kp = KeyPair() // المنشئ نفسه بيولّد زوج مفاتيح جديد
         val priv = kp.privateKey.toBase64()
         val pub = kp.publicKey.toBase64()
         val tos = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
