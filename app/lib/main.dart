@@ -1495,7 +1495,7 @@ class _ConnectPageState extends State<ConnectPage> {
           Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
-          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: $kBuild' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: 2.0 (بناء $kBuild)' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -3997,7 +3997,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.info, color: kAccent),
             title: const Text('الإصدار'),
-            additionalInfo: Text(kBuild > 0 ? 'النسخة 1.0 (بناء $kBuild)' : 'نسخة تجريبية'),
+            additionalInfo: Text(kBuild > 0 ? 'النسخة 2.0 (بناء $kBuild)' : 'نسخة تجريبية'),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),
