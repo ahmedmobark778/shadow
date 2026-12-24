@@ -63,11 +63,36 @@ object WgEngine {
             be.setState(t, Tunnel.State.UP, cfg)
             tunnel = t
             running = be.getState(t) == Tunnel.State.UP
-            stage = ""
+            stage = "WireGuard: بستنى المصافحة..."
             if (!running) {
                 lastError = "النفق مفتحش — المكتبة رجعت مقفول. جرّب ملف تاني."
                 return lastError
             }
+            // المكتبة بترجّع UP بمجرد ما الواجهة تتظبط محلياً، حتى لو المصافحة مع السيرفر
+            // ما اكتملتش. من غير الفحص ده التطبيق كان بيقول «متصل» والنفق مش بيرجّع ولا بايت:
+            // في سجله الحقيقي ٥٩٢ بايت طالعين و٠ نازلين على WARP، ومعناها إن السيرفر مردّش خالص.
+            val peerKey = cfg.peers.firstOrNull()?.publicKey
+            var handshake = 0L
+            val until = System.currentTimeMillis() + 12_000L
+            while (System.currentTimeMillis() < until) {
+                handshake = try {
+                    if (peerKey == null) 0L else be.getStatistics(t).peer(peerKey).latestHandshakeEpochMillis
+                } catch (_: Throwable) { 0L }
+                if (handshake > 0L) break
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            if (handshake <= 0L) {
+                try { be.setState(t, Tunnel.State.DOWN, null) } catch (_: Throwable) {}
+                running = false
+                tunnel = null
+                stage = ""
+                lastError = "المصافحة ما اكتملتش: السيرفر مردّش على WireGuard (٠ بايت نازل).\n" +
+                    "الأسباب المعتادة: المفتاح اللي في الملف مش مسجّل عند مزوّد السيرفر (ملف جاهز قديم)، " +
+                    "أو الشبكة بتمنع UDP على البورت ده.\n" +
+                    "👉 جرّب «بورت بديل»، أو ملف WARP جديد، أو شبكة تانية."
+                return lastError
+            }
+            stage = ""
             return null
         } catch (e: BackendException) {
             stage = ""
