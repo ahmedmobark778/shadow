@@ -16,8 +16,31 @@ class SiteAccount {
   // هوست الهيدر لحسابات الويب سوكت لو الموقع بياخد دومين تاني غير عنوان السيرفر.
   // مكان جاهز للتعبئة لما نشوف صفحة حساب Websocket حقيقية — فاضي = نستخدم عنوان السيرفر.
   final String hostHeader;
+  // تاريخ الإنشاء والانتهاء. حسابات المزوّد المجانية بتعيش ٤ أيام، وده اللي
+  // بيخلي المستخدم عارف امتى يجدّد بدل ما يتفاجئ إن السيرفر وقع.
+  final DateTime? createdAt;
+  final DateTime? expiresAt;
   const SiteAccount({required this.host, required this.user, required this.pass,
-    this.port = 443, this.kind = 'ssl', this.section = '', this.hostHeader = ''});
+    this.port = 443, this.kind = 'ssl', this.section = '', this.hostHeader = '',
+    this.createdAt, this.expiresAt});
+
+  static String _d(DateTime x) =>
+      '${x.day.toString().padLeft(2, '0')}/${x.month.toString().padLeft(2, '0')}';
+
+  /// سطر العمر: «اتعمل 26/12 • ينتهي 30/12 (فاضل يومين)»
+  String get lifeLabel {
+    final c = createdAt;
+    final e = expiresAt;
+    if (c == null && e == null) return '';
+    final bits = <String>[];
+    if (c != null) bits.add('اتعمل ${_d(c)}');
+    if (e != null) {
+      final left = e.difference(DateTime.now()).inDays;
+      final tail = left <= 0 ? 'خلص' : left == 1 ? 'فاضل يوم' : 'فاضل $left أيام';
+      bits.add('ينتهي ${_d(e)} ($tail)');
+    }
+    return bits.join(' • ');
+  }
 
   /// سطر بيقول للمستخدم هو ساحب أنهي نوع، عشان يمسك الغلط قبل ما يتصل.
   String get typeLabel {
@@ -180,7 +203,7 @@ class _SitePageState extends State<SitePage> {
                 : probe.contains('tunnel')
                     ? 'tunnel'
                     : '';
-    return _parse('$text\n$values', ws: section == 'websocket', section: section);
+    return SiteAccount.parse('$text\n$values', ws: section == 'websocket', section: section);
   }
 
   Future<void> _autoCreate() async {
@@ -246,7 +269,7 @@ class _SitePageState extends State<SitePage> {
     final probe = '$url\n$text'.toLowerCase();
     final section = fromUrl.isNotEmpty ? fromUrl : pick2(probe);
     final isWs = section == 'websocket';
-    final acc = _parse('$text\n$values', ws: isWs, section: section);
+    final acc = SiteAccount.parse('$text\n$values', ws: isWs, section: section);
     // مفيش بيانات = مفيش شيت بخانات فاضية. بنقول السبب ونسيب الصفحة زي ما هي
     setState(() {
       _busy = false;
@@ -263,8 +286,24 @@ class _SitePageState extends State<SitePage> {
   static final _ip = RegExp(r'\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b');
   static final _hostLike = RegExp(r'\b((?:[a-z0-9-]+\.)+(?:com|net|org|xyz|info|me|io|dev))\b', caseSensitive: false);
 
+  /// تاريخ الانتهاء لو الصفحة كتبته (2026-12-29 أو 29/12/2026)، وإلا تاريخ الإنشاء + ٤ أيام
+  /// (مدة حساب المزوّد المجاني المعروفة).
+  static DateTime? _expiryOf(String raw) {
+    final iso = RegExp(r'(20\d{2})-(\d{2})-(\d{2})').firstMatch(raw);
+    if (iso != null) {
+      final d = DateTime.tryParse('${iso.group(1)}-${iso.group(2)}-${iso.group(3)}');
+      if (d != null) return d;
+    }
+    final dmy = RegExp(r'\b(\d{1,2})/(\d{1,2})/(20\d{2})\b').firstMatch(raw);
+    if (dmy != null) {
+      final d = DateTime.tryParse('${dmy.group(3)}-${dmy.group(2)!.padLeft(2, '0')}-${dmy.group(1)!.padLeft(2, '0')}');
+      if (d != null) return d;
+    }
+    return null;
+  }
+
   /// استخراج تقريبي: أول IP، وبعده اليوزر والباسورد من اللابل اللي قبلهم أو من شكل u1234567.
-  static SiteAccount? _parse(String raw, {bool ws = false, String section = ''}) {
+  static SiteAccount? parse(String raw, {bool ws = false, String section = ''}) {
     final lines = raw.split(RegExp(r'[\r\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     String? host;
     // 1) اللي مكتوب جنب Host / IP / Server هو الأدق (صفحة الحساب بتكتبه كده)
@@ -325,7 +364,10 @@ class _SitePageState extends State<SitePage> {
       if (pm != null) port = int.parse(pm.group(1)!);
     }
     // مفيش اختراع باسورد من اليوزر: اللي مش موجود في الصفحة بيفضل فاضي والمستخدم يكتبه
-    return SiteAccount(host: host, user: user, pass: pass, port: port, kind: ws ? 'ws' : 'ssl', section: section);
+    final made = DateTime.now();
+    return SiteAccount(host: host, user: user, pass: pass, port: port, kind: ws ? 'ws' : 'ssl',
+        section: section, createdAt: made,
+        expiresAt: _expiryOf(raw) ?? made.add(const Duration(days: 4)));
   }
 
   Future<void> _edit(SiteAccount a) async {

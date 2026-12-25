@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'site.dart';
+import 'livewire.dart';
 
 /// سيرفر من مزوّد SSH المجاني (sshs8) اللي التطبيق بيسحب منه.
 /// [id] رقم السيرفر عند المزوّد، و[sub] هوست المزوّد اللي صفحة الحساب بتفتح عليه.
@@ -248,22 +249,24 @@ class _CarriersPageState extends State<CarriersPage> {
     setState(() { list = l; status = s; loading = false; note = l.isEmpty ? 'مقدرتش أقرا قايمة السيرفرات من الموقع دلوقتي.' : ''; });
   }
 
-  /// الزرار الواحد: بيفتح صفحة الحساب عند المزوّد، بيملا الفورم ويبعته،
-  /// وبيرجع بالبيانات. لو المزوّد غيّر الصفحة، المستخدم لسه قادر يسحب الحساب بإيده من نفس الشاشة.
+  /// الزرار الواحد: بيعمل الحساب عند المزوّد من غير متصفح.
+  ///
+  /// قبل كده كان بيفتح صفحة المزوّد جوه WebView ويملا الفورم ويدوس الزرار —
+  /// والموقع بقى Livewire، فالفورم بقى بيتجاهل الملء اليدوي والحساب ما كانش بيتعمل.
+  /// دلوقتي بنكلّم نفس الـ endpoint اللي الزرار بينده عليه (livewire.dart).
   Future<void> _create(Carrier c) async {
     if (busyKey != null) return;
-    setState(() { busyKey = c.key; });
-    SiteAccount? acc;
-    try {
-      acc = await Navigator.push<SiteAccount>(
-        context,
-        CupertinoPageRoute(builder: (_) => SitePage(startUrl: c.accountUrl, auto: true)),
-      );
-    } catch (_) {}
+    setState(() { busyKey = c.key; note = 'بعمل الحساب عند المزوّد...'; });
+    final r = await LivewirePull.createAccount(sub: c.sub, proto: c.proto, id: c.id);
     if (!mounted) return;
     setState(() => busyKey = null);
-    if (acc == null) return;
-    await Sshs8.setStatus(c.key, 'آخر حساب: ${acc.user} • ${_hhmm()}');
+    final acc = r.account;
+    if (acc == null) {
+      setState(() => note = r.error ?? 'مقدرتش أعمل الحساب — جرّب تاني أو سيرفر تاني.');
+      return;
+    }
+    final life = acc.lifeLabel;
+    await Sshs8.setStatus(c.key, 'آخر حساب: ${acc.user} • ${life.isEmpty ? _hhmm() : life}');
     if (!mounted) return;
     Navigator.pop(context, acc);
   }
@@ -297,8 +300,9 @@ class _CarriersPageState extends State<CarriersPage> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(color: const Color(0xFF161616), borderRadius: BorderRadius.circular(14)),
             child: const Text(
-              'دوس «إنشاء» على أي سيرفر: التطبيق بيعمل الحساب عند المزوّد ويرجع بالبيانات ويوصّل بيه على طول، '
-              'من غير ما تفتح الموقع ولا تنسخ حاجة. الحساب بياخد شوية ثواني.',
+              'دوس «إنشاء» على أي سيرفر: التطبيق بيعمل الحساب عند المزوّد لوحده ويرجع بالبيانات '
+              'ويوصّل بيه على طول، من غير متصفح ومن غير ما تنسخ حاجة. الحساب بياخد شوية ثواني، '
+              'وبيبان تحت اسم السيرفر تاريخه وتاريخ انتهائه (حسابات المزوّد المجانية ٤ أيام).',
               style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey),
             ),
           ),

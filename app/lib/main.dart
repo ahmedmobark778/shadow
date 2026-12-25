@@ -2562,6 +2562,8 @@ class _ServersTabState extends State<ServersTab> {
 
   Future<void> edit([Map? it]) async {
     final ctl = {
+      // سطر واحد يتلزق زي ما هو (من رسالة أو من صفحة المزوّد) وبيملا الخانات لوحده
+      'line': TextEditingController(text: ''),
       'name': TextEditingController(text: '${it?['name'] ?? ''}'),
       'host': TextEditingController(text: '${it?['host'] ?? ''}'),
       'port': TextEditingController(text: '${it?['port'] ?? '22'}'),
@@ -2581,6 +2583,7 @@ class _ServersTabState extends State<ServersTab> {
             children: {for (final e in modes.entries) e.key: Text(e.value, style: const TextStyle(fontSize: 12))},
           ),
           for (final e in const {
+            'line': 'الصق سطر: host:port@user:pass (بيملا اللي تحته)',
             'name': 'الاسم (اختياري)', 'host': 'الهوست / IP', 'port': 'البورت (22)',
             'user': 'اليوزر', 'pass': 'الباسورد', 'sni': 'SNI (لو SSL)',
           }.entries)
@@ -2597,12 +2600,30 @@ class _ServersTabState extends State<ServersTab> {
         ],
       )));
       if (ok != true) return;
+      // لو فيه سطر ملزوق، هو اللي بيحدد العنوان والبورت واليوزر والباسورد
+      final raw = ctl['line']!.text.trim();
+      var pHost = ctl['host']!.text.trim();
+      var pPort = ctl['port']!.text.trim();
+      var pUser = ctl['user']!.text.trim();
+      var pPass = ctl['pass']!.text;
+      if (raw.isNotEmpty) {
+        final p = parseServerLine(raw);
+        final line = p.line;
+        if (line == null) {
+          if (mounted) toast(context, p.error ?? 'السطر مش مفهوم');
+          return;
+        }
+        pHost = line.host;
+        pPort = '${line.port}';
+        pUser = line.user;
+        pPass = line.password;
+      }
       final body = <String, dynamic>{
         'name': ctl['name']!.text.trim(),
-        'host': ctl['host']!.text.trim(),
-        'port': ctl['port']!.text.trim(),
-        'user': ctl['user']!.text.trim(),
-        'pass': ctl['pass']!.text,
+        'host': pHost,
+        'port': pPort,
+        'user': pUser,
+        'pass': pPass,
         'sni': ctl['sni']!.text.trim(),
         'mode': mode,
       };
