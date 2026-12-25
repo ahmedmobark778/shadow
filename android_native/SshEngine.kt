@@ -216,6 +216,9 @@ class SshEngine(
     @Volatile private var dnsOk = 0
     @Volatile private var dnsFail = 0
     @Volatile private var dnsHit = 0
+    // اسم اترد عليه من غير عنوان A (NXDOMAIN أو مفيش سجل): ده رد سليم مش فشل قناة،
+    // وكان بيتحسب «فشل» فالسطر اللي المستخدم بيشوفه يقول ٦١ فشل من ٩٤ وهو مش فشل أصلاً.
+    @Volatile private var dnsNoAnswer = 0
     private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val dnsLocks = ConcurrentHashMap<String, Any>()
     // فشل حديث لاسم معيّن: منضيّعش وقت في إعادة المحاولة كل صفحة
@@ -244,7 +247,7 @@ class SshEngine(
             // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
             "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
-            (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • فشل $dnsFail" else "") +
+            (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • بدون عنوان $dnsNoAnswer • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
             (if (payloadFix.isNotEmpty()) "\n$payloadFix" else "") +
             (if (payloadUnknown.isNotEmpty()) "\nتوكنات مش مدعومة: $payloadUnknown" else "") +
@@ -726,7 +729,9 @@ class SshEngine(
 
     private fun parseDnsA(r: ByteArray): String? {
         if (r.size < 12) return null
-        if ((r[3].toInt() and 0x0f) != 0) return null          // RCODE لازم 0
+        // RCODE مش صفر (NXDOMAIN مثلاً) = السيرفر رد رد سليم إن الاسم مش موجود.
+        // ده مش فشل قناة، وبنرجّع "" عشان اللي برّه يفرّق بين الحالتين.
+        if ((r[3].toInt() and 0x0f) != 0) return ""
         val qd = ((r[4].toInt() and 0xff) shl 8) or (r[5].toInt() and 0xff)
         val an = ((r[6].toInt() and 0xff) shl 8) or (r[7].toInt() and 0xff)
         var p = 12
@@ -751,7 +756,8 @@ class SshEngine(
             }
             p += rdlen
         }
-        return null
+        // رد سليم من غير سجل A (مثلاً CNAME بس، أو الاسم ليه AAAA بس)
+        return ""
     }
 
     /**
@@ -799,7 +805,7 @@ class SshEngine(
                 watchdog = java.util.Timer(true).apply {
                     schedule(object : java.util.TimerTask() {
                         override fun run() { try { close() } catch (_: Throwable) {} }
-                    }, 4000)
+                    }, 6000)
                 }
                 val lb = readN(i, 2)
                 watchdog.cancel()
@@ -826,7 +832,10 @@ class SshEngine(
         dnsCache[name]?.let { if (it.second > System.currentTimeMillis()) { dnsHit++; return it.first } }
         // فشل قريب لنفس الاسم: منستناش مهلة كاملة تاني
         val neg = dnsNeg[name]
-        if (neg != null && neg > System.currentTimeMillis()) { dnsFail++; return null }
+        // اسم في الكاش السالب: مفيش استعلام جديد أصلاً، فمينفعش يتحسب فشل جديد.
+        // قبل كده كل إعادة محاولة لنفس الاسم كانت بتزوّد العدّاد، فاسم ميت واحد
+        // بيتحسب عشرات المرات ويطلع للمستخدم «٦١ فشل» وهو اسم أو اتنين.
+        if (neg != null && neg > System.currentTimeMillis()) return null
         val lock = dnsLocks.computeIfAbsent(name) { Any() }
         synchronized(lock) {
             dnsCache[name]?.let { if (it.second > System.currentTimeMillis()) { dnsHit++; return it.first } }
@@ -837,6 +846,13 @@ class SshEngine(
                 // توزيع على القناتين عشان استعلامين في نفس اللحظة ما يستنّوش بعض
                 val pick = if (idx == 0) dnsRR.getAndIncrement() and 3 else 0   // ٤ قنوات: القناع لازم يغطيها كلها
                 val ip = pool[pick].query(q)
+                if (ip != null && ip.isEmpty()) {
+                    // السيرفر رد إن الاسم مش موجود أو مفيش ليه A — مش فشل قناة.
+                    dnsNoAnswer++
+                    if (dnsNeg.size > 2000) dnsNeg.clear()
+                    dnsNeg[name] = System.currentTimeMillis() + 30_000L
+                    return null
+                }
                 if (ip != null) {
                     if (dnsCache.size > 2000) dnsCache.clear()   // الكاش كان بيتمسح كله عند 500
                     dnsCache[name] = ip to (System.currentTimeMillis() + 300_000L)
