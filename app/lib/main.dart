@@ -3588,6 +3588,8 @@ class PyIdePage extends StatefulWidget {
 class _PyIdePageState extends State<PyIdePage> {
   static const ch = MethodChannel('shadow/vpn');
   late final TextEditingController code = TextEditingController(text: widget.code);
+  final inputCtl = TextEditingController();   // سطر الإدخال وقت التشغيل
+  final inputFocus = FocusNode();
   final outScroll = ScrollController();
   String? id;
   String out = '';
@@ -3601,13 +3603,33 @@ class _PyIdePageState extends State<PyIdePage> {
   void initState() {
     super.initState();
     code.addListener(() { if (!dirty) setState(() => dirty = true); });
+    // سكريبت كان شغال وسيبنا الشاشة: بنرجع نمسك فيه بدل ما يفضل شغال ومش باين.
+    _reattach();
+  }
+
+  Future<void> _reattach() async {
+    final saved = await Api.prefGet('py_run:${widget.name}');
+    if (saved == null || saved.isEmpty || !mounted) return;
+    id = saved;
+    setState(() { running = true; done = false; starting = false; });
+    timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
+  }
+
+  /// سطر بنكتبه للسكريبت اللي شغال (input() في بايثون بيقراه).
+  Future<void> _send() async {
+    final t = inputCtl.text;
+    if (id == null || t.trim().isEmpty) return;
+    inputCtl.clear();
+    setState(() => out += '$t\n');
+    try { await ch.invokeMethod('pySend', {'id': id, 'text': t}); } catch (_) {}
+    if (outScroll.hasClients) outScroll.jumpTo(outScroll.position.maxScrollExtent);
   }
 
   @override
   void dispose() {
+    // مش بنوقف السكريبت لما نسيب الشاشة — بيفضل شغال لحد ما المستخدم يوقفه بنفسه.
     timer?.cancel();
-    if (id != null && running) ch.invokeMethod('pyStop', {'id': id}).catchError((_) {});
-    code.dispose(); outScroll.dispose();
+    code.dispose(); inputCtl.dispose(); inputFocus.dispose(); outScroll.dispose();
     super.dispose();
   }
 
@@ -3619,6 +3641,7 @@ class _PyIdePageState extends State<PyIdePage> {
     try {
       final r = await ch.invokeMethod('pyStart', {'name': widget.name, 'code': code.text, 'req': ''});
       id = '$r';
+      await Api.prefSet('py_run:${widget.name}', id!);
       if (mounted) setState(() => starting = false);
       timer = Timer.periodic(const Duration(milliseconds: 250), (_) => _poll());
     } on PlatformException catch (e) {
@@ -3650,6 +3673,7 @@ class _PyIdePageState extends State<PyIdePage> {
           seq = (d['seq'] as num).toInt();
           if (fin) { done = true; running = false; exitCode = d['exit']; }
         });
+        if (fin) { try { await Api.prefSet('py_run:${widget.name}', ''); } catch (_) {} }
         if (fin) timer?.cancel();
         WidgetsBinding.instance.addPostFrameCallback((_) { if (outScroll.hasClients) outScroll.jumpTo(outScroll.position.maxScrollExtent); });
       }
@@ -3658,6 +3682,7 @@ class _PyIdePageState extends State<PyIdePage> {
 
   Future<void> _stop() async {
     if (id != null) { try { await ch.invokeMethod('pyStop', {'id': id}); } catch (_) {} }
+    try { await Api.prefSet('py_run:${widget.name}', ''); } catch (_) {}
     timer?.cancel();
     if (mounted) setState(() { running = false; done = true; out += '\n[اتوقف]\n'; });
   }
@@ -3741,6 +3766,21 @@ class _PyIdePageState extends State<PyIdePage> {
                 Text('الحل: ${explainPyError(out)!.action}', style: const TextStyle(fontSize: 12.5, color: Color(0xFFE8D5C0))),
               ]),
             )),
+          // سطر الإدخال: بايثون بيسأل (input) والمستخدم بيرد من هنا وهو شغال
+          if (running && !done) Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: Row(children: [
+              Expanded(child: CupertinoTextField(
+                controller: inputCtl, focusNode: inputFocus,
+                placeholder: 'اكتب هنا وسيب السكريبت يقرا (Enter)',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                padding: const EdgeInsets.all(9),
+                onSubmitted: (_) => _send(),
+                decoration: BoxDecoration(color: const Color(0xFF141821), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFF232B3B))),
+              )),
+              const SizedBox(width: 6),
+              CupertinoButton(padding: const EdgeInsets.all(8), onPressed: _send, child: const Icon(CupertinoIcons.arrow_up_circle_fill, size: 26, color: kAccent)),
+            ])),
           Expanded(flex: 2, child: Container(
             width: double.infinity,
             margin: const EdgeInsets.fromLTRB(10, 0, 10, 10), padding: const EdgeInsets.all(10),
