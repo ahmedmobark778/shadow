@@ -103,25 +103,41 @@ class SshEngine(
         // 1) TCP: مباشر أو عن طريق بروكسي (الـ payload هو اللي بيطلب من البروكسي يوصّل للسيرفر)
         val tHost = proxy?.substringBeforeLast(':') ?: host
         val tPort = proxy?.substringAfterLast(':')?.toIntOrNull() ?: port
-        var sock = Socket()
-        try {
-            sock.bind(null)   // بيعمل الـ fd فعلياً، لازم قبل protect
-            if (!protect(sock)) throw java.io.IOException("فشل استثناء سوكيت SSH من النفق (protect)")
+        // الاتصال + المصافحة. لو الـ SNI المستعار (اسم موقع تاني بيتخبى وراه الاتصال) فشل،
+        // بنعيد المحاولة مرة واحدة باسم السيرفر نفسه قبل ما نحسب المحاولة فاشلة:
+        // «ekb.eg» مثلاً موقع بنك، وممكن يكون محجوب على شبكات مصرية، فكل محاولة SSL تفشل
+        // من غير ما يكون السيرفر نفسه فيه حاجة.
+        fun openConn(useSni: String): Socket {
+            val s = Socket()
+            s.bind(null)   // بيعمل الـ fd فعلياً، لازم قبل protect
+            if (!protect(s)) throw java.io.IOException("فشل استثناء سوكيت SSH من النفق (protect)")
             onStage("جاري الاتصال بـ $tHost:$tPort ...")
-            sock.tcpNoDelay = true
-            sock.keepAlive = true
-            try { sock.receiveBufferSize = 8 * 1024 * 1024; sock.sendBufferSize = 8 * 1024 * 1024 } catch (_: Throwable) {}
+            s.tcpNoDelay = true
+            s.keepAlive = true
+            try { s.receiveBufferSize = 8 * 1024 * 1024; s.sendBufferSize = 8 * 1024 * 1024 } catch (_: Throwable) {}
             val tIp = resolveHost(tHost)
             if (tIp != tHost) onStage("عنوان السيرفر: $tIp")
-            sock.connect(InetSocketAddress(tIp, tPort), CONNECT_TIMEOUT_MS)
-
-            // 2) TLS بالـ SNI المطلوب
-            if (useSsl) { onStage("مصافحة TLS (SNI: $sni) ..."); sock = tls(sock, sni, tPort) }
+            s.connect(InetSocketAddress(tIp, tPort), CONNECT_TIMEOUT_MS)
+            if (!useSsl) return s
+            onStage("مصافحة TLS (SNI: $useSni) ...")
+            return tls(s, useSni, tPort)
+        }
+        val sniLadder = if (useSsl && sni != host) listOf(sni, host) else listOf(sni)
+        var usedSni = sniLadder.first()
+        var sock: Socket = try {
+            openConn(usedSni)
+        } catch (e: Throwable) {
+            if (sniLadder.size < 2) throw e
+            onStage("المصافحة فشلت بالـ SNI المستعار — بحاول باسم السيرفر نفسه...")
+            usedSni = sniLadder[1]
+            openConn(usedSni)
+        }
+        try {
 
             // 3) payload
             var ins: InputStream = sock.getInputStream()
             val outs: OutputStream = sock.getOutputStream()
-            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, sni) }
+            if (usePayload) { onStage("إرسال الـ Payload ..."); ins = sendPayload(sock, ins, outs, payload, host, port, usedSni) }
 
             // 4) SSH فوق السوكيت الجاهز
             onStage("مصادقة SSH ...")
