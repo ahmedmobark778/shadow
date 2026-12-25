@@ -270,6 +270,9 @@ class SshEngine(
             "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             "\nداتا النفق: طالع ${bytesUp / 1024} كيلو • نازل ${bytesDown / 1024} كيلو" +
+            // مقارنة عدّاد SSH بعدّاد واجهة الـ TUN: لو TUN أكبر بكتير يبقى في إعادة إرسال
+            // جوه النفق (تجزئة/MTU) — وده اللي بياكل داتا من غير ما يبان في السرعة.
+            tunCompare() +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • بدون عنوان $dnsNoAnswer • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
             (if (payloadFix.isNotEmpty()) "\n$payloadFix" else "") +
@@ -277,6 +280,19 @@ class SshEngine(
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
+
+    /// سطر مقارنة: اللي عدّى على واجهة الـ TUN مقابل اللي عدّى على SSH.
+    /// النسبة ١.٠ = مفيش زيادة. ٢.٠ = التطبيق بيستهلك الضعف (إعادة إرسال).
+    private fun tunCompare(): String {
+        val name = ShadowVpnService.tunIface ?: return ""
+        val rx = android.net.TrafficStats.getRxBytes(name)
+        val tx = android.net.TrafficStats.getTxBytes(name)
+        if (rx < 0 || tx < 0) return ""
+        val down = if (bytesDown > 0) rx.toDouble() / bytesDown.toDouble() else 0.0
+        val up = if (bytesUp > 0) tx.toDouble() / bytesUp.toDouble() else 0.0
+        fun f(x: Double) = if (x <= 0) "-" else String.format(java.util.Locale.US, "%.2f", x)
+        return "\nداتا الـ TUN: طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو • TUN/SSH نازل ${f(down)} • طالع ${f(up)}"
+    }
 
     // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
     private fun runSelfTest(s: Session) {

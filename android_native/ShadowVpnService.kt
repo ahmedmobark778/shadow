@@ -40,6 +40,9 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
+        // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من العنوان 198.18.0.1
+        // عشان نقرا عدّاد النظام للواجهة ونقارنه بعدّاد SSH (كشف إعادة الإرسال).
+        @Volatile var tunIface: String? = null
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
@@ -319,7 +322,7 @@ class ShadowVpnService : VpnService() {
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
-            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1400)
+            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1300)
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
@@ -333,6 +336,10 @@ class ShadowVpnService : VpnService() {
                 if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
             } else if (!isSsh) b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
+            tunIface = try {
+                java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == "198.18.0.1" } }?.name
+            } catch (_: Throwable) { null }
 
             val cfg = File(filesDir, "tun.yml")
             // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
@@ -340,7 +347,7 @@ class ShadowVpnService : VpnService() {
             val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
                 .getString("flutter.pref:share", "0") == "1"
             val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
-            val yml = StringBuilder("tunnel:\n  mtu: 1400\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
+            val yml = StringBuilder("tunnel:\n  mtu: 1300\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
             // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
             // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
             // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
@@ -350,6 +357,9 @@ class ShadowVpnService : VpnService() {
             // tcp-read-write-timeout كان 120 ثانية: أي اتصال ساكت دقيقتين (تاب مفتوح، websocket، لعبة) كان بيتقفل.
             // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
             // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
+            // ونزل من 1400 لـ 1300: جوه SSH فيه TLS وSSH وTCP فوق بعض، فالـ 1400 كان بيتقطّع
+            // على الشبكة والجزء الضايع بيتبعت تاني — وده بياكل داتا من غير ما يبان في السرعة.
+            // 1300 بيسيب هامش آمن، والفرق بيبان في سطر «داتا الـ TUN / SSH» في التشخيص.
             // بافر أكبر بكتير: على شبكة بخطوة 300-600ms البافر الصغير هو اللي بيحدد السرعة، مش البروتوكول.
             // البافر بيتحدد على حسب رام الجهاز: 128 ميجا على الأجهزة الكبيرة، وأقل على الصغيرة
             // عشان مايحصلش OOM على موبايلات 32-بت برام 2 جيجا.
@@ -500,6 +510,7 @@ class ShadowVpnService : VpnService() {
     }
 
     private fun stopAll(stopSelfToo: Boolean = true) {
+        tunIface = null
         try { sup?.stop() } catch (_: Throwable) {}
         sup = null
         running = false
