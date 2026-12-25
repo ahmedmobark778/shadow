@@ -15,8 +15,16 @@ object PyBridge {
         return m
     }
 
-    fun start(ctx: Context, name: String, code: String, req: String): String =
-        mod(ctx).callAttr("start", name, code, req).toString()
+    // عدد السكريبتات الشغالة: أول واحد بيفتح الخدمة الأمامية، وآخر واحد بيقفلها
+    private var active = 0
+
+    @Synchronized
+    fun start(ctx: Context, name: String, code: String, req: String): String {
+        val id = mod(ctx).callAttr("start", name, code, req).toString()
+        active++
+        PyKeepAlive.on(ctx)
+        return id
+    }
 
     fun poll(ctx: Context, id: String, since: Int): String =
         mod(ctx).callAttr("poll", id, since).toString()
@@ -24,7 +32,12 @@ object PyBridge {
     fun send(ctx: Context, id: String, text: String): Boolean =
         mod(ctx).callAttr("send", id, text).toBoolean()
 
-    fun stop(ctx: Context, id: String): Boolean =
-        mod(ctx).callAttr("stop", id).toBoolean()
+    @Synchronized
+    fun stop(ctx: Context, id: String): Boolean {
+        val ok = mod(ctx).callAttr("stop", id).toBoolean()
+        active = if (active > 0) active - 1 else 0
+        if (active == 0) PyKeepAlive.off(ctx)
+        return ok
+    }
 }
 

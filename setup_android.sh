@@ -6,7 +6,7 @@ PKG="com.shadow.shadow_terminal_plus"
 [ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
-for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine HostResolver TunnelSupervisor WarpRegistrar; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine HostResolver TunnelSupervisor WarpRegistrar PyKeepAlive; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
 # PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
 # و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
@@ -103,6 +103,13 @@ if 'ShadowVpnService' not in m:
     m=m.replace('<application','%s<application'%perms,1)
     m=re.sub(r'(<application[^>]*?)>',r'\1 android:usesCleartextTraffic="true">',m,1)
     m=m.replace('</application>',svc+'</application>')
+if 'PyKeepAlive' not in m:
+    pysvc='''<service android:name=".PyKeepAlive" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="python"/>
+        </service>
+    '''
+    m=m.replace('</application>',pysvc+'</application>')
+    open('android/app/src/main/AndroidManifest.xml','w').write(m)
     open('android/app/src/main/AndroidManifest.xml','w').write(m)
 m=open('android/app/src/main/AndroidManifest.xml').read()
 if 'shadowterminal' not in m:
