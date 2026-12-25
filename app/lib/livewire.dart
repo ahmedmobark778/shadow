@@ -146,7 +146,7 @@ class LivewirePull {
       final text = _textOf(html);
       final probe = '$snapUser\n$snapPass\n$text';
       final section = proto.toLowerCase().contains('websocket') ? 'websocket' : 'dropbear';
-      var acc = SiteAccount.parse(
+      var acc = parseSiteAccount(
         probe,
         ws: section == 'websocket',
         section: section,

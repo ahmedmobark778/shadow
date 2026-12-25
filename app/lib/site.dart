@@ -203,7 +203,7 @@ class _SitePageState extends State<SitePage> {
                 : probe.contains('tunnel')
                     ? 'tunnel'
                     : '';
-    return SiteAccount.parse('$text\n$values', ws: section == 'websocket', section: section);
+    return parseText('$text\n$values', ws: section == 'websocket', section: section);
   }
 
   Future<void> _autoCreate() async {
@@ -269,7 +269,7 @@ class _SitePageState extends State<SitePage> {
     final probe = '$url\n$text'.toLowerCase();
     final section = fromUrl.isNotEmpty ? fromUrl : pick2(probe);
     final isWs = section == 'websocket';
-    final acc = SiteAccount.parse('$text\n$values', ws: isWs, section: section);
+    final acc = parseText('$text\n$values', ws: isWs, section: section);
     // مفيش بيانات = مفيش شيت بخانات فاضية. بنقول السبب ونسيب الصفحة زي ما هي
     setState(() {
       _busy = false;
@@ -303,7 +303,7 @@ class _SitePageState extends State<SitePage> {
   }
 
   /// استخراج تقريبي: أول IP، وبعده اليوزر والباسورد من اللابل اللي قبلهم أو من شكل u1234567.
-  static SiteAccount? parse(String raw, {bool ws = false, String section = ''}) {
+  static SiteAccount? parseText(String raw, {bool ws = false, String section = ''}) {
     final lines = raw.split(RegExp(r'[\r\n]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     String? host;
     // 1) اللي مكتوب جنب Host / IP / Server هو الأدق (صفحة الحساب بتكتبه كده)
@@ -478,3 +478,8 @@ class _SitePageState extends State<SitePage> {
 
 const Color kSiteAccent = Color(0xFF1E88E5);
 
+
+/// قراءة حساب من نص صفحة المزوّد (بعد شيل التاجات). بتستخدمها شاشة المتصفح
+/// ومسار Livewire اللي بيعمل الحساب من غير متصفح — نفس القواعد في الاتنين.
+SiteAccount? parseSiteAccount(String raw, {bool ws = false, String section = ''}) =>
+    _SitePageState.parseText(raw, ws: ws, section: section);
