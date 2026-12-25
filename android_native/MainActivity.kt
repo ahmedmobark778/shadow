@@ -56,6 +56,11 @@ class MainActivity : FlutterActivity() {
                 "stats" -> result.success(readStats())
                 "setReconnect" -> { ShadowVpnService.autoReconnect = call.argument<Boolean>("value") ?: true; result.success(true) }
                 // بايثون مدمج: تشغيل السكريبت جوه التطبيق نفسه
+                // إشعار نظام لما تنزل نسخة جديدة (غير الإشعار اللي جوه التطبيق)
+                "notify" -> {
+                    postNotification(call.argument<String>("title") ?: "Shadow", call.argument<String>("body") ?: "")
+                    result.success(true)
+                }
                 "pyAvailable" -> result.success(PyBridge.available)
                 "pyStart" -> pyCall(result) { PyBridge.start(this, call.argument<String>("name") ?: "script", call.argument<String>("code") ?: "", call.argument<String>("req") ?: "") }
                 "pyPoll" -> pyCall(result) { PyBridge.poll(this, call.argument<String>("id") ?: "", call.argument<Int>("since") ?: 0) }
@@ -308,6 +313,25 @@ class MainActivity : FlutterActivity() {
             val st = TProxyService.TProxyGetStats()
             if (st.size >= 4) mapOf("tx" to st[1], "rx" to st[3]) else null
         } catch (_: Throwable) { null }
+    }
+
+    private fun postNotification(title: String, body: String) {
+        try {
+            val nm = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            val chId = "shadow_update"
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (nm.getNotificationChannel(chId) == null) {
+                    nm.createNotificationChannel(android.app.NotificationChannel(chId, "تحديثات التطبيق", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+                }
+            }
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
+            val pi = android.app.PendingIntent.getActivity(this, 0, intent, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            val b = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(this, chId)
+                    else @Suppress("DEPRECATION") android.app.Notification.Builder(this)
+            nm.notify(0x5A0E, b.setContentTitle(title).setContentText(body)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentIntent(pi).setAutoCancel(true).build())
+        } catch (_: Throwable) {}
     }
 
     private fun readFully(i: InputStream, b: ByteArray) {

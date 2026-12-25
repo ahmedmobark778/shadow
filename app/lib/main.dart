@@ -104,7 +104,7 @@ String errText(Object e) {
     'banned': 'الحساب ده محظور', 'forbidden': 'مش مسموح لك بالعملية دي', 'empty': 'الحقل فاضي',
   };
   if (map.containsKey(m)) return map[m]!;
-  if (m == '404') return 'الميزة دي مش موجودة على السيرفر، يعني الباك إند على Spaceify لسه قديم. افتح (عنوان السيرفر)/api/health وتأكد إن فيه scripts، ولو مش موجود ارفع آخر نسخة وأعمل Restart.';
+  if (m == '404') return 'الميزة دي مش موجودة على السيرفر اللي التطبيق بيتكلم معاه. جرّب تحدّث التطبيق، ولو لسه، السيرفر محتاج آخر نسخة من الباك-إند.';
   if (m == '413') return 'الحجم كبير على السيرفر.';
   if (RegExp(r'^5\d\d$').hasMatch(m)) return 'السيرفر فيه مشكلة دلوقتي ($m). جرّب بعد شوية.';
   return m;
@@ -722,6 +722,13 @@ class _ConnectPageState extends State<ConnectPage> {
   // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
   Future<void> _checkUpdate({bool loud = false}) async {
     if (kBuild <= 0) return;
+    // مرة في اليوم، أو لما المستخدم يطلب بنفسه. قبل كده كان بيفحص مع كل فتحة تطبيق
+    // وكل تحديث، ولو السيرفر اتأخر يعلّق علامة حمراء على الشاشة.
+    if (!loud) {
+      final at = int.tryParse(await Api.prefGet('update_at') ?? '') ?? 0;
+      if (DateTime.now().millisecondsSinceEpoch - at < 24 * 3600 * 1000) return;
+    }
+    try { await Api.prefSet('update_at', '${DateTime.now().millisecondsSinceEpoch}'); } catch (_) {}
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         // كاش-باستنغ: بعد ما ننشر نسخة، الرد المخزّن على السيرفر أو على الطريق كان
@@ -738,7 +745,16 @@ class _ConnectPageState extends State<ConnectPage> {
           if (loud && mounted) toast(context, 'السيرفر لسه بيرجّع رقم إصدار قديم ($b) — جرّب تاني بعد شوية.');
           return;
         }
+        final was = newBuild;
         setState(() { upFail = false; newBuild = b > kBuild ? b : 0; });
+        // إشعار نظام عادي لما تنزل نسخة جديدة، مرة واحدة لكل رقم بناء
+        if (newBuild > 0 && newBuild != was) {
+          final seen = await Api.prefGet('update_notified') ?? '';
+          if (seen != '$newBuild') {
+            await Api.prefSet('update_notified', '$newBuild');
+            try { await ch.invokeMethod('notify', {'title': 'نسخة جديدة من Shadow', 'body': 'الإصدار ${newBuild} جاهز — اضغط للتحميل'}); } catch (_) {}
+          }
+        }
         return;
       } catch (e) {
         if (attempt == 0) { await Future.delayed(const Duration(seconds: 2)); continue; }
@@ -1320,18 +1336,6 @@ class _ConnectPageState extends State<ConnectPage> {
         SliverList(delegate: SliverChildListDelegate([
           _netStrip(),
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
-          if (upFail)
-            GestureDetector(
-              onTap: () => _checkUpdate(loud: true),
-              child: Container(
-                margin: const EdgeInsets.fromLTRB(16, 4, 16, 6), padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: kRed.withOpacity(.14), borderRadius: BorderRadius.circular(12)),
-                child: Row(children: [
-                  const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: kRed, size: 18), const SizedBox(width: 10),
-                  const Expanded(child: Text('مش قادر أتأكد من آخر نسخة. اضغط للمحاولة تاني.')),
-                ]),
-              ),
-            ),
           if (newBuild > 0)
             GestureDetector(
               onTap: () => launchUrl(Uri.parse('${Api.base}/download'), mode: LaunchMode.externalApplication),
@@ -1597,8 +1601,15 @@ class _ConnectPageState extends State<ConnectPage> {
                 Text(tr('رفع'), style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
               ]),
               const SizedBox(height: 10),
-              Text('${tr('استهلاك الجلسة')}: ${fmtBytes(up + down)}   •   ${tr('الإجمالي')}: ${fmtBytes(totalBytes)}',
-                  textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+              GestureDetector(
+                onTap: () async {
+                  final p = await SharedPreferences.getInstance();
+                  await p.setInt('usage_total', 0);
+                  if (mounted) setState(() => totalBytes = 0);
+                },
+                child: Text('${tr('الجلسة')}: ${fmtBytes(up + down)}   •   إجمالي من أول تثبيت: ${fmtBytes(totalBytes)} (اضغط للتصفير)',
+                    textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+              ),
             ])),
           ],
           const SizedBox(height: 30),
@@ -2028,7 +2039,8 @@ class _AdminPageState extends State<AdminPage> {
   @override
   Widget build(BuildContext c) {
     final tabs = <String, Widget>{
-      'إحصاء': const StatsTab(), 'مزوّدين': const ProvidersTab(), 'سيرفرات': const ServersTab(),
+      // «مزوّدين» اتشال من اللوحة بطلب المستخدم: بيفتح نفس الموقع اللي بياخد منه السيرفرات بإيده
+      'إحصاء': const StatsTab(), 'سيرفرات': const ServersTab(),
       'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
       if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
       'إشعارات': const NoticesTab(),
@@ -2166,11 +2178,16 @@ class _ProvidersTabState extends State<ProvidersTab> {
 
   // "من كام دقيقة" — أسهل في القراءة من تاريخ كامل على شاشة إدارة
   String _ago(int ms) {
-    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ms));
-    if (d.inMinutes < 1) return 'دلوقتي';
+    if (ms <= 0) return 'لسه ما اتعملش';
+    // السيرفر بيرجّع الوقت بالثواني في بعض المسارات وبالملي في غيرها — «٢٠٨١٢ يوم»
+    // كانت ناتج قسمة ثواني على ١٠٠٠. بنميّز بالحجم بدل ما نفترض.
+    final v = ms < 100000000000 ? ms * 1000 : ms;
+    final d = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(v));
+    if (d.isNegative || d.inMinutes < 1) return 'دلوقتي';
     if (d.inMinutes < 60) return 'من ${d.inMinutes} دقيقة';
     if (d.inHours < 24) return 'من ${d.inHours} ساعة';
-    return 'من ${d.inDays} يوم';
+    if (d.inDays < 365) return 'من ${d.inDays} يوم';
+    return 'من زمان';
   }
 
   Widget _stat(String v, String t, Color col) => Expanded(child: Column(children: [
