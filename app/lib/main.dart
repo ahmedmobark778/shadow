@@ -655,6 +655,9 @@ class _ConnectPageState extends State<ConnectPage> {
   int? ms; // null = بيفحص، -1 = مفيش إشارة
   int up = 0, down = 0, lastUp = 0, lastDown = 0, totalBytes = 0, samples = 0;
   double spUp = 0, spDown = 0;
+  // نتيجة قياس السرعة الحقيقي (ميجابت/ثانية) بعد الاتصال. null = لسه ما اتقاسش.
+  double? speedMbps;
+  bool speedTesting = false;
   // عدّاد النفق بيرجّع أرقام؟ لو لأ الشاشة تقول "بدون بيانات" بدل ٠ بايت/ثانية
   bool statsOk = true;
 
@@ -1017,8 +1020,39 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  // قياس سرعة حقيقي بعد الاتصال: تنزيل ٢٥٦ كيلو من نقطة سريعة عبر النفق نفسه.
+  // قبل كده «قوة الإشارة» كانت زمن فتح اتصال TCP جوه النفق (٣ رحلات فوق TCP تاني)،
+  // فكانت بتطلع عالية على طول والشاشة تقول «ضعيفة» والنت شغال سريع — ده اللي اشتكى منه.
+  Future<void> _speedTest() async {
+    if (speedTesting || !connected) return;
+    speedTesting = true;
+    if (mounted) setState(() {});
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=262144'));
+      req.headers.set('Cache-Control', 'no-cache');
+      final sw2 = Stopwatch()..start();
+      final res = await req.close().timeout(const Duration(seconds: 25));
+      var n = 0;
+      await for (final chunk in res) { n += chunk.length; }
+      sw2.stop();
+      final t = sw2.elapsedMilliseconds;
+      if (res.statusCode == 200 && n > 64 * 1024 && t > 0) {
+        final mbps = (n * 8) / (t * 1000.0);
+        if (mounted) setState(() => speedMbps = mbps);
+      }
+    } catch (_) {
+      // فشل القياس مش معناه إن النت واقع — بنسيب الشاشة على قياس الإشارة
+    } finally {
+      client.close(force: true);
+      speedTesting = false;
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _onConnected() async {
     _set(true);
+    Future.delayed(const Duration(seconds: 4), () { if (mounted && connected) _speedTest(); });
     Api.cacheSet('last_cfg', cfg?['id']);
     Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
   }
@@ -1124,6 +1158,7 @@ class _ConnectPageState extends State<ConnectPage> {
       sw..reset()..start();
       tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
       ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0; statsOk = true;
+      speedMbps = null; speedTesting = false;
       histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
     } else {
@@ -1225,11 +1260,20 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   int get _level {
+    // السرعة المقاسة هي الحكم الأول؛ زمن الاتصال احتياطي بس
+    final sp = speedMbps;
+    if (sp != null) {
+      if (sp >= 8) return 4;
+      if (sp >= 3) return 3;
+      if (sp >= 1) return 2;
+      return 1;
+    }
     final m = ms;
     if (m == null || m < 0) return 0;
-    if (m <= 120) return 4;
-    if (m <= 250) return 3;
-    if (m <= 500) return 2;
+    // جوه نفق TCP فوق TCP، زمن فتح الاتصال = ٣ رحلات، فالأرقام أعلى بطبيعتها
+    if (m <= 300) return 4;
+    if (m <= 600) return 3;
+    if (m <= 1000) return 2;
     return 1;
   }
 
@@ -1527,6 +1571,22 @@ class _ConnectPageState extends State<ConnectPage> {
                 child: CustomPaint(painter: TrafficGraph(histDown, histUp)),
               ),
               const SizedBox(height: 6),
+              if (speedTesting || speedMbps != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Center(
+                    child: Text(
+                      speedTesting
+                          ? 'بجرب السرعة...'
+                          : 'السرعة: ${speedMbps!.toStringAsFixed(1)} ميجا/ث — ${tr(const ['', 'ضعيفة', 'متوسطة', 'جيدة', 'ممتازة'][_level])}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: speedTesting ? CupertinoColors.systemGrey : (_level >= 3 ? kGreen : (_level == 2 ? CupertinoColors.systemOrange : kRed)),
+                      ),
+                    ),
+                  ),
+                ),
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Container(width: 8, height: 8, decoration: const BoxDecoration(color: kGreen, shape: BoxShape.circle)),
                 const SizedBox(width: 5),
