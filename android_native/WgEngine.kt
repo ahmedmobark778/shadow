@@ -30,6 +30,10 @@ object WgEngine {
 
     private var backend: Backend? = null
     private var tunnel: TunnelImpl? = null
+    // محاولة واحدة في المرة: السوبرفايزر والواجهة الاتنين بينادوا connect،
+    // وكل محاولة بقت بتاخد لحد ٢٨ ثانية (مصافحة + بورت بديل)، فلو اتنين اشتغلوا
+    // مع بعض التطبيق بيعلّق والاتصال بيتلخبط.
+    private val connecting = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private class TunnelImpl(private val n: String) : Tunnel {
         override fun getName(): String = n
@@ -44,6 +48,7 @@ object WgEngine {
     @Synchronized
     fun connect(ctx: Context, conf: String, label: String): String? {
         lastError = null
+        if (!connecting.compareAndSet(false, true)) return "محاولة اتصال شغالة بالفعل — استنى ثانية."
         try {
             // ملفات WARP الجاهزة كلها بمفتاح واحد، ولو اتقفل النفق بيسكت تماماً على أي شبكة.
             // بنسجّل جهاز WARP للجهاز ده بمفتاح طازه، والملف الأصلي بيفضل شبكة أمان لو التسجيل فشل.
@@ -144,6 +149,8 @@ object WgEngine {
             stage = ""
             lastError = "فشل WireGuard: ${e.message ?: e.toString()}"
             return lastError
+        } finally {
+            connecting.set(false)
         }
     }
 
