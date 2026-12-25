@@ -18,12 +18,10 @@ void main() {
   });
 
   testWidgets('WgPage بيعرض ملف محفوظ ويقرا الـ Endpoint', (tester) async {
-    // getInstance بيحتفظ بنسخة واحدة: من غير resetStatic الفحص التاني بيشوف
-    // القيم الفاضية بتاعة الفحص الأول، فالصفحة تفضل فاضية والفحص يفشل.
-    SharedPreferences.resetStatic();
-    SharedPreferences.setMockInitialValues({
-      'wg_profiles': '[{"id":"u1","name":"ملفي","conf":"[Interface]\\nPrivateKey = a\\nAddress = 10.0.0.2/32\\n\\n[Peer]\\nPublicKey = b\\nEndpoint = 1.2.3.4:51820\\nAllowedIPs = 0.0.0.0/0\\n"}]'
-    });
+    // getInstance بيحتفظ بنسخة واحدة بين الفحوصات، فبنكتب القيمة على نفس النسخة
+    // بدل ما نفترض إن setMockInitialValues هيعمل نسخة جديدة.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('wg_profiles', '[{"id":"u1","name":"ملفي","conf":"[Interface]\\nPrivateKey = a\\nAddress = 10.0.0.2/32\\n\\n[Peer]\\nPublicKey = b\\nEndpoint = 1.2.3.4:51820\\nAllowedIPs = 0.0.0.0/0\\n"}]');
     await tester.pumpWidget(const CupertinoApp(home: WgPage()));
     // الصفحة بتقرا البروفايلات الجاهزة من ملفات جوه التطبيق (rootBundle) قبل ملفات المستخدم،
     // فالتحميل بياخد أكتر من ٣٠٠ مللي في الفحص. بنستنى لحد ما تظهر بدل ما نفترض مدة.
