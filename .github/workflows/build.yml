@@ -156,6 +156,13 @@ jobs:
             exit 1
           fi
 
+      # فحص الشاشات قبل البناء: بيشتغل على الجهاز اللي بيبني (من غير محاكي ومن غير داتا)،
+      # وبيمسك الأعطال اللي كانت بتوصل للمستخدم زي «شاشة رمادية فاضية» أو استثناء وقت الرسم.
+      - name: Widget tests (screens render, no exceptions)
+        run: |
+          cd app
+          flutter test --reporter expanded
+
       # بناء واحد، من غير أي fallback: يا بايثون المدمج جوه الـ APK، يا الـ run بيفشل بسبب واضح.
       - name: Build APK (embedded Python, no fallback)
         env:
