@@ -18,6 +18,9 @@ void main() {
   });
 
   testWidgets('WgPage بيعرض ملف محفوظ ويقرا الـ Endpoint', (tester) async {
+    // getInstance بيحتفظ بنسخة واحدة: من غير resetStatic الفحص التاني بيشوف
+    // القيم الفاضية بتاعة الفحص الأول، فالصفحة تفضل فاضية والفحص يفشل.
+    SharedPreferences.resetStatic();
     SharedPreferences.setMockInitialValues({
       'wg_profiles': '[{"id":"u1","name":"ملفي","conf":"[Interface]\\nPrivateKey = a\\nAddress = 10.0.0.2/32\\n\\n[Peer]\\nPublicKey = b\\nEndpoint = 1.2.3.4:51820\\nAllowedIPs = 0.0.0.0/0\\n"}]'
     });
