@@ -114,12 +114,16 @@ class Sshs8 {
       }
     }
 
-    // ٦ صفحات في نفس الوقت: القايمة بتظهر أسرع من غير ما نغرق الموقع
-    for (var i = 0; i < pages.length; i += 6) {
-      final chunk = pages.skip(i).take(6).toList();
+    // ٨ صفحات في نفس الوقت، وبميزانية وقت كلية ٤٠ ثانية: على شبكة الموبايل جوه النفق
+    // كان الطلب الواحد بياخد ثواني، و٥٠ صفحة كانت بتخلّص بعد ما المستخدم يكون زهق
+    // ويشوف «مقدرتش أقرا القايمة». الأهم إننا نرجّع أي حاجة لقيناها بدل ما نرجع فاضي.
+    final deadline = DateTime.now().add(const Duration(seconds: 40));
+    for (var i = 0; i < pages.length && out.length < 24; i += 8) {
+      if (DateTime.now().isAfter(deadline)) break;
+      final chunk = pages.skip(i).take(8).toList();
       final bodies = await Future.wait(chunk.map((u) async {
         try {
-          final r = await http.get(Uri.parse(u), headers: {'User-Agent': _ua}).timeout(const Duration(seconds: 12));
+          final r = await http.get(Uri.parse(u), headers: {'User-Agent': _ua}).timeout(const Duration(seconds: 8));
           return r.statusCode == 200 ? r.body : '';
         } catch (_) { return ''; }
       }));
@@ -149,6 +153,12 @@ class Sshs8 {
         if (l.length < 100) break;
       } catch (_) { break; }
     }
+    // dropbear الأول (النوع اللي بيستخدمه أكتر)، وبعده websocket
+    pages.sort((a, b) {
+      final ad = a.toLowerCase().contains('dropbear') ? 0 : 1;
+      final bd = b.toLowerCase().contains('dropbear') ? 0 : 1;
+      return ad != bd ? ad - bd : a.compareTo(b);
+    });
     if (pages.isNotEmpty) return pages;
     return _crawlPages();
   }
