@@ -233,7 +233,7 @@ class Api {
   static Future<int> lastSync() async => (await SharedPreferences.getInstance()).getInt('last_sync') ?? 0;
   static Future<void> markSynced() async => (await SharedPreferences.getInstance()).setInt('last_sync', DateTime.now().millisecondsSinceEpoch);
   static Future<bool> syncDue({int hours = 6}) async => DateTime.now().millisecondsSinceEpoch - await lastSync() > hours * 3600 * 1000;
-  static Future post(String p, [Map? b]) => _go(() => http.post(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b ?? {})));
+  static Future post(String p, [Map? b, Duration? timeout]) => _go(() => http.post(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b ?? {})), timeout);
   static Future put(String p, Map b) => _go(() => http.put(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b)));
   static Future del(String p) => _go(() => http.delete(Uri.parse('$base/api$p'), headers: _h));
 

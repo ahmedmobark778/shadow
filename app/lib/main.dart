@@ -1668,7 +1668,14 @@ class _ChatPageState extends State<ChatPage> {
   bool offlineChat = false;
 
   // الرسايل بتتحمّل من السيرفر لو فيه اتصال (حتى عبر النفق)، وإلا بتظهر آخر نسخة محفوظة
+  bool _loading = false;
   Future<void> load() async {
+    if (_loading) return;   // مؤقت الـ٤ ثواني كان بيكدّس طلبات لما الشبكة تبطأ
+    _loading = true;
+    try { await _loadInner(); } finally { _loading = false; }
+  }
+
+  Future<void> _loadInner() async {
     try {
       await _flushOutbox();
       var cached = false;
@@ -1698,7 +1705,13 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> send() async {
     final m = t.text.trim(); if (m.isEmpty) return; t.clear();
-    try { await Api.post('/chat', {'text': m}); load(); }
+    // الرسالة بتظهر في الشاشة فوراً: قبل كده كانت الشاشة مستنية رد السيرفر،
+    // وApi بيعيد المحاولة بعد فشل الشبكة، فالسند ياخد لحد ٣٠ ثانية ويبان معلّق.
+    setState(() => msgs = [...msgs, {
+      'text': m, 'userId': Api.user?['id'], 'name': Api.user?['name'],
+      'at': DateTime.now().millisecondsSinceEpoch, 'pending': true,
+    }]);
+    try { await Api.post('/chat', {'text': m}, const Duration(seconds: 8)); load(); }
     catch (e) {
       if (Api.isNetworkError(e)) {
         final box = await _outbox(); box.add(m); await Api.cacheSet('chat_outbox', box);

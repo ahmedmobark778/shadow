@@ -219,6 +219,12 @@ class SshEngine(
     // اسم اترد عليه من غير عنوان A (NXDOMAIN أو مفيش سجل): ده رد سليم مش فشل قناة،
     // وكان بيتحسب «فشل» فالسطر اللي المستخدم بيشوفه يقول ٦١ فشل من ٩٤ وهو مش فشل أصلاً.
     @Volatile private var dnsNoAnswer = 0
+    // عدّادات الداتا الحقيقية اللي عدّت من النفق: بنقارنها بعدّاد hev (اللي شايفه التطبيق)
+    // وبعدّاد الشبكة عند المستخدم. لو الاتنين متساويين والشركة بتقول الضعف، الزيادة برّه التطبيق.
+    @Volatile var bytesUp = 0L
+        private set
+    @Volatile var bytesDown = 0L
+        private set
     private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val dnsLocks = ConcurrentHashMap<String, Any>()
     // فشل حديث لاسم معيّن: منضيّعش وقت في إعادة المحاولة كل صفحة
@@ -247,6 +253,7 @@ class SshEngine(
             // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
             "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
+            "\nداتا النفق: طالع ${bytesUp / 1024} كيلو • نازل ${bytesDown / 1024} كيلو" +
             (if (tunnelDns) "\nDNS عبر النفق ($dnsServer): نجح $dnsOk • كاش $dnsHit • بدون عنوان $dnsNoAnswer • فشل $dnsFail" else "") +
             (if (payloadSent.isNotEmpty()) "\nالطلب اللي اتبعت: $payloadSent" else "") +
             (if (payloadFix.isNotEmpty()) "\n$payloadFix" else "") +
@@ -941,6 +948,7 @@ class SshEngine(
                         if (n < 0) break
                         lastData = System.currentTimeMillis()
                         rout.write(buf, 0, n); rout.flush()
+                        bytesUp += n.toLong()
                     }
                     // التطبيق خلّص إرسال: نبعت EOF للسيرفر ونسيب قناة الرد مفتوحة لحد ما السيرفر يقفلها
                     try { rout.flush(); rout.close() } catch (_: Throwable) {}
@@ -957,6 +965,7 @@ class SshEngine(
                     if (n < 0) break
                     lastData = System.currentTimeMillis()
                     co.write(buf, 0, n); co.flush()
+                    bytesDown += n.toLong()
                 }
             } catch (_: Throwable) {}
             try { c.close() } catch (_: Throwable) {}
