@@ -1563,7 +1563,8 @@ class _ConnectPageState extends State<ConnectPage> {
             const SizedBox(height: 18),
             card(Column(children: [
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                _stat('الإشارة', _bars(), ms == null ? '...' : (ms! < 0 ? tr('بدون إشارة') : '$ms ms\n${tr(const ['', 'ضعيفة', 'متوسطة', 'جيدة', 'ممتازة'][_level])}')),
+                // مؤشر «الإشارة» اللي فوق اتشال بطلب المستخدم: رقم بيتحدّث على طول ومش بيعبّر عن
+                // حاجة، والسرعة المقاسة تحت أوضح منه.
                 _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), statsOk ? '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s' : 'بدون بيانات'),
                 _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), statsOk ? '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s' : 'بدون بيانات'),
               ]),
