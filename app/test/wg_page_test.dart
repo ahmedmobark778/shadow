@@ -22,7 +22,11 @@ void main() {
       'wg_profiles': '[{"id":"u1","name":"ملفي","conf":"[Interface]\\nPrivateKey = a\\nAddress = 10.0.0.2/32\\n\\n[Peer]\\nPublicKey = b\\nEndpoint = 1.2.3.4:51820\\nAllowedIPs = 0.0.0.0/0\\n"}]'
     });
     await tester.pumpWidget(const CupertinoApp(home: WgPage()));
-    await tester.pump(const Duration(milliseconds: 300));
+    // الصفحة بتقرا البروفايلات الجاهزة من ملفات جوه التطبيق (rootBundle) قبل ملفات المستخدم،
+    // فالتحميل بياخد أكتر من ٣٠٠ مللي في الفحص. بنستنى لحد ما تظهر بدل ما نفترض مدة.
+    for (var i = 0; i < 25 && find.text('ملفي').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     expect(find.text('ملفي'), findsOneWidget);
     expect(find.text('1.2.3.4:51820'), findsOneWidget);
   });
