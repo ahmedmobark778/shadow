@@ -322,17 +322,7 @@ class SshEngine(
         Thread {
             var chRef: ChannelDirectTCPIP? = null
             try {
-                val parkKey = "$target:$port"
-            val parkedAt = parkedHosts[parkKey] ?: 0L
-            if (parkedAt > 0L) {
-                if (System.currentTimeMillis() - parkedAt < 5 * 60 * 1000L) {
-                    failCount++
-                    lastFail = "$parkKey ← مركون مؤقتاً (فشل مرتين)"
-                    reply(co, 5); c.close(); return
-                }
-                parkedHosts.remove(parkKey); hostFails.remove(parkKey)
-            }
-            val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
                 chRef = ch
                 ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
                 val rin = ch.inputStream; val rout = ch.outputStream
@@ -1052,6 +1042,16 @@ class SshEngine(
             var target = host
             if (tunnelDns && atyp == 3) resolveViaTunnel(s, host)?.let { target = it }
 
+            val parkKey = "$target:$port"
+            val parkedAt = parkedHosts[parkKey] ?: 0L
+            if (parkedAt > 0L) {
+                if (System.currentTimeMillis() - parkedAt < 5 * 60 * 1000L) {
+                    failCount++
+                    lastFail = "$parkKey ← مركون مؤقتاً (فشل مرتين)"
+                    reply(co, 5); c.close(); return
+                }
+                parkedHosts.remove(parkKey); hostFails.remove(parkKey)
+            }
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(target); ch.setPort(port)
             // نافذة قناة SSH الافتراضية 64KB، ودي بتسقّف السرعة على أي خط فيه latency (الموبايل).
