@@ -1222,8 +1222,10 @@ class _ConnectPageState extends State<ConnectPage> {
       speedMbps = null; speedTesting = false;
       histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
+      _startOutboxRetry();
     } else {
       sw.stop();
+      _outboxTimer?.cancel();
       _saveTotal();
     }
   }
@@ -1270,9 +1272,13 @@ class _ConnectPageState extends State<ConnectPage> {
   String _activeLink = '';
 
   /// فحص حياة: أصغر طلب ممكن للسيرفر من جوه النفق. نجاحه معناه إن الترافيك فعلاً بيعدّي.
+  // آخر قراءة لعداد النفق وقت الفحص — بنقارن بيها عشان الحكم يبقى على الترافيك الحقيقي
+  int _liveBytesAt = 0;
   Future<void> _liveness() async {
     // في Xray التطبيق نفسه مستثنى من النفق، فقياسه مش بيقول حاجة عن النفق
     if (!connected || !_activeLink.startsWith('ssh://')) { _deadChecks = 0; return; }
+    final movedSince = (up + down) - _liveBytesAt;
+    _liveBytesAt = up + down;
     try {
       // هدف محايد (٢٠٤ فاضي): لو سيرفرنا هو اللي واقع مش معناه إن النفق بايظ
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
@@ -1284,11 +1290,20 @@ class _ConnectPageState extends State<ConnectPage> {
       if (!mounted) return;
       if (_deadChecks != 0 || tunnelDead) setState(() { _deadChecks = 0; tunnelDead = false; });
     } catch (_) {
+      // فشل الفحص مش معناه إن النفق بايظ: gstatic ممكن يكون محجوب على الشبكة دي،
+      // أو الـ DNS بيرجع متأخر. لو النفق بيحرّك بايتات فعلاً في نفس الفترة،
+      // الترافيك بيعدّي — والحكم لازم يقول كده. الشريط الأحمر مكانه لما
+      // الفحص يفشل ومفيش أي بايت بيتحرك.
+      if (movedSince > 16 * 1024) {
+        _deadChecks = 0;
+        if (tunnelDead && mounted) setState(() => tunnelDead = false);
+        return;
+      }
       _deadChecks++;
       if (!mounted) return;
       if (_deadChecks >= 3 && !tunnelDead) {
         setState(() => tunnelDead = true);
-        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة)');
+        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة ومفيش بايت اتحرك)');
       }
     }
   }
@@ -1866,6 +1881,18 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   // رسايل اتكتبت وفيه مفيش اتصال: بتتحفظ وتتبعت لوحدها أول ما الاتصال يرجع
   Future<List> _outbox() async { final o = await Api.cacheGet('chat_outbox'); return o is List ? List.from(o) : []; }
 
+  Timer? _outboxTimer;
+  /// محاولة إرسال اللي في الطابور كل ٢٠ ثانية طول ما إحنا متصلين.
+  /// قبل كده كان بيتبعت بس لحظة الاتصال، فالرسالة اللي فشلت والسيرفر بقى كويس
+  /// كانت بتقعد مستنية لحد ما الاتصال يتقطع ويتوصل تاني.
+  void _startOutboxRetry() {
+    _outboxTimer?.cancel();
+    _outboxTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+      if (!connected || !mounted) return;
+      await _flushOutbox();
+    });
+  }
+
   Future<void> _flushOutbox() async {
     final box = await _outbox();
     if (box.isEmpty) return;
@@ -1902,7 +1929,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       if (rep != null) 'replyTo': '${rep['id']}',
     };
     try {
-      await Api.post('/chat', payload, const Duration(seconds: 8));
+      await Api.post('/chat', payload, const Duration(seconds: 15));
       load();
     }
     catch (e) {
@@ -2035,7 +2062,16 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
 
   Future<void> _react(Map m, String emoji) async {
     try { await Api.post('/chat/${m['id']}/react', {'emoji': emoji}); load(); }
-    catch (e) { if (mounted) toast(context, errText(e)); }
+    catch (e) {
+      // الرسالة دي مش موجودة عند السيرفر (قايمة قديمة أو رسالة لسه مابعتتش):
+      // مش غلطة المستخدم — بنحدّث القايمة وبنقولها بالعربي بدل كود السيرفر.
+      if ('$e'.contains('not_found') || '$e'.contains('404')) {
+        load();
+        if (mounted) toast(context, 'الرسالة دي مش موجودة عند السيرفر — حدّثت القايمة.');
+        return;
+      }
+      if (mounted) toast(context, errText(e));
+    }
   }
 
   /// ضغطة على الرسالة: صف الإيموجي على طول فوق، وتحته رد/نسخ/حذف.
