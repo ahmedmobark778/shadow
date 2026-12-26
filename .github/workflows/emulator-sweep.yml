@@ -20,6 +20,10 @@ jobs:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
+      - name: جهّز مشروع أندرويد (نفس سكربت البناء الأساسي)
+        run: |
+          chmod +x setup_android.sh || true
+          bash setup_android.sh 2>&1 | tail -20
       - name: ابنِ نسخة debug x86_64
         working-directory: app
         run: |
