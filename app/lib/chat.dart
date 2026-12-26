@@ -189,7 +189,7 @@ class _ChatPageState extends State<ChatPage> {
     if (playingId == id) { await player.stop(); if (mounted) setState(() => playingId = null); return; }
     try {
       await player.stop();
-      await player.play(UrlSource('${Api.base}/api/files/$id'), mimeType: '${att['mime']}');
+      await player.play(UrlSource('${Api.base}/api/files/$id'));
       if (mounted) setState(() => playingId = id);
       player.onPlayerComplete.first.then((_) { if (mounted) setState(() => playingId = null); });
     } catch (e) {
