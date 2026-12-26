@@ -1936,7 +1936,13 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       if (Api.isNetworkError(e)) {
         // بنحفظ نفس اللي هيتبعت (نص + رد + ملصق) بدل النص لوحده
         final box = await _outbox(); box.add(payload); await Api.cacheSet('chat_outbox', box);
-        if (mounted) toast(context, 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
+        if (mounted) {
+          // متصل ومفيش إرسال = السيرفر بطيء في فتح القناة، مش إن مفيش نت.
+          // الكلام لازم يوصف اللي حاصل فعلاً، وإلا المستخدم بيدوّر على مشكلة نت مش موجودة.
+          toast(context, connected
+              ? 'السيرفر اتأخر في فتح القناة. الرسالة محفوظة وهتتبعت لوحدها أول ما يمشي.'
+              : 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
+        }
       } else if (mounted) { toast(context, '$e' == 'chat_closed' ? 'الدردشة مقفولة حالياً من الإدارة' : '$e'); if ('$e' == 'chat_closed') setState(() => chatClosed = true); }
     }
   }
