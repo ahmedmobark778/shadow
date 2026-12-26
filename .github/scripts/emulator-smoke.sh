@@ -61,3 +61,12 @@ adb logcat -d -v time > logcat.txt
 grep -iE "FATAL|AndroidRuntime" logcat.txt | tail -60 > logcat-errors.txt || true
 adb shell dumpsys activity activities | head -40 > activity.txt || true
 ls -la *.png *.txt
+echo "===UI-TEXT==="
+cat ui-text.txt
+echo "===SHOT1==="
+base64 -w0 shot1-home.png
+echo ""
+echo "===SHOT3==="
+base64 -w0 shot3-after.png
+echo ""
+echo "===END===" 
