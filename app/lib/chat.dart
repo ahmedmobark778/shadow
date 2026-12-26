@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
-import 'package:image_picker/image_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,7 +27,6 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final _t = TextEditingController();
   final _scroll = ScrollController();
-  final _picker = ImagePicker();
 
   List<Map> msgs = [];
   bool loading = true;
@@ -115,7 +114,7 @@ class _ChatPageState extends State<ChatPage> {
   /// زر +: صورة من المعرض → رفع → الرسالة بترجع من السيرفر وبتظهر على طول
   Future<void> _sendImage() async {
     try {
-      final x = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1600);
+      final x = await _pick();
       if (x == null) return;
       final bytes = await x.readAsBytes();
       setState(() { uploadPct = 0; note = ''; });
@@ -129,6 +128,13 @@ class _ChatPageState extends State<ChatPage> {
       if (!mounted) return;
       setState(() { uploadPct = null; note = 'مقدرتش أرفع الصورة: $e'; });
     }
+  }
+
+  /// صورة من المعرض. file_selector هو اللي التطبيق بيستخدمه أصلاً للاختيار،
+  /// فمفيش اعتماد جديد بيتحمّل ولا صلاحية زيادة.
+  Future<XFile?> _pick() async {
+    const group = XTypeGroup(label: 'صور', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'], mimeTypes: ['image/*']);
+    return openFile(acceptedTypeGroups: const [group]);
   }
 
   String _mimeOf(String n) {
@@ -175,7 +181,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _pickAvatar() async {
     try {
-      final x = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 512, maxHeight: 512);
+      final x = await _pick();
       if (x == null) return;
       final bytes = await x.readAsBytes();
       setState(() { uploadPct = 0; note = ''; });
@@ -194,7 +200,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _pickBg() async {
     try {
-      final x = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 70, maxWidth: 1200);
+      final x = await _pick();
       if (x == null) return;
       final p = await SharedPreferences.getInstance();
       final dir = await _dir();
