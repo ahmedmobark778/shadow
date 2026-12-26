@@ -592,7 +592,7 @@ class SshEngine(
                 var left = minOf(cl, 262144)
                 val buf = ByteArray(4096)
                 while (left > 0) {
-                    val r = pin.read(buf, 0, minOf(buf.size, left))
+                    val r = pin.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                     if (r < 0) return
                     left -= r
                 }
@@ -610,6 +610,91 @@ class SshEngine(
                     val w = String(ring, Charsets.ISO_8859_1)
                     if (w == "HTTP/" || w == "SSH-") { pin.unread(ring, 0, 5); return }
                 }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    // ===== قراءة رد الـ HTTP كامل، من غير ما نضيّع ولا بايت =====
+    // الكود القديم كان بيقرا 5 بايت ولو القراءة خلص وقتها في النص كان بيرجع من غير
+    // ما يرجّع اللي اتقرا (الـ unread كان بعد الحلقة) — فمصافحة SSH كانت بتستقبل
+    // "SH-2.0-..." بدل "SSH-2.0-..."، والنتيجة مصافحة تفشل أو تعيد المحاولة وتقطع
+    // بعد شوية. وكمان أي رد ليه body (صفحة من CDN) كان الـ body بتاعه بيدخل في SSH.
+    // هنا: بنقرا بايت بايت لحد آخر الهيدر، وبنرجّع كل اللي اتقرا لو طلع مش HTTP،
+    // وبنستهلك الـ body بالظبط (Content-Length أو chunked) قبل التسليم.
+    private fun readHttpReply(pin: PushbackInputStream, sock: Socket, tag: String, unknown: List<String>): Int {
+        sock.soTimeout = 8000
+        val head = StringBuilder()
+        try {
+            while (head.length < 32 * 1024) {
+                val b = pin.read()
+                if (b < 0) break
+                head.append(b.toChar())
+                if (head.length == 5 && !head.startsWith("HTTP/")) break
+                if (head.length >= 4 && head.endsWith("\r\n\r\n")) break
+            }
+        } catch (_: java.net.SocketTimeoutException) {
+            // مفيش رد HTTP في الوقت المتوقع
+        }
+        val text = head.toString()
+        if (text.isEmpty()) return 0
+        if (!text.startsWith("HTTP/")) {
+            // مش رد HTTP — بنرجّع كل اللي اتقرا للـ SSH زي ما هو
+            val raw = text.toByteArray(Charsets.ISO_8859_1)
+            pin.unread(raw, 0, raw.size)
+            return 0
+        }
+        val lines = text.split("\r\n")
+        val first = lines.firstOrNull() ?: ""
+        val status = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(first)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val hdr = HashMap<String, String>()
+        for (l in lines.drop(1)) {
+            val i = l.indexOf(':')
+            if (i > 0) hdr[l.substring(0, i).trim().lowercase()] = l.substring(i + 1).trim()
+        }
+        payloadReply = if (payloadReply.isEmpty()) (tag + first).take(240) else payloadReply
+        if (status >= 300) throw PayloadRejected(httpFailMsg(status, first) + unknownNote(unknown))
+        val chunked = hdr["transfer-encoding"]?.contains("chunked", true) == true
+        val len = hdr["content-length"]?.toLongOrNull() ?: -1L
+        // 101 = الـ tunnel اتحوّل، و200 من غير body = CONNECT ناجح. الحالتين الـ stream فيهم SSH خام.
+        val tunnel = status == 101 || (status == 200 && !chunked && len <= 0L)
+        if (tunnel) return status
+        if (chunked) skipChunkedBody(pin, sock)
+        else if (len > 0L) {
+            var left = len
+            val buf = ByteArray(8192)
+            while (left > 0) {
+                val r = try { pin.read(buf, 0, minOf(buf.size.toLong(), left).toInt()) } catch (_: java.net.SocketTimeoutException) { -1 }
+                if (r < 0) break
+                left -= r
+            }
+        }
+        return status
+    }
+
+    private fun skipChunkedBody(pin: PushbackInputStream, sock: Socket) {
+        sock.soTimeout = 8000
+        fun line(): String {
+            val sb = StringBuilder()
+            while (sb.length < 256) {
+                val b = try { pin.read() } catch (_: java.net.SocketTimeoutException) { -1 }
+                if (b < 0) return sb.toString()
+                sb.append(b.toChar())
+                if (sb.endsWith("\r\n")) break
+            }
+            return sb.toString()
+        }
+        try {
+            while (true) {
+                val n = line().trim().substringBefore(';').toIntOrNull(16) ?: return
+                if (n == 0) { line(); return }   // آخر chunk + trailer
+                var left = n
+                val buf = ByteArray(8192)
+                while (left > 0) {
+                    val r = pin.read(buf, 0, minOf(buf.size, left))
+                    if (r < 0) return
+                    left -= r
+                }
+                line()   // CRLF بعد الـ chunk
             }
         } catch (_: Throwable) {}
     }
@@ -640,7 +725,8 @@ class SshEngine(
         // توكنات مش معروفة: بنسميها بدل ما رد الـ 400 يبقى غامض
         val unknown = Regex("\\[[A-Za-z][A-Za-z0-9_-]{0,20}\\]").findAll(p).map { it.value }.distinct().toList()
         payloadUnknown = unknown.joinToString(" ")
-        val pin = PushbackInputStream(ins0, 1024)
+        // مخزن الرجوع لازم يستوعب أطول هيدر ممكن نقراه، وإلا البايتات الزيادة تضيع
+        val pin = PushbackInputStream(ins0, 65536)
         // أكتر من طلب HTTP في نفس الـ Payload = نمط NetMod / HTTP Custom (pre_request + طلب النفق).
         // لازم نقرا رد كل طلب تحضيري ونرميه قبل ما نسلّم الـ stream لـ SSH.
         // عدد سطور الطلبات: 2 أو أكتر = نمط pre_request. طلب واحد (حتى لو فيه [split]) بيفضل على الطريق القديم
@@ -656,12 +742,8 @@ class SshEngine(
                 if (!last) {
                     // لازم نقرا رد الطلب التحضيري كله ونرميه، وإلا بودي الرد (زي /cdn-cgi/trace)
                     // بيدخل في مصافحة SSH وبيبوّظها.
-                    sock.soTimeout = 6000
-                    val head = try { readHeaders(pin) } catch (_: java.net.SocketTimeoutException) { "" }
-                    val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    payloadReply = "طلب ${i + 1}: " + head.take(90)
-                    if (code >= 300) throw PayloadRejected(httpFailMsg(code, head) + unknownNote(unknown))
-                    skipHttpBody(pin, sock, head)
+                    val code = readHttpReply(pin, sock, "طلب ${i + 1}: ", unknown)
+                    if (code >= 300) throw PayloadRejected(httpFailMsg(code, payloadReply) + unknownNote(unknown))
                 }
             }
         } else {
@@ -674,30 +756,13 @@ class SshEngine(
             }
         }
 
-        // لو الرد بيبدأ بـ HTTP/ (200 أو 101) نستهلك الهيدر، ولو بيبدأ بـ SSH- نرجّعه للـ SSH
-        sock.soTimeout = 8000
-        try {
-            var rounds = 0
-            while (rounds < 4) {
-                val head = ByteArray(5)
-                var n = 0
-                while (n < 5) { val r = pin.read(head, n, 5 - n); if (r < 0) break; n += r }
-                if (n > 0) pin.unread(head, 0, n)
-                if (n < 5 || String(head, Charsets.ISO_8859_1) != "HTTP/") {
-                    if (rounds == 0) payloadReply = "بدون رد HTTP (الرد بدأ بـ ${String(head, 0, n, Charsets.ISO_8859_1).take(5)})"
-                    if (n >= 4 && String(head, 0, 4, Charsets.ISO_8859_1) != "SSH-") capturePeek(sock, pin)
-                    break
-                }
-                val line = readHeaders(pin)
-                payloadReply = if (payloadReply.isEmpty() || rounds == 0) line else "$payloadReply ← $line"
-                // رد HTTP فيه خطأ (400/403/407/5xx): نوقف برسالة واضحة بدل ما نكمل SSH ونطلع بخطأ "closed by foreign host" غامض
-                val code = Regex("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                if (code >= 300) throw PayloadRejected(httpFailMsg(code, line) + unknownNote(unknown))
-                rounds++
-                sock.soTimeout = 700   // بعد رد HTTP: لو السيرفر عنده SSH banner هيبعته على طول، مفيش داعي نستنى 3 ثواني (بعض البروكسيات بتقفل لو اتأخرنا)
-            }
-        } catch (_: java.net.SocketTimeoutException) {
-            // مفيش رد إضافي: نكمل على SSH
+        // الرد على الـ Payload: بنقراه كامل (الحالة + الهيدرز + أي body) قبل ما نسيب
+        // SSH يشتغل على الـ stream. لو مش رد HTTP (يعني SSH banner) بيرجع زي ما هو.
+        val st = readHttpReply(pin, sock, "", unknown)
+        if (st in 200..299) {
+            // بعض الوسطاء بيبعتوا رد تاني بعد الأول (200 متبوع بـ 200/101 تاني)
+            sock.soTimeout = 1500
+            readHttpReply(pin, sock, "← ", unknown)
         }
         sock.soTimeout = 0
         return pin
