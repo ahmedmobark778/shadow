@@ -349,7 +349,18 @@ class SshEngine(
         }.start()
     }
 
-    val selfTestText: String get() = selfTest
+    // الحكم على النفق لازم يطابق الأرقام: قبل كده كان بيقول «ناجح» على قناة واحدة
+    // فتحت، وساعتها الطلبات 1920 ونجح 57 — يعني ٣٪. النسبة هي الحكم.
+    val selfTestText: String get() {
+        val r = reqCount; val ok = okCount
+        if (r >= 20) {
+            val pct = (ok * 100) / r
+            if (pct < 50) return "ضعيف: نجح $ok من $r طلب ($pct٪) — السيرفر مش بيفتح قنوات بسرعة"
+            if (pct < 85) return "مقبول: نجح $ok من $r طلب ($pct٪)"
+            return "ناجح: نجح $ok من $r طلب ($pct٪)"
+        }
+        return selfTest
+    }
 
     /**
      * بيجرّب يفتح قناة تمرير حقيقية لوجهات معروفة. نجاح فتح القناة بيثبت إن السيرفر بيمرّر ويتصل بره.
