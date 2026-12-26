@@ -291,7 +291,7 @@ class ShadowVpnService : VpnService() {
                 // فالمستخدم بيشوف سبب حقيقي بدل "انتهت المهلة".
                 // ٤٥ ثانية بدل ٩٠: سيرفر ميت كان بياكل الميزانية كلها في أوضاعه،
                 // والمستخدم يستنى دقيقة ونص على سيرفر واحد.
-                val deadline = System.currentTimeMillis() + 45_000L
+                val deadline = System.currentTimeMillis() + 25_000L
                 var round = 0
                 while (true) {
                     if (!hasUnderlyingNetwork()) {
@@ -416,14 +416,14 @@ class ShadowVpnService : VpnService() {
         Thread {
             try { eng.start() } catch (e: Throwable) { failure = e } finally { finished.set(true) }
         }.apply { isDaemon = true }.start()
-        val deadline = System.currentTimeMillis() + 45_000L
+        val deadline = System.currentTimeMillis() + 25_000L
         while (!finished.get() && System.currentTimeMillis() < deadline) {
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
         if (!finished.get()) {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}   // بيقفل السوكيت وبيوقف المحاولة
-            lastAttempt = "مهلة: السيرفر ما خلّصش مصادقة SSH في 45 ثانية"
+            lastAttempt = "مهلة: السيرفر ما خلّصش مصادقة SSH في 25 ثانية"
             return false
         }
         val e = failure
