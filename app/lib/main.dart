@@ -1797,7 +1797,15 @@ Color badgeColor(String b) => b == 'creator'
     : b == 'admin'
         ? const Color(0xFFFF453A)
         : const Color(0xFF64D2FF);
-class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
+// الدردشة القديمة: مش مستخدمة خلاص (الجديدة في lib/chat.dart)، مسيبينها هنا
+// لحد ما تتشال في خطوة لوحدها — شيلها دلوقتي معناه نلمس كود مش بيتنفذ.
+class OldChatPage extends StatefulWidget {
+  const OldChatPage({super.key});
+  @override
+  State<OldChatPage> createState() => _OldChatPageState();
+}
+
+class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
   List msgs = [];
   final t = TextEditingController();
   Timer? timer, recTimer;
