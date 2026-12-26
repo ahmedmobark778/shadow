@@ -1222,10 +1222,8 @@ class _ConnectPageState extends State<ConnectPage> {
       speedMbps = null; speedTesting = false;
       histDown.clear(); histUp.clear();
       netTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sample());
-      _startOutboxRetry();
     } else {
       sw.stop();
-      _outboxTimer?.cancel();
       _saveTotal();
     }
   }
@@ -1936,10 +1934,11 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       if (Api.isNetworkError(e)) {
         // بنحفظ نفس اللي هيتبعت (نص + رد + ملصق) بدل النص لوحده
         final box = await _outbox(); box.add(payload); await Api.cacheSet('chat_outbox', box);
+        _startOutboxRetry();
         if (mounted) {
           // متصل ومفيش إرسال = السيرفر بطيء في فتح القناة، مش إن مفيش نت.
           // الكلام لازم يوصف اللي حاصل فعلاً، وإلا المستخدم بيدوّر على مشكلة نت مش موجودة.
-          toast(context, connected
+          toast(context, !Api.offline
               ? 'السيرفر اتأخر في فتح القناة. الرسالة محفوظة وهتتبعت لوحدها أول ما يمشي.'
               : 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
         }
