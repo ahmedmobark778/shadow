@@ -12,6 +12,7 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
+import 'sshmax.dart';
 import 'sshs8.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -1462,6 +1463,27 @@ class _ConnectPageState extends State<ConnectPage> {
                 final gen = ++connGen;
                 setState(() { busy = true; stage = 'الاتصال بالسيرفر من الموقع...'; });
                 final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع', gen);
+                if (!mounted || gen != connGen) return;
+                if (err == null || err == '__SIM__') {
+                  await _onConnected();
+                } else if (err != '__CANCELLED__') {
+                  toast(context, err);
+                }
+                if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+              },
+            ),
+            if (!kLite && Api.isAdmin) CupertinoListTile(
+              leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
+              title: const Text('سيرفرات SSHMax — مزوّد تاني'),
+              subtitle: const Text('نفس الفكرة: دوس «إنشاء» والتطبيق يعمل الحساب ويتوصل بيه (حسابات ٧ أيام)'),
+              trailing: const CupertinoListTileChevron(),
+              onTap: () async {
+                final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SshmaxPage()));
+                if (acc == null || !mounted) return;
+                await _log('info', 'حساب SSHMax: ${acc.host} / ${acc.user}');
+                final gen = ++connGen;
+                setState(() { busy = true; stage = 'الاتصال بسيرفر SSHMax...'; });
+                final err = await _tryConnect({'name': 'SSHMax', 'link': acc.link}, acc.link, 'SSHMax', gen);
                 if (!mounted || gen != connGen) return;
                 if (err == null || err == '__SIM__') {
                   await _onConnected();
