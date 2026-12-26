@@ -1886,7 +1886,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   void _startOutboxRetry() {
     _outboxTimer?.cancel();
     _outboxTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-      if (!connected || !mounted) return;
+      if (Api.offline || !mounted) return;
       await _flushOutbox();
     });
   }
