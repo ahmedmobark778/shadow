@@ -40,10 +40,17 @@ jobs:
           script: |
             set -x
             adb logcat -c
+            BEFORE=$(adb shell pm list packages | tr -d '\r' | sort)
             adb install -r apk/*.apk
-            PKG=$(adb shell pm list packages -3 | sed 's/package://' | tr -d '\r' | grep -i shadow | head -1)
+            AFTER=$(adb shell pm list packages | tr -d '\r' | sort)
+            echo "--- الحزم اللي اتضافت:"
+            comm -13 <(echo "$BEFORE") <(echo "$AFTER") | tee newpkgs.txt
+            PKG=$(comm -13 <(echo "$BEFORE") <(echo "$AFTER") | sed 's/package://' | head -1)
             echo "PKG=$PKG"
-            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
+            if [ -z "$PKG" ]; then echo "مفيش حزمة اتثبتت"; exit 1; fi
+            ACT=$(adb shell cmd package resolve-activity --brief "$PKG" | tail -1 | tr -d '\r')
+            echo "ACT=$ACT"
+            adb shell am start -n "$ACT" || adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
             sleep 15
             adb exec-out screencap -p > shot1-home.png
             adb shell uiautomator dump /sdcard/ui.xml || true
