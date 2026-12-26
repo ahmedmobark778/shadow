@@ -3971,6 +3971,32 @@ class _ScriptsPageState extends State<ScriptsPage> {
         child: SafeArea(child: CustomScrollView(slivers: [
           CupertinoSliverRefreshControl(onRefresh: _load),
           SliverToBoxAdapter(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            // سطر تعريفي: زر المراجعة بالـ AI جوه المحرر مش على الشاشة دي،
+            // فأحمد سأل «فين بتاعت تصحيح الأخطاء» وهو واقف هنا. السطر ده بيقولها.
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: kAccent.withOpacity(.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: kAccent.withOpacity(.45)),
+              ),
+              child: Row(children: [
+                const Icon(CupertinoIcons.sparkles, color: kAccent, size: 20),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('مراجعة الكود بالـ AI', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  const Text('افتح أي سكريبت، وبعدين دوس أيقونة ✨ اللي جانب زر التشغيل ▶ فوق — بتقرا الكود وتقول الأخطاء والثغرات والإصلاح.',
+                      style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                  const SizedBox(height: 4),
+                  GestureDetector(
+                    onTap: () => Navigator.of(context).push(CupertinoPageRoute(
+                        builder: (_) => const PyIdePage(name: 'review.py', code: ''))),
+                    child: const Text('افتح محرر فاضي وجرّب', style: TextStyle(fontSize: 12, color: kAccent, fontWeight: FontWeight.w600)),
+                  ),
+                ])),
+              ]),
+            ),
             if (!pyOk) Container(
               margin: const EdgeInsets.fromLTRB(12, 10, 12, 0), padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: const Color(0xFF3A1D1D), borderRadius: BorderRadius.circular(12)),
