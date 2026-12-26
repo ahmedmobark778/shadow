@@ -1,0 +1,32 @@
+name: shadow_terminal_plus
+description: Shadow Tunnel Plus
+publish_to: 'none'
+version: 1.0.0+1
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.6
+  http: ^1.2.0
+  file_selector: ^1.0.3
+  path_provider: ^2.1.4
+  image_picker: ^1.0.7
+  record: ^6.0.0
+  audioplayers: ^6.1.0
+  open_filex: ^4.5.0
+  shared_preferences: ^2.2.2
+  url_launcher: ^6.2.5
+  share_plus: ^10.1.4
+  webview_flutter: ^4.10.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/server.json
+    # ملفات WireGuard الجاهزة (بروفايل جاهز من أول تشغيل). لو مش موجودة، التطبيق بيفتح عادي.
+    - assets/wg/
+
