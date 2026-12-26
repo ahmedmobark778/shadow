@@ -41,17 +41,5 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash .github/scripts/emulator-smoke.sh
 
-      - name: ارفع الصور واللوج
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: emulator-run
-          path: |
-            shot*.png
-            ui-text.txt
-            newpkgs.txt
-            ui.xml
-            tap.txt
-            logcat.txt
-            logcat-errors.txt
-            activity.txt
+      # مفيش upload-artifact: حصة الـ artifacts في الريبو بتتملي من بيلدات الـ APK،
+      # فالصور بتتطبع base64 في اللوج نفسه وبنستخرجها من هناك.
