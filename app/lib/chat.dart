@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:record/record.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,6 +38,21 @@ class _ChatPageState extends State<ChatPage> {
   String? bgPath;
   String? avatarUrl;
   Timer? _poll;
+  // الرد على رسالة + الملصقات + الصوت: كلهم جزء من الدردشة، مش زينة
+  Map? replyPrev;
+  bool stickersOpen = false;
+  AudioRecorder? rec;
+  Timer? recTimer;
+  int recSec = 0;
+  bool recording = false;
+  final player = AudioPlayer();
+  String? playingId;
+
+  static const Map<String, String> kStickers = {
+    'wave': '👋', 'heart': '❤️', 'fire': '🔥', 'laugh': '😂',
+    'cry': '😢', 'angry': '😠', 'cool': '😎', 'star': '⭐',
+  };
+  static const List<String> kReacts = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
 
   @override
   void initState() {
@@ -88,6 +105,7 @@ class _ChatPageState extends State<ChatPage> {
     final text = _t.text.trim();
     if (text.isEmpty) return;
     _t.clear();
+    setState(() => replyPrev = null);
     final tmp = <String, dynamic>{
       'id': 'tmp-${DateTime.now().microsecondsSinceEpoch}',
       'text': text,
@@ -100,7 +118,8 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => msgs = [...msgs, tmp]);
     _jump();
     try {
-      await Api.post('/chat', {'text': text}, const Duration(seconds: 15));
+      final rep0 = replyPrev;
+      await Api.post('/chat', {'text': text, if (rep0 != null) 'replyTo': '${rep0['id']}'}, const Duration(seconds: 15));
       await _load();
     } catch (e) {
       if (!mounted) return;
@@ -108,6 +127,73 @@ class _ChatPageState extends State<ChatPage> {
       note = Api.offline
           ? 'مفيش اتصال دلوقتي — الرسالة اتمسحت، جرّب تاني لما الاتصال يرجع.'
           : 'مقدرتش أبعت: $e';
+    }
+  }
+
+  Future<void> _sendSticker(String key) async {
+    setState(() => stickersOpen = false);
+    try {
+      await Api.post('/chat', {'sticker': key}, const Duration(seconds: 15));
+      await _load();
+      _jump();
+    } catch (e) {
+      if (mounted) setState(() => note = 'مقدرتش أبعت الملصق: $e');
+    }
+  }
+
+  // ---------- تسجيل صوت ----------
+  Future<void> _startRec() async {
+    try {
+      final r = AudioRecorder();
+      if (!await r.hasPermission()) { await r.dispose(); if (mounted) setState(() => note = 'محتاج إذن الميكروفون'); return; }
+      final dir = await getTemporaryDirectory();
+      await r.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 44100),
+          path: '${dir.path}/vn_${DateTime.now().millisecondsSinceEpoch}.m4a');
+      rec = r; recSec = 0;
+      recTimer?.cancel();
+      recTimer = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() => recSec++); });
+      if (mounted) setState(() { recording = true; note = ''; });
+    } catch (e) {
+      if (mounted) setState(() { recording = false; note = 'مقدرتش أسجّل: $e'; });
+    }
+  }
+
+  Future<void> _stopRec({bool send = true}) async {
+    recTimer?.cancel();
+    final r = rec; rec = null;
+    final secs = recSec;
+    if (mounted) setState(() => recording = false);
+    if (r == null) return;
+    try {
+      final path = await r.stop();
+      await r.dispose();
+      if (!send || path == null) return;
+      if (secs < 1) { if (mounted) setState(() => note = 'التسجيل قصير جداً'); return; }
+      final bytes = await File(path).readAsBytes();
+      if (bytes.isEmpty) { if (mounted) setState(() => note = 'التسجيل فاضي'); return; }
+      setState(() => uploadPct = 0);
+      await Api.upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes,
+          onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
+      if (mounted) setState(() => uploadPct = null);
+      await _load();
+      _jump();
+    } catch (e) {
+      if (mounted) setState(() { uploadPct = null; note = 'مقدرتش أبعت التسجيل: $e'; });
+    }
+  }
+
+  Future<void> _play(Map m) async {
+    final att = m['att'] is Map ? Map<String, dynamic>.from(m['att'] as Map) : null;
+    if (att == null) return;
+    final id = '${att['id']}';
+    if (playingId == id) { await player.stop(); if (mounted) setState(() => playingId = null); return; }
+    try {
+      await player.stop();
+      await player.play(UrlSource('${Api.base}/api/files/$id'), mimeType: '${att['mime']}');
+      if (mounted) setState(() => playingId = id);
+      player.onPlayerComplete.first.then((_) { if (mounted) setState(() => playingId = null); });
+    } catch (e) {
+      if (mounted) setState(() => note = 'مقدرتش أشغّل التسجيل: $e');
     }
   }
 
@@ -219,6 +305,47 @@ class _ChatPageState extends State<ChatPage> {
     return d.path;
   }
 
+  Future<void> _menu(Map m) async {
+    final mine = '${m['userId']}' == '${Api.user?['id']}';
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (d) => CupertinoActionSheet(
+        title: const Text('الرسالة'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              for (final e in kReacts)
+                CupertinoButton(
+                  padding: const EdgeInsets.all(4),
+                  onPressed: () { Navigator.pop(d); _react(m, e); },
+                  child: Text(e, style: const TextStyle(fontSize: 26)),
+                ),
+            ]),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () { Navigator.pop(d); setState(() => replyPrev = m); },
+            child: const Text('رد'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () { Navigator.pop(d); setState(() => stickersOpen = true); },
+            child: const Text('ملصق'),
+          ),
+          if (mine)
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () async {
+                Navigator.pop(d);
+                try { await Api.del('/chat/${m['id']}'); await _load(); } catch (_) {}
+              },
+              child: const Text('حذف'),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
+      ),
+    );
+  }
+
   Future<void> _react(Map m, String emoji) async {
     try {
       await Api.post('/chat/${m['id']}/react', {'emoji': emoji});
@@ -268,6 +395,7 @@ class _ChatPageState extends State<ChatPage> {
           if (!mine) Padding(padding: const EdgeInsets.only(left: 6, top: 2), child: _avatarOf(m, 26)),
           Flexible(
             child: GestureDetector(
+              onTap: () => _menu(m),
               onLongPress: () => _react(m, '❤️'),
               child: Container(
                 padding: EdgeInsets.all(att != null ? 4 : 10),
@@ -286,6 +414,21 @@ class _ChatPageState extends State<ChatPage> {
                       child: Text('${m['displayName'] ?? m['name'] ?? ''}',
                           style: const TextStyle(fontSize: 11, color: Color(0xFF8FD3B8), fontWeight: FontWeight.w600)),
                     ),
+                  if ('${m['sticker'] ?? ''}' != '' && kStickers.containsKey('${m['sticker']}'))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text(kStickers['${m['sticker']}']!, style: const TextStyle(fontSize: 44)),
+                    ),
+                  if (att != null && '${att['kind']}' == 'audio')
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      onPressed: () => _play(m),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(playingId == '${att['id']}' ? CupertinoIcons.pause_circle_fill : CupertinoIcons.play_circle_fill, size: 28),
+                        const SizedBox(width: 6),
+                        const Text('رسالة صوتية', style: TextStyle(fontSize: 13)),
+                      ]),
+                    ),
                   if (att != null && '${att['kind']}' == 'image')
                     ClipRRect(
                       borderRadius: BorderRadius.circular(10),
@@ -295,6 +438,15 @@ class _ChatPageState extends State<ChatPage> {
                                 padding: EdgeInsets.all(10),
                                 child: Text('الصورة مش راضية تتحمل', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
                               )),
+                    ),
+                  if (m['reply'] is Map && '${(m['reply'] as Map)['text'] ?? ''}'.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 4),
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                      decoration: BoxDecoration(color: const Color(0x33000000), borderRadius: BorderRadius.circular(8)),
+                      child: Text('${(m['reply'] as Map)['name'] ?? ''}: ${(m['reply'] as Map)['text'] ?? ''}',
+                          maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: Color(0xFFB9E6D3))),
                     ),
                   if (text.isNotEmpty)
                     Padding(
@@ -375,6 +527,43 @@ class _ChatPageState extends State<ChatPage> {
                       itemBuilder: (_, i) => _bubble(list[i]),
                     ),
             ),
+            if (replyPrev != null)
+              Container(
+                color: const Color(0xFF1C1C1E),
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                child: Row(children: [
+                  Expanded(child: Text('رد على ${replyPrev!['name'] ?? ''}: ${replyPrev!['text'] ?? ''}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+                  CupertinoButton(padding: EdgeInsets.zero, onPressed: () => setState(() => replyPrev = null),
+                      child: const Icon(CupertinoIcons.xmark_circle_fill, size: 20)),
+                ]),
+              ),
+            if (stickersOpen)
+              Container(
+                color: const Color(0xFF1C1C1E),
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                  for (final e in kStickers.entries)
+                    CupertinoButton(
+                      padding: const EdgeInsets.all(4),
+                      onPressed: () => _sendSticker(e.key),
+                      child: Text(e.value, style: const TextStyle(fontSize: 28)),
+                    ),
+                ]),
+              ),
+            if (recording)
+              Container(
+                color: const Color(0xFF3A1010),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                child: Row(children: [
+                  const Icon(CupertinoIcons.mic_fill, color: CupertinoColors.systemRed, size: 18),
+                  const SizedBox(width: 8),
+                  Text('بسجّل… $recSec ثانية', style: const TextStyle(fontSize: 13)),
+                  const Spacer(),
+                  CupertinoButton(padding: EdgeInsets.zero, onPressed: () => _stopRec(send: false),
+                      child: const Text('إلغاء', style: TextStyle(fontSize: 13, color: CupertinoColors.systemRed))),
+                ]),
+              ),
             Container(
               padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
               color: const Color(0xFF161616),
@@ -394,6 +583,12 @@ class _ChatPageState extends State<ChatPage> {
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => _sendText(),
                   ),
+                ),
+                CupertinoButton(
+                  padding: const EdgeInsets.all(6),
+                  onPressed: recording ? () => _stopRec() : _startRec,
+                  child: Icon(recording ? CupertinoIcons.stop_circle_fill : CupertinoIcons.mic_fill, size: 28,
+                      color: recording ? CupertinoColors.systemRed : null),
                 ),
                 CupertinoButton(
                   padding: const EdgeInsets.all(6),
