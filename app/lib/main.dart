@@ -601,17 +601,30 @@ const bool kLite = bool.fromEnvironment('LITE_BUILD');
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
   @override
-  Widget build(BuildContext c) => CupertinoTabScaffold(
-        tabBar: CupertinoTabBar(items: [
-          BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
-          if (!kLite) BottomNavigationBarItem(icon: const PythonLogo(size: 24), label: tr('بايثون')),
-          BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
-          if (Api.isAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمن')),
-        ]),
-        tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => (kLite
-            ? [const ConnectPage(), const ChatPage(), const AdminPage()]
-            : [const ConnectPage(), const ScriptsPage(), const ChatPage(), const AdminPage()])[i]),
-      );
+  Widget build(BuildContext c) {
+    // تاب بايثون للأدمن بس. قبل كده كان بيظهر لأي حد، فأي مستخدم عادي كان يقدر
+    // يفتح محرر بايثون ويشغّل كود على تليفونه — وده اللي اتقفل من ناحية السيرفر
+    // (كل راوتس السكريبتات بقت adminOnly) ولازم يتقفل من ناحية الواجهة كمان.
+    // والقايمة اللي تحت بتتبني بنفس الشروط بالظبط، عشان ترتيب التابات ما يختلش.
+    final showPy = !kLite && Api.isAdmin;
+    final showAdmin = Api.isAdmin;
+    final items = <BottomNavigationBarItem>[
+      BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
+      if (showPy) BottomNavigationBarItem(icon: const PythonLogo(size: 24), label: tr('بايثون')),
+      BottomNavigationBarItem(icon: Icon(CupertinoIcons.chat_bubble_2_fill), label: tr('الدردشة')),
+      if (showAdmin) BottomNavigationBarItem(icon: Icon(CupertinoIcons.gear_alt_fill), label: tr('الأدمن')),
+    ];
+    final pages = <Widget>[
+      const ConnectPage(),
+      if (showPy) const ScriptsPage(),
+      const ChatPage(),
+      if (showAdmin) const AdminPage(),
+    ];
+    return CupertinoTabScaffold(
+      tabBar: CupertinoTabBar(items: items),
+      tabBuilder: (ctx, i) => CupertinoTabView(builder: (_) => pages[i]),
+    );
+  }
 }
 
 // ---------- Connect ----------
