@@ -889,10 +889,12 @@ class _ConnectPageState extends State<ConnectPage> {
   // المفتاح في الإعدادات كان موجود من زمان بس مفيش حاجة بتستخدمه: القطع كان
   // بيسيب الشاشة على «مش متصل» لحد ما المستخدم يدوس تاني.
   int _reconnectTries = 0;
+  // المستخدم فصل بإيده؟ لو كده مفيش إعادة اتصال تلقائية — الإرادة أهم من العدّاد.
+  bool _userDisconnected = false;
   int _reconnectWindow = 0;
 
   Future<void> _autoReconnect() async {
-    if (!reconnect || !mounted) return;
+    if (!reconnect || !mounted || _userDisconnected) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _reconnectWindow > 10 * 60 * 1000) { _reconnectWindow = now; _reconnectTries = 0; }
     if (_reconnectTries >= 5) {
@@ -1142,6 +1144,7 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _onConnected() async {
     lastErrLine = '';
     _reconnectTries = 0;
+    _userDisconnected = false;
     _set(true);
     Future.delayed(const Duration(seconds: 4), () { if (mounted && connected) _speedTest(); });
     Api.cacheSet('last_cfg', cfg?['id']);
@@ -1216,6 +1219,7 @@ class _ConnectPageState extends State<ConnectPage> {
     });
     try {
       if (connected) {
+        _userDisconnected = true;
         await ch.invokeMethod('disconnect');
         _set(false);
         await _log('info', 'تم قطع الاتصال يدوياً');
@@ -1232,6 +1236,7 @@ class _ConnectPageState extends State<ConnectPage> {
   /// إلغاء المحاولة الجارية بأمره: بنقفل الاتصال، بنقول له إنه اتلغى (مش فشل)،
   /// وبنجهّز الواجهة إنها تتجاهل أي نتيجة جاية من المحاولة القديمة.
   Future<void> _cancelConnect() async {
+    _userDisconnected = true;
     connGen++;
     stageTimer?.cancel();
     try { await ch.invokeMethod('disconnect'); } catch (_) {}
