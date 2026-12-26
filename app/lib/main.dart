@@ -988,6 +988,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// محاولة اتصال واحدة. null = نجحت، '__SIM__' = وضع محاكاة، غير كده نص الخطأ.
   Future<String?> _tryConnect(Map c, String link, String label, int gen) async {
+    _activeLink = link;
     if (mounted) setState(() => stage = label);
     final name = '${c['name'] ?? c['address']}';
     final args = <String, dynamic>{
@@ -1249,12 +1250,22 @@ class _ConnectPageState extends State<ConnectPage> {
 
   int _deadChecks = 0;
   bool tunnelDead = false;
+  // نوع الوصلة الشغالة: في SSH كل ترافيك التطبيق بيعدّي من النفق، فالفحص بيقيس النفق فعلاً.
+  // في Xray التطبيق مستثنى من النفق، فأي طلب من جوّه التطبيق بيقيس الشبكة مش النفق — منعملوش.
+  String _activeLink = '';
 
   /// فحص حياة: أصغر طلب ممكن للسيرفر من جوه النفق. نجاحه معناه إن الترافيك فعلاً بيعدّي.
   Future<void> _liveness() async {
-    if (!connected) { _deadChecks = 0; return; }
+    // في Xray التطبيق نفسه مستثنى من النفق، فقياسه مش بيقول حاجة عن النفق
+    if (!connected || !_activeLink.startsWith('ssh://')) { _deadChecks = 0; return; }
     try {
-      await Api.get('/health', timeout: const Duration(seconds: 8));
+      // هدف محايد (٢٠٤ فاضي): لو سيرفرنا هو اللي واقع مش معناه إن النفق بايظ
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      final req = await c.getUrl(Uri.parse('https://www.gstatic.com/generate_204'));
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      await res.drain<void>();
+      c.close(force: true);
+      if (res.statusCode < 200 || res.statusCode >= 400) throw StateError('status ${res.statusCode}');
       if (!mounted) return;
       if (_deadChecks != 0 || tunnelDead) setState(() { _deadChecks = 0; tunnelDead = false; });
     } catch (_) {
