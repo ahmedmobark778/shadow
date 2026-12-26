@@ -390,7 +390,9 @@ class _ChatPageState extends State<ChatPage> {
     final text = '${m['text'] ?? ''}';
     final att = m['att'] is Map ? Map<String, dynamic>.from(m['att'] as Map) : null;
     final react = m['react'] is Map ? Map<String, dynamic>.from(m['react'] as Map) : const <String, dynamic>{};
-    final t = DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0);
+    final atRaw = m['at'];
+    final atMs = atRaw is num ? atRaw.toInt() : int.tryParse('$atRaw') ?? 0;
+    final t = DateTime.fromMillisecondsSinceEpoch(atMs);
     final hh = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
     final pending = m['pending'] == true;
 
