@@ -1046,11 +1046,15 @@ class SshEngine(
                 pending.decrementAndGet()
                 val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
                 failCount++; lastFail = "$host:$port ← ${why(code)}"
+                val _n = (hostFails[parkKey] ?: 0) + 1
+                hostFails[parkKey] = _n
+                if (_n >= 2) parkedHosts[parkKey] = System.currentTimeMillis()
                 reply(co, 5); c.close(); return
             } finally { openGate.release() }
             pending.decrementAndGet()
             openMsTotal += System.currentTimeMillis() - t0; openCount++
             okCount++
+            hostFails.remove(parkKey)
             reply(co, 0)
             c.soTimeout = 0   // بعد ما الاتصال اتفتح مفيش مهلة، عشان الاتصالات الساكتة ما تتقفلش
 
