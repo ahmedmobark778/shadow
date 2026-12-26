@@ -12,8 +12,6 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
-import 'chat.dart';
-import 'sshmax.dart';
 import 'sshs8.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -617,7 +615,11 @@ class HomePage extends StatelessWidget {
     // يفتح محرر بايثون ويشغّل كود على تليفونه — وده اللي اتقفل من ناحية السيرفر
     // (كل راوتس السكريبتات بقت adminOnly) ولازم يتقفل من ناحية الواجهة كمان.
     // والقايمة اللي تحت بتتبني بنفس الشروط بالظبط، عشان ترتيب التابات ما يختلش.
-    final showPy = !kLite && Api.isAdmin;
+    // تاب بايثون لكل المستخدمين: السكريبت بيشتغل على تليفونه هو (بايثون مدمج
+    // جوه التطبيق)، مش على السيرفر — وده اللي كان بيفتح ثغرة لما راوتس السيرفر
+    // كانت مفتوحة. دلوقتي راوتس التشغيل على السيرفر لسه أدمن بس، والكود نفسه
+    // مش بيتعرض لغير الأدمن في الواجهة.
+    final showPy = !kLite;
     final showAdmin = Api.isAdmin;
     final items = <BottomNavigationBarItem>[
       BottomNavigationBarItem(icon: Icon(CupertinoIcons.power), label: tr('اتصال')),
@@ -1271,13 +1273,9 @@ class _ConnectPageState extends State<ConnectPage> {
   String _activeLink = '';
 
   /// فحص حياة: أصغر طلب ممكن للسيرفر من جوه النفق. نجاحه معناه إن الترافيك فعلاً بيعدّي.
-  // آخر قراءة لعداد النفق وقت الفحص — بنقارن بيها عشان الحكم يبقى على الترافيك الحقيقي
-  int _liveBytesAt = 0;
   Future<void> _liveness() async {
     // في Xray التطبيق نفسه مستثنى من النفق، فقياسه مش بيقول حاجة عن النفق
     if (!connected || !_activeLink.startsWith('ssh://')) { _deadChecks = 0; return; }
-    final movedSince = (up + down) - _liveBytesAt;
-    _liveBytesAt = up + down;
     try {
       // هدف محايد (٢٠٤ فاضي): لو سيرفرنا هو اللي واقع مش معناه إن النفق بايظ
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
@@ -1289,20 +1287,11 @@ class _ConnectPageState extends State<ConnectPage> {
       if (!mounted) return;
       if (_deadChecks != 0 || tunnelDead) setState(() { _deadChecks = 0; tunnelDead = false; });
     } catch (_) {
-      // فشل الفحص مش معناه إن النفق بايظ: gstatic ممكن يكون محجوب على الشبكة دي،
-      // أو الـ DNS بيرجع متأخر. لو النفق بيحرّك بايتات فعلاً في نفس الفترة،
-      // الترافيك بيعدّي — والحكم لازم يقول كده. الشريط الأحمر مكانه لما
-      // الفحص يفشل ومفيش أي بايت بيتحرك.
-      if (movedSince > 16 * 1024) {
-        _deadChecks = 0;
-        if (tunnelDead && mounted) setState(() => tunnelDead = false);
-        return;
-      }
       _deadChecks++;
       if (!mounted) return;
       if (_deadChecks >= 3 && !tunnelDead) {
         setState(() => tunnelDead = true);
-        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة ومفيش بايت اتحرك)');
+        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة)');
       }
     }
   }
@@ -1477,27 +1466,6 @@ class _ConnectPageState extends State<ConnectPage> {
                 final gen = ++connGen;
                 setState(() { busy = true; stage = 'الاتصال بالسيرفر من الموقع...'; });
                 final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع', gen);
-                if (!mounted || gen != connGen) return;
-                if (err == null || err == '__SIM__') {
-                  await _onConnected();
-                } else if (err != '__CANCELLED__') {
-                  toast(context, err);
-                }
-                if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
-              },
-            ),
-            if (!kLite && Api.isAdmin) CupertinoListTile(
-              leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
-              title: const Text('سيرفرات SSHMax — مزوّد تاني'),
-              subtitle: const Text('نفس الفكرة: دوس «إنشاء» والتطبيق يعمل الحساب ويتوصل بيه (حسابات ٧ أيام)'),
-              trailing: const CupertinoListTileChevron(),
-              onTap: () async {
-                final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SshmaxPage()));
-                if (acc == null || !mounted) return;
-                await _log('info', 'حساب SSHMax: ${acc.host} / ${acc.user}');
-                final gen = ++connGen;
-                setState(() { busy = true; stage = 'الاتصال بسيرفر SSHMax...'; });
-                final err = await _tryConnect({'name': 'SSHMax', 'link': acc.link}, acc.link, 'SSHMax', gen);
                 if (!mounted || gen != connGen) return;
                 if (err == null || err == '__SIM__') {
                   await _onConnected();
@@ -1797,15 +1765,13 @@ Color badgeColor(String b) => b == 'creator'
     : b == 'admin'
         ? const Color(0xFFFF453A)
         : const Color(0xFF64D2FF);
-// الدردشة القديمة: مش مستخدمة خلاص (الجديدة في lib/chat.dart)، مسيبينها هنا
-// لحد ما تتشال في خطوة لوحدها — شيلها دلوقتي معناه نلمس كود مش بيتنفذ.
-class OldChatPage extends StatefulWidget {
-  const OldChatPage({super.key});
+class ChatPage extends StatefulWidget {
+  const ChatPage({super.key});
   @override
-  State<OldChatPage> createState() => _OldChatPageState();
+  State<ChatPage> createState() => _ChatPageState();
 }
 
-class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
+class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   List msgs = [];
   final t = TextEditingController();
   Timer? timer, recTimer;
@@ -1882,18 +1848,6 @@ class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
   // رسايل اتكتبت وفيه مفيش اتصال: بتتحفظ وتتبعت لوحدها أول ما الاتصال يرجع
   Future<List> _outbox() async { final o = await Api.cacheGet('chat_outbox'); return o is List ? List.from(o) : []; }
 
-  Timer? _outboxTimer;
-  /// محاولة إرسال اللي في الطابور كل ٢٠ ثانية طول ما إحنا متصلين.
-  /// قبل كده كان بيتبعت بس لحظة الاتصال، فالرسالة اللي فشلت والسيرفر بقى كويس
-  /// كانت بتقعد مستنية لحد ما الاتصال يتقطع ويتوصل تاني.
-  void _startOutboxRetry() {
-    _outboxTimer?.cancel();
-    _outboxTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-      if (Api.offline || !mounted) return;
-      await _flushOutbox();
-    });
-  }
-
   Future<void> _flushOutbox() async {
     final box = await _outbox();
     if (box.isEmpty) return;
@@ -1930,21 +1884,14 @@ class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
       if (rep != null) 'replyTo': '${rep['id']}',
     };
     try {
-      await Api.post('/chat', payload, const Duration(seconds: 15));
+      await Api.post('/chat', payload, const Duration(seconds: 8));
       load();
     }
     catch (e) {
       if (Api.isNetworkError(e)) {
         // بنحفظ نفس اللي هيتبعت (نص + رد + ملصق) بدل النص لوحده
         final box = await _outbox(); box.add(payload); await Api.cacheSet('chat_outbox', box);
-        _startOutboxRetry();
-        if (mounted) {
-          // متصل ومفيش إرسال = السيرفر بطيء في فتح القناة، مش إن مفيش نت.
-          // الكلام لازم يوصف اللي حاصل فعلاً، وإلا المستخدم بيدوّر على مشكلة نت مش موجودة.
-          toast(context, !Api.offline
-              ? 'السيرفر اتأخر في فتح القناة. الرسالة محفوظة وهتتبعت لوحدها أول ما يمشي.'
-              : 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
-        }
+        if (mounted) toast(context, 'مفيش اتصال دلوقتي. الرسالة محفوظة وهتتبعت أول ما الاتصال يرجع.');
       } else if (mounted) { toast(context, '$e' == 'chat_closed' ? 'الدردشة مقفولة حالياً من الإدارة' : '$e'); if ('$e' == 'chat_closed') setState(() => chatClosed = true); }
     }
   }
@@ -2070,16 +2017,7 @@ class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
 
   Future<void> _react(Map m, String emoji) async {
     try { await Api.post('/chat/${m['id']}/react', {'emoji': emoji}); load(); }
-    catch (e) {
-      // الرسالة دي مش موجودة عند السيرفر (قايمة قديمة أو رسالة لسه مابعتتش):
-      // مش غلطة المستخدم — بنحدّث القايمة وبنقولها بالعربي بدل كود السيرفر.
-      if ('$e'.contains('not_found') || '$e'.contains('404')) {
-        load();
-        if (mounted) toast(context, 'الرسالة دي مش موجودة عند السيرفر — حدّثت القايمة.');
-        return;
-      }
-      if (mounted) toast(context, errText(e));
-    }
+    catch (e) { if (mounted) toast(context, errText(e)); }
   }
 
   /// ضغطة على الرسالة: صف الإيموجي على طول فوق، وتحته رد/نسخ/حذف.
@@ -3937,6 +3875,18 @@ class _ScriptsPageState extends State<ScriptsPage> {
   // بايثون بيشتغل جوه التطبيق بس. مفيش أي طريق تاني (تيرمكس اتشال خالص)،
   // فلو النسخة مفيهاش بايثون مدمج بنقولها صريحة ونوجّه للبناء الجديد.
   Future<void> _run(Map sc) async {
+    // المستخدم العادي بياخد القايمة من غير كود؛ بنجيب الكود وقت التشغيل بس.
+    var script = sc;
+    if ('${sc['code'] ?? ''}'.isEmpty) {
+      try {
+        final r = await Api.get('/scripts/${sc['id']}/code', timeout: const Duration(seconds: 15));
+        if (r is Map) script = Map<String, dynamic>.from(r);
+      } catch (e) {
+        if (mounted) toast(context, 'مقدرتش أحمّل الملف: $e');
+        return;
+      }
+    }
+    sc = script;
     bool py = false;
     try { py = await ch.invokeMethod('pyAvailable') == true; } catch (_) {}
     if (py) {
@@ -3952,8 +3902,12 @@ class _ScriptsPageState extends State<ScriptsPage> {
   }
 
   Future<void> _open(Map sc) async {
+    // المستخدم العادي بيشغّل بس. قراءة الكود ونسخه للأدمن — ده اللي اتطلب بالحرف:
+    // «يشغّلوا الملفات، ما يقروهاش».
     final r = await sheet<String>(context, '${sc['name']}', [
-      const MapEntry('تشغيل', 'run'), const MapEntry('عرض الكود', 'view'), const MapEntry('نسخ الكود', 'copy'),
+      const MapEntry('تشغيل', 'run'),
+      if (Api.isAdmin) const MapEntry('عرض الكود', 'view'),
+      if (Api.isAdmin) const MapEntry('نسخ الكود', 'copy'),
     ]);
     if (r == 'run') { await _run(sc); }
     if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
