@@ -63,10 +63,6 @@ adb shell dumpsys activity activities | head -40 > activity.txt || true
 ls -la *.png *.txt
 echo "===UI-TEXT==="
 cat ui-text.txt
-echo "===SHOT1==="
-base64 -w0 shot1-home.png
-echo ""
-echo "===SHOT3==="
-base64 -w0 shot3-after.png
-echo ""
-echo "===END===" 
+# الصور في اللوج: كل سطر بيبدأ بعلامة، عشان أي prefix بيضيفه اللوج ما يبوّظش البيانات
+base64 -w 2000 shot1-home.png | sed 's/^/B64S1 /'
+base64 -w 2000 shot3-after.png | sed 's/^/B64S3 /'
