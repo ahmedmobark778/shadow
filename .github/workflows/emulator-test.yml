@@ -48,6 +48,8 @@ jobs:
           name: emulator-run
           path: |
             shot*.png
+            ui-text.txt
+            newpkgs.txt
             ui.xml
             tap.txt
             logcat.txt
