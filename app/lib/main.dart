@@ -1241,7 +1241,30 @@ class _ConnectPageState extends State<ConnectPage> {
     }
     samples++;
     if (samples % 3 == 1) _pingOnce();
+    // كل ~10 ثواني: طلب صغير من السيرفر عبر النفق نفسه. لو فشل ٣ مرات ورا بعض
+    // والنفق لسه بيقول "شغال"، يبقى التطبيق بيكدب علينا ويقول متصل وهو مش بيمرر.
+    if (samples % 5 == 0) _liveness();
     if (samples % 5 == 0) _saveTotal();
+  }
+
+  int _deadChecks = 0;
+  bool tunnelDead = false;
+
+  /// فحص حياة: أصغر طلب ممكن للسيرفر من جوه النفق. نجاحه معناه إن الترافيك فعلاً بيعدّي.
+  Future<void> _liveness() async {
+    if (!connected) { _deadChecks = 0; return; }
+    try {
+      await Api.get('/health', timeout: const Duration(seconds: 8));
+      if (!mounted) return;
+      if (_deadChecks != 0 || tunnelDead) setState(() { _deadChecks = 0; tunnelDead = false; });
+    } catch (_) {
+      _deadChecks++;
+      if (!mounted) return;
+      if (_deadChecks >= 3 && !tunnelDead) {
+        setState(() => tunnelDead = true);
+        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة)');
+      }
+    }
   }
 
   Future<void> _pingOnce() async {
@@ -1365,7 +1388,6 @@ class _ConnectPageState extends State<ConnectPage> {
       child: Stack(children: [Positioned.fill(child: bgImage('wallpaper.jpg', dim: .72)), SafeArea(child: CustomScrollView(physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), slivers: [
         CupertinoSliverRefreshControl(onRefresh: () async { await load(force: true); await _checkNet(); }),
         SliverList(delegate: SliverChildListDelegate([
-          _netStrip(),
           if (ann.isNotEmpty) card(Row(children: [const Icon(CupertinoIcons.speaker_2_fill, color: kAccent), const SizedBox(width: 10), Expanded(child: Text(ann))])),
           if (newBuild > 0)
             GestureDetector(
@@ -1591,6 +1613,30 @@ class _ConnectPageState extends State<ConnectPage> {
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected) ...[
+            // النفق شغال بس مفيش ترافيك بيعدّي: بنقولها صريحة بدل ما نسيب الشاشة خضرا
+            // وهو مش عارف ليه مفيش نت. الضغط بيعيد الاتصال.
+            if (tunnelDead)
+              GestureDetector(
+                onTap: () { setState(() { tunnelDead = false; _deadChecks = 0; }); toggle(); },
+                child: Container(
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: kRed.withOpacity(.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: kRed.withOpacity(.6)),
+                  ),
+                  child: const Row(children: [
+                    Icon(CupertinoIcons.exclamationmark_triangle_fill, color: kRed, size: 20),
+                    SizedBox(width: 10),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('الاتصال مش بيمرر', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: kRed)),
+                      Text('النفق شغال بس مفيش داتا بتعدّي. اضغط هنا لإعادة الاتصال.',
+                          style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                    ])),
+                  ]),
+                ),
+              ),
             const SizedBox(height: 18),
             card(Column(children: [
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1906,6 +1952,46 @@ class _ChatPageState extends State<ChatPage> {
     catch (e) { if (mounted) toast(context, errText(e)); }
   }
 
+  /// ضغطة على الرسالة: صف الإيموجي على طول فوق، وتحته رد/نسخ/حذف.
+  /// أحمد طلب إن التفاعل يبقى ضغطة واحدة، مش جوّه قائمة اختيار.
+  Future<void> _msgMenu(Map m) async {
+    final text = '${m['text'] ?? ''}';
+    final picked = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => Container(
+        color: kCard,
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 18),
+        child: SafeArea(top: false, child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            for (final e in kReacts)
+              GestureDetector(
+                onTap: () => Navigator.pop(ctx, 'r:$e'),
+                child: Container(
+                  width: 44, height: 44,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: kField, shape: BoxShape.circle),
+                  child: Text(e, style: const TextStyle(fontSize: 22)),
+                ),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            CupertinoButton(padding: EdgeInsets.zero, onPressed: () => Navigator.pop(ctx, 'reply'), child: const Text('رد')),
+            if (text.isNotEmpty) CupertinoButton(padding: EdgeInsets.zero, onPressed: () => Navigator.pop(ctx, 'copy'), child: const Text('نسخ')),
+            CupertinoButton(padding: EdgeInsets.zero, onPressed: () => Navigator.pop(ctx, 'del'), child: const Text('حذف', style: TextStyle(color: kRed))),
+          ]),
+        ])),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (picked.startsWith('r:')) { await _react(m, picked.substring(2)); return; }
+    if (picked == 'reply') { setState(() { replyPrev = m; stickersOpen = false; }); return; }
+    if (picked == 'copy') { Clipboard.setData(ClipboardData(text: text)); if (mounted) toast(context, 'تم النسخ'); return; }
+    if (picked == 'del') {
+      try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { if (mounted) toast(context, 'مش مسموح'); }
+    }
+  }
+
   Future<void> _actions(Map m) async {
     final text = '${m['text'] ?? ''}';
     final v = await sheet<String>(context, 'الرسالة', [
@@ -2011,7 +2097,8 @@ class _ChatPageState extends State<ChatPage> {
       Align(
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: GestureDetector(
-          onLongPress: () => _actions(m),
+          onTap: () => _msgMenu(m),
+          onLongPress: () => _msgMenu(m),
           onDoubleTap: () => _react(m, '❤️'),
           child: Container(
             margin: EdgeInsets.only(top: showName || newDay ? 6 : 2, bottom: 1),
