@@ -31,6 +31,7 @@ class _ChatPageState extends State<ChatPage> {
   final _scroll = ScrollController();
 
   List<Map> msgs = [];
+  String _lastMsgsSig = '';
   bool loading = true;
   bool closed = false;
   String note = '';
@@ -89,8 +90,14 @@ class _ChatPageState extends State<ChatPage> {
       }
       final r = await Api.getCached('/chat', onSource: (c) => Api.cacheSet('chat_msgs', c));
       if (!mounted) return;
+      final fresh = (r as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+      // مفيش رسالة جديدة؟ مفيش إعادة رسم. الـ polling كل ٤ ثواني كان بيرسم
+      // الشاشة كلها حتى لو مفيش أي جديد.
+      final sig = fresh.isEmpty ? '' : '${fresh.length}:${fresh.last['id']}:${fresh.last['at']}';
+      if (sig == _lastMsgsSig) { if (loading) setState(() => loading = false); return; }
+      _lastMsgsSig = sig;
       setState(() {
-        msgs = (r as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        msgs = fresh;
         loading = false;
         note = '';
       });
