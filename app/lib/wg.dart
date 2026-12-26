@@ -98,7 +98,7 @@ class WgStore {
   /// البروفايلات الجاهزة اللي بتتحمّل من ملفات جوه التطبيق (assets/wg/).
   /// مش من عند المستخدم: بيشوفها من أول تشغيل وجاهزة للاتصال.
   static const _builtinSpecs = <List<String>>[
-    ['builtin:warp', 'Shadow WARP — جاهز', 'assets/wg/warp.conf'],
+    ['builtin:warp', 'Shadow WARP — غير متحقق', 'assets/wg/warp.conf'],
     ['builtin:warp-alt', 'Shadow WARP — بورت بديل', 'assets/wg/warp-alt.conf'],
   ];
 
