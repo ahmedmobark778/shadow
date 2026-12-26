@@ -1639,6 +1639,24 @@ class _ConnectPageState extends State<ConnectPage> {
 }
 
 // ---------- Chat (نص + صور + ملفات + تسجيل صوت) ----------
+// ملصقات وإيموجي: مفاتيح ثابتة، التطبيق بيرسمها — مفيش صور بتتحمّل ولا حجم بيزيد.
+const Map<String, String> kStickers = {
+  'wave': '👋', 'heart': '❤️', 'fire': '🔥', 'laugh': '😂',
+  'cry': '😢', 'angry': '😠', 'cool': '😎', 'star': '⭐',
+};
+const List<String> kReacts = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+// صور جاهزة: إيموجي في دايرة ملوّنة. الصورة الحقيقية (تليجرام) بتيجي كرابط https.
+const Map<String, String> kAvatars = {
+  'a1': '🦊', 'a2': '🐺', 'a3': '🦅', 'a4': '🐉',
+  'a5': '⚡', 'a6': '🌙', 'a7': '🛡️', 'a8': '💀',
+};
+// تلات شارات منفصلة — «المنشئ» مش أدمن، وده فرق مقصود
+String badgeLabel(String b) => b == 'creator' ? 'المنشئ' : b == 'admin' ? 'أدمن' : b == 'moderator' ? 'مشرف' : '';
+Color badgeColor(String b) => b == 'creator'
+    ? const Color(0xFFFFD60A)
+    : b == 'admin'
+        ? const Color(0xFFFF453A)
+        : const Color(0xFF64D2FF);
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
   @override
@@ -1654,6 +1672,9 @@ class _ChatPageState extends State<ChatPage> {
   final Map<String, Uint8List> _cache = {};
   bool recording = false, sending = false, chatClosed = false;
   int recSec = 0;
+  // الرد على رسالة: بنحفظ الرسالة نفسها عشان نعرض اسمها ونصها فوق خانة الكتابة
+  Map? replyPrev;
+  bool stickersOpen = false;
   String? playingId;
   PlayerState pstate = PlayerState.stopped;
   Duration pos = Duration.zero, dur = Duration.zero;
@@ -1717,15 +1738,28 @@ class _ChatPageState extends State<ChatPage> {
     await Api.cacheSet('chat_outbox', left);
   }
 
-  Future<void> send() async {
-    final m = t.text.trim(); if (m.isEmpty) return; t.clear();
+  Future<void> send({String? sticker}) async {
+    final m = t.text.trim();
+    if (m.isEmpty && sticker == null) return;
+    if (sticker == null) t.clear();
+    final rep = replyPrev;
+    setState(() { replyPrev = null; stickersOpen = false; });
     // الرسالة بتظهر في الشاشة فوراً: قبل كده كانت الشاشة مستنية رد السيرفر،
     // وApi بيعيد المحاولة بعد فشل الشبكة، فالسند ياخد لحد ٣٠ ثانية ويبان معلّق.
     setState(() => msgs = [...msgs, {
       'text': m, 'userId': Api.user?['id'], 'name': Api.user?['name'],
       'at': DateTime.now().millisecondsSinceEpoch, 'pending': true,
+      if (sticker != null) 'sticker': sticker,
+      if (rep != null) 'reply': {'id': rep['id'], 'name': '${rep['name'] ?? ''}', 'text': '${rep['text'] ?? ''}'},
     }]);
-    try { await Api.post('/chat', {'text': m}, const Duration(seconds: 8)); load(); }
+    try {
+      await Api.post('/chat', {
+        'text': m,
+        if (sticker != null) 'sticker': sticker,
+        if (rep != null) 'replyTo': '${rep['id']}',
+      }, const Duration(seconds: 8));
+      load();
+    }
     catch (e) {
       if (Api.isNetworkError(e)) {
         final box = await _outbox(); box.add(m); await Api.cacheSet('chat_outbox', box);
@@ -1847,12 +1881,25 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) { if (mounted) toast(context, errText(e)); }
   }
 
+  Future<void> _react(Map m, String emoji) async {
+    try { await Api.post('/chat/${m['id']}/react', {'emoji': emoji}); load(); }
+    catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
   Future<void> _actions(Map m) async {
     final text = '${m['text'] ?? ''}';
     final v = await sheet<String>(context, 'الرسالة', [
+      const MapEntry('رد', 'reply'),
+      const MapEntry('تفاعل', 'react'),
       if (text.isNotEmpty) const MapEntry('نسخ', 'copy'),
       const MapEntry('حذف', 'del'),
     ]);
+    if (v == 'reply') { setState(() { replyPrev = m; stickersOpen = false; }); return; }
+    if (v == 'react') {
+      final e = await sheet<String>(context, 'تفاعل', [for (final x in kReacts) MapEntry(x, x)]);
+      if (e != null && e.isNotEmpty) await _react(m, e);
+      return;
+    }
     if (v == 'copy') { Clipboard.setData(ClipboardData(text: text)); if (mounted) toast(context, 'تم النسخ'); }
     if (v == 'del') {
       try { await Api.del('/chat/${m['id']}'); load(); } catch (_) { if (mounted) toast(context, 'مش مسموح'); }
@@ -1945,6 +1992,7 @@ class _ChatPageState extends State<ChatPage> {
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: GestureDetector(
           onLongPress: () => _actions(m),
+          onDoubleTap: () => _react(m, '❤️'),
           child: Container(
             margin: EdgeInsets.only(top: showName || newDay ? 6 : 2, bottom: 1),
             padding: isImg ? const EdgeInsets.all(4) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
@@ -1959,8 +2007,47 @@ class _ChatPageState extends State<ChatPage> {
               if (showName)
                 Padding(
                   padding: EdgeInsets.only(bottom: 3, left: isImg ? 8 : 0, right: isImg ? 8 : 0, top: isImg ? 4 : 0),
-                  child: Text('${m['name']}${m['role'] == 'admin' ? ' 👑' : ''}',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _nameColor('${m['userId']}'))),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Flexible(child: Text('${m['name']}',
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: _nameColor('${m['userId']}')))),
+                    if (badgeLabel('${m['badge'] ?? ''}').isNotEmpty) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: badgeColor('${m['badge']}').withOpacity(.18),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: badgeColor('${m['badge']}').withOpacity(.55), width: .8),
+                        ),
+                        child: Text(badgeLabel('${m['badge']}'),
+                            style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: badgeColor('${m['badge']}'))),
+                      ),
+                    ],
+                  ]),
+                ),
+              // الرد: اسم اللي بيرد عليه ونصه المختصر
+              if (m['reply'] != null)
+                Container(
+                  margin: EdgeInsets.only(bottom: 4, left: isImg ? 8 : 0, right: isImg ? 8 : 0, top: isImg ? 4 : 0),
+                  padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+                  decoration: BoxDecoration(
+                    color: mine ? CupertinoColors.white.withOpacity(.16) : kField,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border(left: BorderSide(color: mine ? CupertinoColors.white70 : kAccent, width: 3)),
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text('${(m['reply'] as Map)['name'] ?? ''}',
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: mine ? CupertinoColors.white : kAccent)),
+                    Text('${(m['reply'] as Map)['text'] ?? ''}'.isEmpty ? 'ملصق' : '${(m['reply'] as Map)['text']}',
+                        maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: mine ? CupertinoColors.white.withOpacity(.85) : CupertinoColors.systemGrey)),
+                  ]),
+                ),
+              if ('${m['sticker'] ?? ''}'.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: 2, bottom: 2, left: isImg ? 8 : 0, right: isImg ? 8 : 0),
+                  child: Text(kStickers['${m['sticker']}'] ?? '⭐', style: const TextStyle(fontSize: 54)),
                 ),
               if (hasAtt) _att(m, mine),
               if (text.isNotEmpty)
@@ -1979,6 +2066,30 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
       ),
+      // تفاعلات الرسالة: كل إيموجي وعدده، وتفاعلي أنا متلوّن
+      if (m['react'] is Map && (m['react'] as Map).isNotEmpty)
+        Align(
+          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 1, bottom: 2, left: 4, right: 4),
+            child: Wrap(spacing: 4, children: [
+              for (final e in (m['react'] as Map).entries)
+                GestureDetector(
+                  onTap: () => _react(m, '${e.key}'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: '${m['mine'] ?? ''}' == '${e.key}' ? kAccent.withOpacity(.28) : kField,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: '${m['mine'] ?? ''}' == '${e.key}' ? kAccent : Colors.transparent, width: 1),
+                    ),
+                    child: Text('${e.key} ${e.value}', style: const TextStyle(fontSize: 11)),
+                  ),
+                ),
+            ]),
+          ),
+        ),
     ]);
   }
 
@@ -1987,7 +2098,14 @@ class _ChatPageState extends State<ChatPage> {
     final hasText = t.text.trim().isNotEmpty;
     final myId = Api.user?['id'];
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(middle: Text('الدردشة')),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('الدردشة'),
+        trailing: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const ProfilePage())),
+          child: const Icon(CupertinoIcons.person_crop_circle, size: 26),
+        ),
+      ),
       child: SafeArea(child: Column(children: [
         if (chatClosed && Api.user?['role'] == 'admin')
           const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Text('الدردشة مقفولة للأعضاء (انت أدمن فتقدر تكتب)', style: TextStyle(fontSize: 11, color: kRed))),
@@ -2012,6 +2130,38 @@ class _ChatPageState extends State<ChatPage> {
             child: const Text('🔒 الدردشة مقفولة حالياً من الإدارة', textAlign: TextAlign.center, style: TextStyle(color: CupertinoColors.systemGrey)),
           )
         else
+        if (replyPrev != null)
+          Container(
+            color: kCard,
+            padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+            child: Row(children: [
+              Container(width: 3, height: 30, decoration: BoxDecoration(color: kAccent, borderRadius: BorderRadius.circular(2))),
+              const SizedBox(width: 8),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text('بترد على ${replyPrev!['name'] ?? ''}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: kAccent)),
+                Text('${replyPrev!['text'] ?? ''}'.isEmpty ? 'ملصق' : '${replyPrev!['text']}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+              ])),
+              CupertinoButton(padding: EdgeInsets.zero, onPressed: () => setState(() => replyPrev = null), child: const Icon(CupertinoIcons.xmark_circle_fill, size: 22, color: CupertinoColors.systemGrey)),
+            ]),
+          ),
+        if (stickersOpen)
+          Container(
+            color: kCard,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+            child: Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final e in kStickers.entries)
+                GestureDetector(
+                  onTap: () => send(sticker: e.key),
+                  child: Container(
+                    width: 52, height: 52,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+                    child: Text(e.value, style: const TextStyle(fontSize: 26)),
+                  ),
+                ),
+            ]),
+          ),
         Container(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), color: kCard,
           child: recording
@@ -2027,6 +2177,11 @@ class _ChatPageState extends State<ChatPage> {
                 ])
               : Row(children: [
                   CupertinoButton(padding: EdgeInsets.zero, onPressed: sending ? null : attach, child: const Icon(CupertinoIcons.paperclip, size: 26)),
+                  CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setState(() => stickersOpen = !stickersOpen),
+                    child: Icon(CupertinoIcons.smiley, size: 26, color: stickersOpen ? kAccent : null),
+                  ),
                   Expanded(child: CupertinoTextField(
                     controller: t, placeholder: tr('اكتب رسالة...'), onSubmitted: (_) => send(),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -2041,6 +2196,172 @@ class _ChatPageState extends State<ChatPage> {
       ])),
     );
   }
+}
+
+// ---------- البروفايل: الاسم المعروض والصورة والشارة ----------
+// الصورة: صور جاهزة (إيموجي في دايرة) أو صورة تليجرام كرابط، أو أول حرف من الاسم.
+// الشارة بتتحسب من السيرفر: «المنشئ» لوحده، «أدمن»، «مشرف» — تلاتة منفصلين.
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final name = TextEditingController();
+  String avatar = '';
+  String badge = '';
+  bool loading = true, saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await Api.get('/profile');
+      if (!mounted) return;
+      setState(() {
+        name.text = '${r['displayName'] ?? r['name'] ?? ''}';
+        avatar = '${r['avatar'] ?? ''}';
+        badge = '${r['badge'] ?? ''}';
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _save() async {
+    final n = name.text.trim();
+    if (n.isNotEmpty && n.length < 2) { toast(context, 'الاسم لازم حرفين على الأقل'); return; }
+    setState(() => saving = true);
+    try {
+      final r = await Api.put('/profile', {'displayName': n, 'avatar': avatar});
+      if (Api.user != null) {
+        Api.user = {...Api.user!, 'displayName': r['displayName'] ?? n, 'avatar': r['avatar'] ?? avatar};
+      }
+      if (mounted) toast(context, 'اتحفظ ✅');
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    }
+    if (mounted) setState(() => saving = false);
+  }
+
+  Widget _big() {
+    if (avatar.startsWith('http')) {
+      return ClipOval(child: Image.network(avatar, width: 92, height: 92, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _initial()));
+    }
+    if (kAvatars.containsKey(avatar)) {
+      return Container(
+        width: 92, height: 92, alignment: Alignment.center,
+        decoration: BoxDecoration(color: kAccent.withOpacity(.18), shape: BoxShape.circle, border: Border.all(color: kAccent, width: 2)),
+        child: Text(kAvatars[avatar]!, style: const TextStyle(fontSize: 44)),
+      );
+    }
+    return _initial();
+  }
+
+  Widget _initial() {
+    final n = name.text.trim();
+    final ch = n.isEmpty ? '؟' : n.substring(0, 1);
+    return Container(
+      width: 92, height: 92, alignment: Alignment.center,
+      decoration: BoxDecoration(color: kAccent.withOpacity(.18), shape: BoxShape.circle, border: Border.all(color: kAccent, width: 2)),
+      child: Text(ch, style: const TextStyle(fontSize: 38, fontWeight: FontWeight.w700, color: kAccent)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext c) => CupertinoPageScaffold(
+        navigationBar: CupertinoNavigationBar(
+          middle: const Text('البروفايل'),
+          trailing: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: saving || loading ? null : _save,
+            child: saving ? const CupertinoActivityIndicator(radius: 9) : const Text('حفظ'),
+          ),
+        ),
+        child: SafeArea(
+          child: loading
+              ? const Center(child: CupertinoActivityIndicator())
+              : ListView(padding: const EdgeInsets.all(16), children: [
+                  Center(child: _big()),
+                  if (badgeLabel(badge).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: badgeColor(badge).withOpacity(.18),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: badgeColor(badge).withOpacity(.6)),
+                          ),
+                          child: Text(badgeLabel(badge),
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: badgeColor(badge))),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 18),
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 6, right: 4),
+                    child: Text('الاسم اللي بيظهر في الدردشة', style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                  ),
+                  CupertinoTextField(
+                    controller: name,
+                    placeholder: 'اسمك',
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 20, bottom: 8, right: 4),
+                    child: Text('صورة جاهزة', style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                  ),
+                  Wrap(spacing: 10, runSpacing: 10, children: [
+                    for (final e in kAvatars.entries)
+                      GestureDetector(
+                        onTap: () => setState(() => avatar = e.key),
+                        child: Container(
+                          width: 56, height: 56, alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: kField,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: avatar == e.key ? kAccent : Colors.transparent, width: 2),
+                          ),
+                          child: Text(e.value, style: const TextStyle(fontSize: 26)),
+                        ),
+                      ),
+                    GestureDetector(
+                      onTap: () => setState(() => avatar = ''),
+                      child: Container(
+                        width: 56, height: 56, alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: kField, shape: BoxShape.circle,
+                          border: Border.all(color: avatar.isEmpty ? kAccent : Colors.transparent, width: 2),
+                        ),
+                        child: const Text('أ ب', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ]),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 16),
+                    child: Text('الصورة بتتحفظ على حسابك وبتظهر لكل اللي في الدردشة.',
+                        style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                  ),
+                ]),
+        ),
+      );
 }
 
 class ImageViewPage extends StatelessWidget {
