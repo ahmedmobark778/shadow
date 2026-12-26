@@ -1764,6 +1764,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   final player = AudioPlayer();
   final Map<String, Uint8List> _cache = {};
   bool recording = false, sending = false, chatClosed = false;
+  double upProgress = 0;   // نسبة الرفع الحالية (0..1)
   int recSec = 0;
   // الرد على رسالة: بنحفظ الرسالة نفسها عشان نعرض اسمها ونصها فوق خانة الكتابة
   Map? replyPrev;
@@ -1911,8 +1912,14 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
 
   Future<void> _upload(String kind, String name, String mime, List<int> bytes) async {
     if (bytes.length > 15 * 1024 * 1024) { if (mounted) toast(context, 'الحد الأقصى للملف 15 ميجا'); return; }
-    setState(() => sending = true);
-    try { await Api.upload(kind, name, mime, bytes, caption: kind == 'audio' ? '' : t.text.trim()); if (kind != 'audio') t.clear(); await load(); }
+    setState(() { sending = true; upProgress = 0; });
+    try {
+      await Api.upload(kind, name, mime, bytes,
+          caption: kind == 'audio' ? '' : t.text.trim(),
+          onProgress: (x) { if (mounted) setState(() => upProgress = x); });
+      if (kind != 'audio') t.clear();
+      await load();
+    }
     catch (e) { if (mounted) toast(context, 'فشل الرفع: $e'); }
     if (mounted) setState(() => sending = false);
   }
@@ -2251,10 +2258,12 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
                 itemBuilder: (_, i) => _msg(msgs.length - 1 - i, myId),
               )),
         if (sending)
-          const Padding(
-            padding: EdgeInsets.all(6),
+          Padding(
+            padding: const EdgeInsets.all(6),
             child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              CupertinoActivityIndicator(), SizedBox(width: 8), Text('جاري الرفع...', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+              const CupertinoActivityIndicator(), const SizedBox(width: 8),
+              Text('جاري الرفع... ${(upProgress * 100).toStringAsFixed(0)}%',
+                  style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
             ]),
           ),
         if (chatClosed && Api.user?['role'] != 'admin')

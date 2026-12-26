@@ -240,15 +240,37 @@ class Api {
   static Map<String, String> get authHeaders => {if (token != null) 'Authorization': 'Bearer $token'};
 
   /// رفع مرفق للدردشة (صورة / ملف / صوت)
-  static Future<dynamic> upload(String kind, String name, String mime, List<int> bytes, {String caption = ''}) async {
+  static Future<dynamic> upload(String kind, String name, String mime, List<int> bytes,
+      {String caption = '', void Function(double)? onProgress}) async {
     final u = Uri.parse('$base/api/chat/upload').replace(queryParameters: {'kind': kind, 'name': name, 'caption': caption});
-    final r = await http
-        .post(u, headers: {...authHeaders, 'Content-Type': 'application/octet-stream', 'x-mime': mime}, body: bytes)
-        .timeout(const Duration(minutes: 3));
-    dynamic body;
-    try { body = r.body.isEmpty ? null : jsonDecode(r.body); } catch (_) { body = null; }
-    if (r.statusCode >= 400) throw ApiException(r.statusCode, body is Map ? '${body['error'] ?? r.statusCode}' : '${r.statusCode}');
-    return body;
+    // بث بالشرائح بدل ما الملف كله يتبعت مرة واحدة: كده نقدر نقول للمستخدم
+    // هو وصل فين، بدل «جاري الرفع...» ونص ساكتة دقيقة على شبكة بطيئة.
+    final client = http.Client();
+    try {
+      final req = http.StreamedRequest('POST', u);
+      req.headers.addAll({...authHeaders, 'Content-Type': 'application/octet-stream', 'x-mime': mime});
+      req.contentLength = bytes.length;
+      const chunk = 64 * 1024;
+      var sent = 0;
+      while (sent < bytes.length) {
+        final end = (sent + chunk < bytes.length) ? sent + chunk : bytes.length;
+        req.sink.add(bytes.sublist(sent, end));
+        sent = end;
+        onProgress?.call(bytes.isEmpty ? 1 : sent / bytes.length);
+        await req.sink.flush();
+      }
+      await req.sink.close();
+      final resp = await client.send(req).timeout(const Duration(minutes: 3));
+      final body = await resp.stream.bytesToString();
+      dynamic j;
+      try { j = body.isEmpty ? null : jsonDecode(body); } catch (_) { j = null; }
+      if (resp.statusCode >= 400) {
+        throw ApiException(resp.statusCode, j is Map ? '${j['error'] ?? resp.statusCode}' : '${resp.statusCode}');
+      }
+      return j;
+    } finally {
+      try { client.close(); } catch (_) {}
+    }
   }
 
   /// رفع APK من لوحة الأدمن. بيبعت الملف خام من الديسك (stream) مش بيحمّله كله في الرام،
