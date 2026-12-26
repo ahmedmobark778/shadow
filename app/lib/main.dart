@@ -877,10 +877,36 @@ class _ConnectPageState extends State<ConnectPage> {
           final drop = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
           Logbook.add('error', 'vpn', 'انقطع الاتصال${err == null ? '' : ': $err'}${drop.isEmpty ? '' : '\n$drop'}${d.isEmpty ? '' : '\n$d'}');
           if (err != null) toast(context, 'انقطع الاتصال: $err');
+          // «لازم أبقى متصل»: بنعيد المحاولة لوحدنا بدل ما نستنى المستخدم يلاحظ
+          _autoReconnect();
         }
         _checkNet();
       }
     } catch (_) {}
+  }
+
+  // ---------- إعادة الاتصال التلقائي ----------
+  // المفتاح في الإعدادات كان موجود من زمان بس مفيش حاجة بتستخدمه: القطع كان
+  // بيسيب الشاشة على «مش متصل» لحد ما المستخدم يدوس تاني.
+  int _reconnectTries = 0;
+  int _reconnectWindow = 0;
+
+  Future<void> _autoReconnect() async {
+    if (!reconnect || !mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _reconnectWindow > 10 * 60 * 1000) { _reconnectWindow = now; _reconnectTries = 0; }
+    if (_reconnectTries >= 5) {
+      toast(context, 'قطع كذا مرة في وقت قصير — وقفت المحاولة. جرّب سيرفر تاني.');
+      return;
+    }
+    _reconnectTries++;
+    toast(context, 'انقطع — بعيد المحاولة لوحدي ($_reconnectTries)');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (!mounted || connected || busy) return;
+    final gen = ++connGen;
+    setState(() { busy = true; stage = 'إعادة الاتصال...'; });
+    await _connectWithFailover(gen);
+    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
   }
 
   // ---------- WireGuard ----------
@@ -1115,6 +1141,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _onConnected() async {
     lastErrLine = '';
+    _reconnectTries = 0;
     _set(true);
     Future.delayed(const Duration(seconds: 4), () { if (mounted && connected) _speedTest(); });
     Api.cacheSet('last_cfg', cfg?['id']);
