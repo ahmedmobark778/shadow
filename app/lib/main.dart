@@ -2540,8 +2540,21 @@ class _AdminPageState extends State<AdminPage> {
 class StatsTab extends StatefulWidget { const StatsTab({super.key}); @override State<StatsTab> createState() => _StatsTabState(); }
 class _StatsTabState extends State<StatsTab> {
   Map s = {};
+  bool loading = true;
+  String? err;
   @override
-  void initState() { super.initState(); Api.get('/admin/stats').then((r) { if (mounted) setState(() => s = r); }); }
+  void initState() { super.initState(); _load(); }
+
+  /// قبل كده كانت بتقرا مرة واحدة وتسيب «-» للأبد لو فشلت — الأدمن يفتكر مفيش بيانات.
+  Future<void> _load() async {
+    setState(() { loading = true; err = null; });
+    try {
+      final r = await Api.get('/admin/stats');
+      if (mounted) setState(() { s = r is Map ? r : {}; loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { loading = false; err = errText(e); });
+    }
+  }
   @override
   Widget build(BuildContext c) {
     const items = [
@@ -2549,6 +2562,16 @@ class _StatsTabState extends State<StatsTab> {
       ['admins', 'الأدمنية', CupertinoIcons.star_fill], ['banned', 'المحظورين', CupertinoIcons.nosign],
       ['configs', 'الكونفجات', CupertinoIcons.doc_text_fill], ['servers', 'السيرفرات', CupertinoIcons.cloud_fill],
     ];
+    if (loading) return const Center(child: Padding(padding: EdgeInsets.all(40), child: CupertinoActivityIndicator(radius: 14)));
+    if (err != null) {
+      return Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: kRed, size: 30),
+        const SizedBox(height: 10),
+        Text(err!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+        const SizedBox(height: 14),
+        CupertinoButton.filled(onPressed: _load, child: const Text('جرّب تاني')),
+      ])));
+    }
     return ListView(padding: const EdgeInsets.all(14), children: [
       GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2,
         crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.35, children: [
@@ -2739,6 +2762,18 @@ class _CrudListState extends State<CrudList> {
             Dismissible(
               key: ValueKey(it['id']), direction: DismissDirection.endToStart,
               background: Container(color: kRed, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), child: const Icon(CupertinoIcons.delete, color: CupertinoColors.white)),
+              // مسحة بالغلط كانت بتمسح على طول. بنسأل الأول.
+              confirmDismiss: (_) async => await showCupertinoDialog<bool>(
+                    context: context,
+                    builder: (d) => CupertinoAlertDialog(
+                      title: const Text('تحذف؟'),
+                      content: const Text('الحذف مفيش رجوع فيه.'),
+                      actions: [
+                        CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+                        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('احذف')),
+                      ],
+                    ),
+                  ) == true,
               onDismissed: (_) async { await Api.del('${widget.path}/${it['id']}'); load(); },
               child: CupertinoListTile(
                 title: Text(widget.title(it)), subtitle: Text(widget.sub(it), maxLines: 1, overflow: TextOverflow.ellipsis),
