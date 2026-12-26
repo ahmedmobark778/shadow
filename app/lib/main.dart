@@ -2034,7 +2034,7 @@ class _ChatPageState extends State<ChatPage> {
                   decoration: BoxDecoration(
                     color: mine ? CupertinoColors.white.withOpacity(.16) : kField,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border(left: BorderSide(color: mine ? CupertinoColors.white70 : kAccent, width: 3)),
+                    border: Border(left: BorderSide(color: mine ? CupertinoColors.white.withOpacity(.7) : kAccent, width: 3)),
                   ),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                     Text('${(m['reply'] as Map)['name'] ?? ''}',
@@ -2082,7 +2082,7 @@ class _ChatPageState extends State<ChatPage> {
                       color: '${m['mine'] ?? ''}' == '${e.key}' ? kAccent.withOpacity(.28) : kField,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: '${m['mine'] ?? ''}' == '${e.key}' ? kAccent : Colors.transparent, width: 1),
+                        color: '${m['mine'] ?? ''}' == '${e.key}' ? kAccent : CupertinoColors.transparent, width: 1),
                     ),
                     child: Text('${e.key} ${e.value}', style: const TextStyle(fontSize: 11)),
                   ),
@@ -2337,7 +2337,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           decoration: BoxDecoration(
                             color: kField,
                             shape: BoxShape.circle,
-                            border: Border.all(color: avatar == e.key ? kAccent : Colors.transparent, width: 2),
+                            border: Border.all(color: avatar == e.key ? kAccent : CupertinoColors.transparent, width: 2),
                           ),
                           child: Text(e.value, style: const TextStyle(fontSize: 26)),
                         ),
@@ -2348,7 +2348,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         width: 56, height: 56, alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: kField, shape: BoxShape.circle,
-                          border: Border.all(color: avatar.isEmpty ? kAccent : Colors.transparent, width: 2),
+                          border: Border.all(color: avatar.isEmpty ? kAccent : CupertinoColors.transparent, width: 2),
                         ),
                         child: const Text('أ ب', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                       ),
