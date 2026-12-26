@@ -1844,12 +1844,12 @@ Color badgeColor(String b) => b == 'creator'
         ? const Color(0xFFFF453A)
         : const Color(0xFF64D2FF);
 class OldChatPage extends StatefulWidget {
-  const ChatPage({super.key});
+  const OldChatPage({super.key});
   @override
-  State<OldChatPage> createState() => _ChatPageState();
+  State<OldChatPage> createState() => _OldChatPageState();
 }
 
-class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
+class _OldChatPageState extends State<OldChatPage> with WidgetsBindingObserver {
   List msgs = [];
   final t = TextEditingController();
   Timer? timer, recTimer;
