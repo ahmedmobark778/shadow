@@ -3475,14 +3475,31 @@ class _ConfigsTabState extends State<ConfigsTab> {
 class UsersTab extends StatefulWidget { const UsersTab({super.key}); @override State<UsersTab> createState() => _UsersTabState(); }
 class _UsersTabState extends State<UsersTab> {
   List users = [];
+  bool loading = true;
+  String? err;
   bool get owner => Api.user?['isOwner'] == true;
   @override
   void initState() { super.initState(); load(); }
-  Future<void> load() async { try { final r = await Api.get('/admin/users'); if (mounted) setState(() => users = r); } catch (_) {} }
+  // الفشل كان بيتبلع، فالقايمة الفاضية كانت بتبان كأن مفيش أعضاء خالص.
+  Future<void> load() async {
+    setState(() { loading = true; err = null; });
+    try {
+      final r = await Api.get('/admin/users');
+      if (mounted) setState(() { users = r is List ? r : []; loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { loading = false; err = errText(e); });
+    }
+  }
   Future<void> act(Future f) async { try { await f; load(); } catch (e) { if (mounted) toast(context, errText(e)); } }
 
   @override
   Widget build(BuildContext c) => ListView(children: [
+        if (loading) const Padding(padding: EdgeInsets.all(24), child: Center(child: CupertinoActivityIndicator())),
+        if (err != null)
+          Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Column(children: [
+            Text(err!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: kRed)),
+            CupertinoButton(onPressed: load, child: const Text('جرّب تاني')),
+          ])),
         CupertinoListSection.insetGrouped(header: Text('${users.length} ${tr('مستخدم')}'), children: [
           for (final u in users)
             CupertinoListTile(
@@ -3566,13 +3583,43 @@ class SettingsTab extends StatefulWidget { const SettingsTab({super.key}); @over
 class _SettingsTabState extends State<SettingsTab> {
   final logo = TextEditingController(), ann = TextEditingController(), mod = TextEditingController();
   bool chatOpen = true;
+  bool loading = true;
+  String? err;
   @override
-  void initState() {
-    super.initState();
-    Api.get('/announcement').then((r) { logo.text = r['logo'] ?? ''; ann.text = r['announcement'] ?? ''; mod.text = r['chatModerator'] ?? ''; if (mounted) setState(() => chatOpen = r['chatOpen'] != false); });
+  void initState() { super.initState(); _load(); }
+
+  /// تحميل الإعدادات. لو فشل، الشاشة ما تفتحش فاضية: الحفظ وقتها كان بيكتب
+  /// قيم فاضية فوق الإعدادات الحقيقية (لوجو/إعلان/مسؤول الدردشة) — يعني ضياع بيانات.
+  Future<void> _load() async {
+    setState(() { loading = true; err = null; });
+    try {
+      final r = await Api.get('/announcement');
+      if (!mounted) return;
+      setState(() {
+        logo.text = '${r['logo'] ?? ''}';
+        ann.text = '${r['announcement'] ?? ''}';
+        mod.text = '${r['chatModerator'] ?? ''}';
+        chatOpen = r['chatOpen'] != false;
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) setState(() { loading = false; err = errText(e); });
+    }
   }
+
   @override
-  Widget build(BuildContext c) => ListView(padding: const EdgeInsets.all(16), children: [
+  Widget build(BuildContext c) {
+    if (loading) return const Center(child: CupertinoActivityIndicator(radius: 14));
+    if (err != null) {
+      return Center(child: Padding(padding: const EdgeInsets.all(24), child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(CupertinoIcons.exclamationmark_triangle_fill, color: kRed, size: 30),
+        const SizedBox(height: 10),
+        Text(err!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+        const SizedBox(height: 14),
+        CupertinoButton.filled(onPressed: _load, child: const Text('جرّب تاني')),
+      ])));
+    }
+    return ListView(padding: const EdgeInsets.all(16), children: [
         CupertinoListTile(
           title: Text(tr('الدردشة مفتوحة للأعضاء')),
           subtitle: Text(chatOpen ? 'الكل يقدر يكتب' : 'مقفولة: الأدمن بس يكتب'),
@@ -3594,6 +3641,7 @@ class _SettingsTabState extends State<SettingsTab> {
           if (mounted) toast(context, 'تم الحفظ');
         }, child: const Text('حفظ')),
       ]);
+  }
 }
 
 // ---------- الإشعارات ----------
@@ -3653,9 +3701,19 @@ class _NoticesTabState extends State<NoticesTab> {
   final t = TextEditingController();
   List items = [];
   bool busy = false;
+  bool loading = true;
+  String? err;
   @override
   void initState() { super.initState(); _load(); }
-  Future<void> _load() async { try { final r = await Api.get('/notices'); if (mounted) setState(() => items = r); } catch (_) {} }
+  Future<void> _load() async {
+    setState(() { loading = true; err = null; });
+    try {
+      final r = await Api.get('/notices');
+      if (mounted) setState(() { items = r is List ? r : []; loading = false; });
+    } catch (e) {
+      if (mounted) setState(() { loading = false; err = errText(e); });
+    }
+  }
   Future<void> _send() async {
     final m = t.text.trim(); if (m.isEmpty) return;
     setState(() => busy = true);
@@ -3669,6 +3727,12 @@ class _NoticesTabState extends State<NoticesTab> {
         const SizedBox(height: 12),
         CupertinoButton.filled(onPressed: busy ? null : _send, child: const Text('إرسال للجميع')),
         const SizedBox(height: 16),
+        if (loading) const Padding(padding: EdgeInsets.all(20), child: Center(child: CupertinoActivityIndicator())),
+        if (err != null)
+          Padding(padding: const EdgeInsets.only(bottom: 8), child: Column(children: [
+            Text(err!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: kRed)),
+            CupertinoButton(onPressed: _load, child: const Text('جرّب تاني')),
+          ])),
         for (final n in items)
           Container(
             margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(12),
