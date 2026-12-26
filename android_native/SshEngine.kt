@@ -592,7 +592,7 @@ class SshEngine(
                 var left = minOf(cl, 262144)
                 val buf = ByteArray(4096)
                 while (left > 0) {
-                    val r = pin.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                    val r = pin.read(buf, 0, minOf(buf.size, left))
                     if (r < 0) return
                     left -= r
                 }
