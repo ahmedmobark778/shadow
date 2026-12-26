@@ -12,6 +12,8 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
+import 'chat.dart';
+import 'ai_review.dart';
 import 'sshs8.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -1802,10 +1804,10 @@ Color badgeColor(String b) => b == 'creator'
     : b == 'admin'
         ? const Color(0xFFFF453A)
         : const Color(0xFF64D2FF);
-class ChatPage extends StatefulWidget {
+class OldChatPage extends StatefulWidget {
   const ChatPage({super.key});
   @override
-  State<ChatPage> createState() => _ChatPageState();
+  State<OldChatPage> createState() => _ChatPageState();
 }
 
 class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
