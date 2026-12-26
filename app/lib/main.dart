@@ -848,7 +848,11 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       final r = await ch.invokeMethod('status');
       final running = r is Map && r['running'] == true;
-      final d = (r is Map && running) ? '${r['diag'] ?? ''}' : '';
+      // سبب آخر قطع بيتحط جوّه التشخيص نفسه، فالمستخدم يشوفه على الشاشة
+      // من غير ما يفتح السجل — ده اللي بيقول لنا النفق مات ولا التطبيق هو اللي قفل.
+      final dropWhy = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
+      final base = (r is Map && running) ? '${r['diag'] ?? ''}' : '';
+      final d = base + (dropWhy.isEmpty ? '' : '\nآخر قطع: $dropWhy');
       if (mounted && d != diag) setState(() => diag = d);
       if (running != connected && mounted) {
         final err = (r is Map && r['error'] != null) ? '${r['error']}' : null;
@@ -1058,15 +1062,29 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted) setState(() {});
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
-      final req = await client.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=262144'));
+      // ميجا بدل ٢٥٦ كيلو: على نفق TCP فوق TCP، أول ١٠٠-٢٠٠ كيلو بتضيع في بداية الاتصال
+      // (slow start) فالمقاس كان بيطلع أقل من الحقيقة بكتير واللافتة تقول «ضعيفة» على نت سريع.
+      // وكمان بنحسب السرعة على الجزء اللي بعد أول ٢٥٦ كيلو، يعني على الحالة المستقرة.
+      final req = await client.getUrl(Uri.parse('https://speed.cloudflare.com/__down?bytes=1048576'));
       req.headers.set('Cache-Control', 'no-cache');
       final sw2 = Stopwatch()..start();
-      final res = await req.close().timeout(const Duration(seconds: 25));
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      const warm = 262144;   // اللي بنرميه من الحساب
       var n = 0;
-      await for (final chunk in res) { n += chunk.length; }
+      var warmMs = 0;
+      await for (final chunk in res) {
+        n += chunk.length;
+        if (warmMs == 0 && n >= warm) warmMs = sw2.elapsedMilliseconds;
+      }
       sw2.stop();
       final t = sw2.elapsedMilliseconds;
-      if (res.statusCode == 200 && n > 64 * 1024 && t > 0) {
+      final steadyBytes = n - warm;
+      final steadyMs = t - warmMs;
+      if (res.statusCode == 200 && steadyBytes > 64 * 1024 && steadyMs > 200) {
+        final mbps = (steadyBytes * 8) / (steadyMs * 1000.0);
+        if (mounted) setState(() => speedMbps = mbps);
+      } else if (res.statusCode == 200 && n > 64 * 1024 && t > 0) {
+        // الملف خلص قبل ما نوصل للحالة المستقرة (نت سريع جداً): نحسب الكل
         final mbps = (n * 8) / (t * 1000.0);
         if (mounted) setState(() => speedMbps = mbps);
       }
@@ -1576,8 +1594,10 @@ class _ConnectPageState extends State<ConnectPage> {
             const SizedBox(height: 18),
             card(Column(children: [
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                // مؤشر «الإشارة» اللي فوق اتشال بطلب المستخدم: رقم بيتحدّث على طول ومش بيعبّر عن
-                // حاجة، والسرعة المقاسة تحت أوضح منه.
+                // مؤشر الإشارة رجع زي ما كان: المستخدم قال إنه كان بيفيده يعرف التطبيق
+                // واصل بإشارة ولا لأ من غير ما يقرا أرقام — الشريط الملوّن (أحمر/برتقالي/أخضر)
+                // هو اللي اتشال بالغلط مع الرقم اللي فوقه.
+                _stat('الإشارة', _bars(), ms == null ? '...' : (ms! < 0 ? tr('بدون إشارة') : '$ms ms\n${tr(const ['', 'ضعيفة', 'متوسطة', 'جيدة', 'ممتازة'][_level])}')),
                 _stat('تنزيل', const Icon(CupertinoIcons.arrow_down_circle_fill, color: kGreen), statsOk ? '${fmtBytes(down)}\n${fmtBytes(spDown.round())}/s' : 'بدون بيانات'),
                 _stat('رفع', const Icon(CupertinoIcons.arrow_up_circle_fill, color: kAccent), statsOk ? '${fmtBytes(up)}\n${fmtBytes(spUp.round())}/s' : 'بدون بيانات'),
               ]),

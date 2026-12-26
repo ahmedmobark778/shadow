@@ -237,6 +237,19 @@ class SshEngine(
     @Volatile private var dnsNoAnswer = 0
     // عدّادات الداتا الحقيقية اللي عدّت من النفق: بنقارنها بعدّاد hev (اللي شايفه التطبيق)
     // وبعدّاد الشبكة عند المستخدم. لو الاتنين متساويين والشركة بتقول الضعف، الزيادة برّه التطبيق.
+    // أساس عدّاد واجهة الـ TUN لحظة بدء الجلسة (SshEngine بيتعمل لكل اتصال جديد)،
+    // عشان المقارنة تبقى على نفس المدة بدل ما تقسم عدّاد النظام على عدّاد الجلسة.
+    private var tunBaseRx = -1L
+    private var tunBaseTx = -1L
+    init {
+        val n = ShadowVpnService.tunIface
+        if (n != null) {
+            val r = android.net.TrafficStats.getRxBytes(n)
+            val x = android.net.TrafficStats.getTxBytes(n)
+            if (r >= 0 && x >= 0) { tunBaseRx = r; tunBaseTx = x }
+        }
+    }
+
     @Volatile var bytesUp = 0L
         private set
     @Volatile var bytesDown = 0L
@@ -285,8 +298,15 @@ class SshEngine(
     /// النسبة ١.٠ = مفيش زيادة. ٢.٠ = التطبيق بيستهلك الضعف (إعادة إرسال).
     private fun tunCompare(): String {
         val name = ShadowVpnService.tunIface ?: return ""
-        val rx = android.net.TrafficStats.getRxBytes(name)
-        val tx = android.net.TrafficStats.getTxBytes(name)
+        val nowRx = android.net.TrafficStats.getRxBytes(name)
+        val nowTx = android.net.TrafficStats.getTxBytes(name)
+        if (nowRx < 0 || nowTx < 0) return ""
+        // عدّاد النظام بيعدّ من أول ما التليفون قام، وعدّاد SSH بيبدأ مع الجلسة دي.
+        // قسمة الاتنين على بعض كانت بتطلع ٢٢٨٩٨ (رقم مالوش معنى). بنطرح أساس الجلسة
+        // اللي اتاخد لحظة بدء الاتصال، فالطرفين بيقيسوا نفس المدة.
+        if (tunBaseRx < 0 || tunBaseTx < 0) return ""
+        val rx = nowRx - tunBaseRx
+        val tx = nowTx - tunBaseTx
         if (rx < 0 || tx < 0) return ""
         val down = if (bytesDown > 0) rx.toDouble() / bytesDown.toDouble() else 0.0
         val up = if (bytesUp > 0) tx.toDouble() / bytesUp.toDouble() else 0.0
