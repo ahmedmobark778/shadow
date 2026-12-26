@@ -2588,7 +2588,7 @@ class _AdminPageState extends State<AdminPage> {
       'إشعارات': const NoticesTab(),
       'سكريبتات السيرفر': const ScriptsTab(),
       'إعدادات': const SettingsTab(),
-      'مراجعة AI': const AiReviewPage(),
+      'مراجعة AI': AiReviewPage(),
     };
     final names = tabs.keys.toList();
     if (tab >= names.length) tab = 0;
