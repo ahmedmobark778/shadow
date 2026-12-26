@@ -37,57 +37,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            set -x
-            adb logcat -c
-            adb shell pm list packages | tr -d '\r' | sort > before.txt
-            adb install -r apk/*.apk
-            adb shell pm list packages | tr -d '\r' | sort > after.txt
-            comm -13 before.txt after.txt > newpkgs.txt
-            echo "--- الحزم اللي اتضافت:"
-            cat newpkgs.txt
-            PKG=$(sed 's/package://' newpkgs.txt | head -1)
-            echo "PKG=$PKG"
-            if [ -z "$PKG" ]; then echo "مفيش حزمة اتثبتت"; exit 1; fi
-            ACT=$(adb shell cmd package resolve-activity --brief "$PKG" | tail -1 | tr -d '\r')
-            echo "ACT=$ACT"
-            adb shell am start -n "$ACT" || adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1
-            sleep 15
-            adb exec-out screencap -p > shot1-home.png
-            adb shell uiautomator dump /sdcard/ui.xml || true
-            adb pull /sdcard/ui.xml ui.xml || true
-            python3 - <<'PY' > tap.txt
-            import re, xml.etree.ElementTree as ET
-            try:
-                t = ET.parse('ui.xml')
-            except Exception as e:
-                print('no-ui'); raise SystemExit
-            best = None
-            for n in t.iter('node'):
-                txt = (n.get('text') or '') + ' ' + (n.get('content-desc') or '')
-                if any(k in txt for k in ('دردشة', 'الدردشة', 'chat', 'Chat')):
-                    b = n.get('bounds') or ''
-                    m = re.findall(r'\d+', b)
-                    if len(m) == 4:
-                        x = (int(m[0]) + int(m[2])) // 2
-                        y = (int(m[1]) + int(m[3])) // 2
-                        best = (x, y, txt.strip()[:40]); break
-            print(f'{best[0]} {best[1]} {best[2]}' if best else 'no-chat')
-            PY
-            cat tap.txt
-            if ! grep -q no-chat tap.txt; then
-              X=$(cut -d' ' -f1 tap.txt); Y=$(cut -d' ' -f2 tap.txt)
-              adb shell input tap "$X" "$Y"
-              sleep 10
-              adb exec-out screencap -p > shot2-chat.png
-            fi
-            adb shell input keyevent KEYCODE_BACK || true
-            sleep 2
-            adb exec-out screencap -p > shot3-after.png
-            adb logcat -d -v time > logcat.txt
-            adb shell dumpsys activity activities | head -50 > activity.txt || true
-            grep -iE "FATAL|AndroidRuntime|shadow" logcat.txt | tail -80 > logcat-errors.txt || true
-            ls -la *.png *.txt
+          script: bash .github/scripts/emulator-smoke.sh
 
       - name: ارفع الصور واللوج
         if: always()
