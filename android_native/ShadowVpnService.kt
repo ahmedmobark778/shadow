@@ -43,6 +43,10 @@ class ShadowVpnService : VpnService() {
         // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من العنوان 198.18.0.1
         // عشان نقرا عدّاد النظام للواجهة ونقارنه بعدّاد SSH (كشف إعادة الإرسال).
         @Volatile var tunIface: String? = null
+        // وضع الاتصال الحالي ولحظة بدايته — بيتحطوا في سبب القطع عشان نعرف
+        // السيرفر هو اللي قفل ولا التطبيق، والوضع (ssl/payload) وبعد كام ثانية.
+        @Volatile var liveMode: String = ""
+        @Volatile var liveSince: Long = 0
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
@@ -336,6 +340,11 @@ class ShadowVpnService : VpnService() {
                 if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
             } else if (!isSsh) b.addDisallowedApplication(packageName)
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
+            liveSince = System.currentTimeMillis()
+            liveMode = if (isSsh) {
+                val m = Regex("mode=([a-z_]+)").find(link)?.groupValues?.get(1).orEmpty()
+                "ssh/" + (if (m.isEmpty()) "ssl" else m)
+            } else "xray"
             tunIface = try {
                 java.net.NetworkInterface.getNetworkInterfaces().toList()
                     .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == "198.18.0.1" } }?.name
@@ -486,7 +495,14 @@ class ShadowVpnService : VpnService() {
         sup?.stop()
         sup = TunnelSupervisor(
             onStage = { stage = it },
-            onDrop = { msg -> lastDrop = msg; drops++; Log.w("ShadowVpn", msg) },
+            onDrop = { msg ->
+                // سبب القطع + الوضع + المدة: «السيرفر قفل الجلسة • الوضع ssh/payload • بعد 17 ثانية»
+                val secs = if (liveSince > 0) ((System.currentTimeMillis() - liveSince) / 1000) else -1
+                val extra = (if (liveMode.isEmpty()) "" else " • الوضع $liveMode") +
+                    (if (secs >= 0) " • بعد $secs ثانية من الاتصال" else "")
+                lastDrop = msg + extra
+                drops++; Log.w("ShadowVpn", lastDrop)
+            },
             onState = { st ->
                 if (st == TunnelSupervisor.State.DOWN) {
                     // مفيش استرجاع ممكن: بنقفل الخدمة بنفسها بدل ما تسيب النفق معلّق
