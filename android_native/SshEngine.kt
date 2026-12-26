@@ -223,6 +223,9 @@ class SshEngine(
     @Volatile private var okCount = 0
     @Volatile private var failCount = 0
     @Volatile private var lastFail = ""
+    // هوست فشل مرتين: بنركّنه ٥ دقايق بدل ما كل طلب جديد يستنى ١٢ ثانية على قناة مش هتفتح.
+    private val parkedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val hostFails = java.util.concurrent.ConcurrentHashMap<String, Int>()
     @Volatile private var selfTest = ""
     @Volatile private var payloadReply = ""
     @Volatile private var payloadPeek = ""
@@ -319,7 +322,17 @@ class SshEngine(
         Thread {
             var chRef: ChannelDirectTCPIP? = null
             try {
-                val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                val parkKey = "$target:$port"
+            val parkedAt = parkedHosts[parkKey] ?: 0L
+            if (parkedAt > 0L) {
+                if (System.currentTimeMillis() - parkedAt < 5 * 60 * 1000L) {
+                    failCount++
+                    lastFail = "$parkKey ← مركون مؤقتاً (فشل مرتين)"
+                    reply(co, 5); c.close(); return
+                }
+                parkedHosts.remove(parkKey); hostFails.remove(parkKey)
+            }
+            val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
                 chRef = ch
                 ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
                 val rin = ch.inputStream; val rout = ch.outputStream
