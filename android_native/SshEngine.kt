@@ -758,12 +758,11 @@ class SshEngine(
 
         // الرد على الـ Payload: بنقراه كامل (الحالة + الهيدرز + أي body) قبل ما نسيب
         // SSH يشتغل على الـ stream. لو مش رد HTTP (يعني SSH banner) بيرجع زي ما هو.
-        val st = readHttpReply(pin, sock, "", unknown)
-        if (st in 200..299) {
-            // بعض الوسطاء بيبعتوا رد تاني بعد الأول (200 متبوع بـ 200/101 تاني)
-            sock.soTimeout = 1500
-            readHttpReply(pin, sock, "← ", unknown)
-        }
+        // قراءة واحدة بس: بعد رد الـ HTTP بنسلّم الـ stream لـ SSH على طول.
+        // محاولة قراءة رد تاني كانت بتستنى لحد ٨ ثواني قبل ما JSch يبدأ،
+        // والوسطاء (CDN) بيقفلوا النفق الهادي في الفترة دي — فالاتصال كان بيفصل
+        // بعد ثواني من إنشائه. أي رد زيادة بيدخل مصافحة SSH وبتفشل لوحدها.
+        readHttpReply(pin, sock, "", unknown)
         sock.soTimeout = 0
         return pin
     }
