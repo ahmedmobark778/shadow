@@ -19,6 +19,20 @@ sleep 15
 adb exec-out screencap -p > shot1-home.png
 adb shell uiautomator dump /sdcard/ui.xml || true
 adb pull /sdcard/ui.xml ui.xml || true
+# كل النصوص الظاهرة على الشاشة: بنعرف بيها التطبيق وقف على أنهي شاشة
+python3 - <<'PY2' > ui-text.txt
+import xml.etree.ElementTree as ET
+try:
+    t = ET.parse('ui.xml')
+except Exception:
+    print('no-ui'); raise SystemExit
+for n in t.iter('node'):
+    for k in ('text', 'content-desc'):
+        v = (n.get(k) or '').strip()
+        if v:
+            print(v)
+PY2
+cat ui-text.txt
 python3 - <<'PY' > tap.txt
 import re, xml.etree.ElementTree as ET
 try:
