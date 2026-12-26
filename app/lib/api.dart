@@ -250,6 +250,8 @@ class Api {
       final req = http.StreamedRequest('POST', u);
       req.headers.addAll({...authHeaders, 'Content-Type': 'application/octet-stream', 'x-mime': mime});
       req.contentLength = bytes.length;
+      // StreamSink مفيهاش flush، فبنبعت الشرايح ونسيب فرصة للـ sink يفرّغها
+      // بين كل شريحة والتانية. النسبة بتعكس اللي اتبعت فعلاً.
       const chunk = 64 * 1024;
       var sent = 0;
       while (sent < bytes.length) {
@@ -257,7 +259,7 @@ class Api {
         req.sink.add(bytes.sublist(sent, end));
         sent = end;
         onProgress?.call(bytes.isEmpty ? 1 : sent / bytes.length);
-        await req.sink.flush();
+        await Future<void>.delayed(Duration.zero);
       }
       await req.sink.close();
       final resp = await client.send(req).timeout(const Duration(minutes: 3));
