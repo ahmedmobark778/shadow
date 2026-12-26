@@ -3981,6 +3981,7 @@ class _PyIdePageState extends State<PyIdePage> {
   String out = '';
   int seq = 0;
   bool running = false, starting = false, done = true, dirty = false;
+  bool aiBusy = false;
   dynamic exitCode;
   String? fatal;
   Timer? timer;
@@ -4017,6 +4018,54 @@ class _PyIdePageState extends State<PyIdePage> {
     timer?.cancel();
     code.dispose(); inputCtl.dispose(); inputFocus.dispose(); outScroll.dispose();
     super.dispose();
+  }
+
+  /// مراجعة الكود بالـ AI: المفتاح على السيرفر بس، والتطبيق بيبعت الكود ويستقبل المراجعة.
+  /// الميزة محتاجة AI_BASE_URL/AI_API_KEY في إعدادات السيرفر، ولو مش متظبطة بتقولها صريحة.
+  Future<void> _aiReview() async {
+    if (code.text.trim().length < 10) { toast(context, 'اكتب كود الأول'); return; }
+    setState(() => aiBusy = true);
+    try {
+      final r = await Api.post('/ai/review', {'code': code.text, 'lang': 'python'}, const Duration(seconds: 120));
+      final text = '${r['text'] ?? ''}';
+      if (!mounted) return;
+      if (text.trim().isEmpty) { toast(context, 'المراجعة رجعت فاضية، جرّب تاني'); return; }
+      await showCupertinoModalPopup<void>(
+        context: context,
+        builder: (ctx) => Container(
+          height: MediaQuery.of(ctx).size.height * .7,
+          decoration: const BoxDecoration(color: Color(0xFF111111), borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+          child: SafeArea(child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 8, 6),
+              child: Row(children: [
+                const Icon(CupertinoIcons.sparkles, color: kAccent, size: 18),
+                const SizedBox(width: 8),
+                const Expanded(child: Text('مراجعة الكود', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: () { Clipboard.setData(ClipboardData(text: text)); toast(context, 'اتنسخت'); },
+                  child: const Icon(CupertinoIcons.doc_on_doc, size: 20),
+                ),
+                CupertinoButton(padding: EdgeInsets.zero, onPressed: () => Navigator.pop(ctx), child: const Icon(CupertinoIcons.xmark_circle_fill, size: 22, color: CupertinoColors.systemGrey)),
+              ]),
+            ),
+            Expanded(child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Text(text, style: const TextStyle(fontSize: 14, height: 1.6)),
+            )),
+          ])),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        final msg = '$e';
+        toast(context, msg.contains('ai_not_configured')
+            ? 'المراجعة بالـ AI مش متظبطة على السيرفر بعد (محتاجة مفتاح)'
+            : errText(e));
+      }
+    }
+    if (mounted) setState(() => aiBusy = false);
   }
 
   Future<void> _run() async {
@@ -4108,10 +4157,20 @@ class _PyIdePageState extends State<PyIdePage> {
               const SizedBox(width: 4),
               Text('حفظ', style: TextStyle(fontSize: 15, color: dirty ? kAccent : CupertinoColors.systemGrey, fontWeight: dirty ? FontWeight.w700 : FontWeight.w400)),
             ])),
-          trailing: CupertinoButton(
-            padding: EdgeInsets.zero,
-            onPressed: running ? _stop : _run,
-            child: Icon(running ? CupertinoIcons.stop_circle_fill : CupertinoIcons.play_circle_fill, size: 30, color: running ? kRed : kGreen)),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: aiBusy ? null : _aiReview,
+              child: aiBusy
+                  ? const CupertinoActivityIndicator(radius: 9)
+                  : const Icon(CupertinoIcons.sparkles, size: 24, color: kAccent),
+            ),
+            const SizedBox(width: 10),
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: running ? _stop : _run,
+              child: Icon(running ? CupertinoIcons.stop_circle_fill : CupertinoIcons.play_circle_fill, size: 30, color: running ? kRed : kGreen)),
+          ]),
         ),
         child: SafeArea(child: Column(children: [
           Expanded(flex: 3, child: Padding(
