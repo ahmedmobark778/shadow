@@ -28,8 +28,10 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
-          flutter build apk --debug --target-platform android-x64
-          cp build/app/outputs/flutter-apk/app-debug.apk ../app-debug.apk
+          # نسخة release لمعمارية x64 فقط: مش بتنشر، بس بتتثبت على المحاكي.
+          # (debug بيفشل لأن مشروع Gradle المتولّد مش بيجهّز بلجنات معينة في وضع debug)
+          flutter build apk --release --target-platform android-x64 --dart-define=BUILD=0
+          cp build/app/outputs/flutter-apk/app-release.apk ../app-debug.apk
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
