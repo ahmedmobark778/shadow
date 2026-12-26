@@ -1117,14 +1117,63 @@ class _ConnectPageState extends State<ConnectPage> {
     Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
   }
 
+  /// نفس اللينك بوضع SSL على 443 (من غير الـ payload).
+  String? _sslVariant(String link) {
+    try {
+      final u = Uri.parse(link);
+      if (!link.startsWith('ssh://')) return null;
+      final q = Map<String, String>.from(u.queryParameters)..remove('payload');
+      q['mode'] = 'ssl';
+      if ((q['sni'] ?? '').isEmpty) q['sni'] = u.host;
+      return Uri(scheme: 'ssh', userInfo: u.userInfo, host: u.host, port: 443,
+          queryParameters: q, fragment: u.fragment).toString();
+    } catch (_) { return null; }
+  }
+
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
   Future<void> _connectWithFailover(int gen) async {
     final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
     final start = cfg!;
-    String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي', gen);
+    // سيرفر اتعلّم قبل كده إن البايلود بيسقط عليه و SSL شغّال: نبدأ SSL من الأول
+    var startLink0 = '${start['link']}';
+    if ((startLink0.contains('mode=payload') || startLink0.contains('mode=ssl_payload')) &&
+        (await Api.prefGet('prefer_ssl:${start['id']}')) == '1') {
+      final ssl0 = _sslVariant(startLink0);
+      if (ssl0 != null) { startLink0 = ssl0; await _log('info', 'السيرفر ده بيتعلم SSL على 443 — بدأت بيه'); }
+    }
+    String? err = await _tryConnect(start, startLink0, 'الاتصال الأصلي', gen);
     if (gen != connGen || err == '__CANCELLED__') return;
     if (err == null) { await _onConnected(); return; }
     if (err == '__SIM__') { _set(true); return; }
+
+    // البايلود وقع مرتين في ١٠ دقايق؟ بنجرّب نفس السيرفر بوضع SSL على 443.
+    // البايلود بيعدّي من وسيط HTTP/CDN بيقفل الجلسة وقت ما يحب، و SSL سوكيت مباشر
+    // — والمستخدم بيقول إن SSL على 443 ثابت عنده.
+    final startLink = '${start['link']}';
+    if (startLink.contains('mode=payload') || startLink.contains('mode=ssl_payload')) {
+      final hostKey = '${start['address'] ?? startLink}';
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final kept = ((_payloadDrops[hostKey] ?? <int>[])..add(nowMs))
+          .where((t) => nowMs - t < 10 * 60 * 1000).toList();
+      _payloadDrops[hostKey] = kept;
+      if (kept.length >= 2) {
+        final sslLink = _sslVariant(startLink);
+        if (sslLink != null) {
+          await _log('warn', 'البايلود وقع مرتين في ١٠ دقايق — بجرّب SSL على 443');
+          if (mounted) toast(context, 'البايلود وقع مرتين، بجرّب SSL على 443');
+          err = await _tryConnect(start, sslLink, 'SSL على 443', gen);
+          if (gen != connGen || err == '__CANCELLED__') return;
+          if (err == null) {
+            // السيرفر اتعلم: المرات الجاية يبدأ SSL على طول
+            await Api.prefSet('prefer_ssl:${start['id']}', '1');
+            _payloadDrops.remove(hostKey);
+            if (mounted) toast(context, 'SSL على 443 شغّال — التطبيق هيفضل عليه للسيرفر ده');
+            await _onConnected();
+            return;
+          }
+        }
+      }
+    }
 
     // نفس السيرفر من غير بروكسي (لو اللينك فيه نفق بروكسي)
     if ('${start['link']}'.contains('proxy=')) {
@@ -1264,6 +1313,8 @@ class _ConnectPageState extends State<ConnectPage> {
   bool tunnelDead = false;
   // سبب آخر فشل اتصال — سطر واحد بسيط للمستخدم العادي (التشخيص الكامل يفضل للأدمن)
   String lastErrLine = '';
+  // أوقات سقوط البايلود لكل سيرفر (آخر ١٠ دقايق) — بعد مرتين بنجرّب SSL على 443.
+  final Map<String, List<int>> _payloadDrops = {};
   // نوع الوصلة الشغالة: في SSH كل ترافيك التطبيق بيعدّي من النفق، فالفحص بيقيس النفق فعلاً.
   // في Xray التطبيق مستثنى من النفق، فأي طلب من جوّه التطبيق بيقيس الشبكة مش النفق — منعملوش.
   String _activeLink = '';
