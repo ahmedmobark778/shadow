@@ -879,6 +879,7 @@ class _ConnectPageState extends State<ConnectPage> {
           final drop = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
           Logbook.add('error', 'vpn', 'انقطع الاتصال${err == null ? '' : ': $err'}${drop.isEmpty ? '' : '\n$drop'}${d.isEmpty ? '' : '\n$d'}');
           if (err != null) toast(context, 'انقطع الاتصال: $err');
+          _recordDrop();
           // «لازم أبقى متصل»: بنعيد المحاولة لوحدنا بدل ما نستنى المستخدم يلاحظ
           _autoReconnect();
         }
@@ -887,10 +888,43 @@ class _ConnectPageState extends State<ConnectPage> {
     } catch (_) {}
   }
 
+  /// بنسجّل القطعة: السيرفر ومدة الجلسة. آخر ٣٠ قطعة بس.
+  Future<void> _recordDrop() async {
+    try {
+      final secs = _connectedAt == 0 ? 0 : (DateTime.now().millisecondsSinceEpoch - _connectedAt) ~/ 1000;
+      if (secs < 5) return;
+      final raw = await Api.cacheGet(_kDrops);
+      final list = raw is List ? List<Map>.from(raw.whereType<Map>()) : <Map>[];
+      list.add({'id': '${cfg?['id'] ?? ''}', 'name': '${cfg?['name'] ?? cfg?['address'] ?? ''}', 'secs': secs, 'at': DateTime.now().millisecondsSinceEpoch});
+      while (list.length > 30) { list.removeAt(0); }
+      await Api.cacheSet(_kDrops, list);
+      await _log('warn', 'قطعة بعد $secs ثانية على ${cfg?['name'] ?? ''}');
+    } catch (_) {}
+  }
+
+  /// عدد القطعيات المسجّلة لكل سيرفر — بيستخدم في ترتيب بدائل التبديل التلقائي.
+  Future<Map<String, int>> _dropCounts() async {
+    try {
+      final raw = await Api.cacheGet(_kDrops);
+      final m = <String, int>{};
+      if (raw is List) {
+        for (final x in raw.whereType<Map>()) {
+          final k = '${x['id'] ?? ''}';
+          if (k.isNotEmpty) m[k] = (m[k] ?? 0) + 1;
+        }
+      }
+      return m;
+    } catch (_) { return {}; }
+  }
+
   // ---------- إعادة الاتصال التلقائي ----------
   // المفتاح في الإعدادات كان موجود من زمان بس مفيش حاجة بتستخدمه: القطع كان
   // بيسيب الشاشة على «مش متصل» لحد ما المستخدم يدوس تاني.
   int _reconnectTries = 0;
+  // آخر القطعيات: (السيرفر، مدة الجلسة، الوقت). بعد يوم استخدام عادي بتبيّن
+  // أي سيرفرات بتقطع فعلاً، بدل التخمين.
+  int _connectedAt = 0;
+  static const _kDrops = 'drop_hist';
   // المستخدم فصل بإيده؟ لو كده مفيش إعادة اتصال تلقائية — الإرادة أهم من العدّاد.
   bool _userDisconnected = false;
   int _reconnectWindow = 0;
@@ -1144,6 +1178,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Future<void> _onConnected() async {
+    _connectedAt = DateTime.now().millisecondsSinceEpoch;
     lastErrLine = '';
     _reconnectTries = 0;
     _userDisconnected = false;
@@ -1177,7 +1212,11 @@ class _ConnectPageState extends State<ConnectPage> {
     }
 
     // باقي الملفات: الأسرع الأول لو عرفناه، وإلا بالترتيب
-    final rest = configs.whereType<Map>().where((x) => '${x['id']}' != '${start['id']}' && '${x['link'] ?? ''}'.isNotEmpty).take(4).toList();
+    // الأكثر استقراراً الأول: عدد القطعيات المسجّلة لكل سيرفر (الأقل أولاً)
+    final drops = await _dropCounts();
+    final rest = configs.whereType<Map>().where((x) => '${x['id']}' != '${start['id']}' && '${x['link'] ?? ''}'.isNotEmpty).toList()
+      ..sort((a, b) => (drops['${a['id']}'] ?? 0).compareTo(drops['${b['id']}'] ?? 0));
+    rest.removeRange(rest.length > 4 ? 4 : rest.length, rest.length);
     for (final o in rest) {
       final name = '${o['name'] ?? o['address']}';
       await _log('warn', 'تبديل تلقائي: تجربة $name');
