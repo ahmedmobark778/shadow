@@ -1054,11 +1054,13 @@ class _ConnectPageState extends State<ConnectPage> {
         return 'في محاولة اتصال شغالة بالفعل. استنى تخلص أو الغيها الأول.';
       }
       await _log('error', 'فشل ($label) — $name: $m');
+      lastErrLine = m.split('\n').first;
       return m;
     } catch (e) {
       if (gen != connGen) return '__CANCELLED__';
       final m = errText(e);
       await _log('error', 'فشل ($label) — $name: $m');
+      lastErrLine = m.split('\n').first;
       return m;
     }
   }
@@ -1108,6 +1110,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Future<void> _onConnected() async {
+    lastErrLine = '';
     _set(true);
     Future.delayed(const Duration(seconds: 4), () { if (mounted && connected) _speedTest(); });
     Api.cacheSet('last_cfg', cfg?['id']);
@@ -1259,6 +1262,8 @@ class _ConnectPageState extends State<ConnectPage> {
 
   int _deadChecks = 0;
   bool tunnelDead = false;
+  // سبب آخر فشل اتصال — سطر واحد بسيط للمستخدم العادي (التشخيص الكامل يفضل للأدمن)
+  String lastErrLine = '';
   // نوع الوصلة الشغالة: في SSH كل ترافيك التطبيق بيعدّي من النفق، فالفحص بيقيس النفق فعلاً.
   // في Xray التطبيق مستثنى من النفق، فأي طلب من جوّه التطبيق بيقيس الشبكة مش النفق — منعملوش.
   String _activeLink = '';
@@ -1640,6 +1645,12 @@ class _ConnectPageState extends State<ConnectPage> {
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected) ...[
+            if (lastErrLine.isNotEmpty && !connected)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: Text(lastErrLine, textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12, color: kRed)),
+              ),
             // النفق شغال بس مفيش ترافيك بيعدّي: بنقولها صريحة بدل ما نسيب الشاشة خضرا
             // وهو مش عارف ليه مفيش نت. الضغط بيعيد الاتصال.
             if (tunnelDead)
@@ -2589,6 +2600,17 @@ class _StatsTabState extends State<StatsTab> {
       ])));
     }
     return ListView(padding: const EdgeInsets.all(14), children: [
+      Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: CupertinoButton(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          onPressed: _load,
+          child: const Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(CupertinoIcons.refresh, size: 16, color: kAccent), SizedBox(width: 5),
+            Text('تحديث', style: TextStyle(fontSize: 13, color: kAccent)),
+          ]),
+        ),
+      ),
       GridView.count(shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), crossAxisCount: 2,
         crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.35, children: [
         for (final it in items)
@@ -2904,6 +2926,23 @@ class _ServersTabState extends State<ServersTab> {
     }
   }
 
+  /// «آخر سيرفر اتضاف: النهاردة 15:40» — من الحقل at اللي السيرفر بيحطه.
+  String _lastAdded(List list) {
+    int newest = 0;
+    for (final x in list) {
+      final at = (x is Map && x['at'] is num) ? (x['at'] as num).toInt() : 0;
+      if (at > newest) newest = at;
+    }
+    if (newest == 0) return 'مفيش تاريخ إضافة مسجّل للسيرفرات دي.';
+    final d = DateTime.fromMillisecondsSinceEpoch(newest);
+    final now = DateTime.now();
+    final sameDay = d.year == now.year && d.month == now.month && d.day == now.day;
+    final hm = '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    final when = sameDay ? 'النهاردة $hm' : '${d.day}/${d.month} $hm';
+    final days = now.difference(d).inDays;
+    return 'آخر سيرفر اتضاف: $when${days >= 3 ? ' (بقاله $days أيام — راجع إن السيرفرات لسه شغالة)' : ''}';
+  }
+
   /// بيحوّل السيرفر لكونفج SSH شغّال (SSL أو مباشر) بيظهر في تاب «كونفج» وقايمة الاتصال.
   Future<void> toConfig(Map it) async {
     try {
@@ -2927,6 +2966,13 @@ class _ServersTabState extends State<ServersTab> {
 
   @override
   Widget build(BuildContext c) => ListView(children: [
+        // آخر سيرفر اتضاف: هو المصدر الوحيد للسيرفرات لكل المستخدمين، فلو القايمة
+        // قربت تفضى لازم يبان قبل ما تقف.
+        if (items.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(_lastAdded(items), style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
           child: Row(children: [
@@ -4400,6 +4446,9 @@ class _ScriptConsolePageState extends State<ScriptConsolePage> {
 
 class ScriptsTab extends StatefulWidget { const ScriptsTab({super.key}); @override State<ScriptsTab> createState() => _ScriptsTabState(); }
 class _ScriptsTabState extends State<ScriptsTab> {
+  // ملاحظة توضيحية: تاب «بايثون» في الشريط السفلي بيشغّل بايثون على التليفون نفسه،
+  // وده تاب تاني خالص — سكريبتات بتتخزن وتشتغل على السيرفر لكل المستخدمين.
+
   final name = TextEditingController(), desc = TextEditingController(), req = TextEditingController(), code = TextEditingController();
   List items = [];
   String? editId;
