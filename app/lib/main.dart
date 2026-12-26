@@ -1248,7 +1248,11 @@ class _ConnectPageState extends State<ConnectPage> {
         if (histDown.length > 40) histDown.removeAt(0);
         if (histUp.length > 40) histUp.removeAt(0);
         statsOk = true;
-        if (mounted) setState(() {});
+        // setState كل ثانيتين على شاشة كاملة = تهنيج على الأجهزة الضعيفة.
+        // بنعيد الرسم بس لما رقم ظاهر يتغيّر فعلاً (السرعة بالعُشر، أو العدّادات).
+        final shownDown = (spDown / 1024).round(), shownUp = (spUp / 1024).round();
+        final sig = '$shownDown/$shownUp/${ms ?? 0}';
+        if (mounted && sig != _lastStatsSig) { _lastStatsSig = sig; setState(() {}); }
       } else if (statsOk && mounted) {
         // العداد رجّع null: النفق مش بيرجّع أرقام — ودي حاجة تانية عن "السرعة صفر"
         setState(() => statsOk = false);
@@ -1265,6 +1269,7 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   int _deadChecks = 0;
+  String _lastStatsSig = '';
   bool tunnelDead = false;
   // سبب آخر فشل اتصال — سطر واحد بسيط للمستخدم العادي (التشخيص الكامل يفضل للأدمن)
   String lastErrLine = '';
