@@ -376,6 +376,7 @@ class _ChatPageState extends State<ChatPage> {
         );
     if (a.isEmpty) return fallback();
     if (RegExp(r'^a[1-8]$').hasMatch(a)) return fallback();
+    if (!a.startsWith('http://') && !a.startsWith('https://')) return fallback();
     return ClipOval(
       child: Image.network(a, width: size, height: size, fit: BoxFit.cover,
           headers: Api.authHeaders,
@@ -470,7 +471,7 @@ class _ChatPageState extends State<ChatPage> {
                       padding: const EdgeInsets.only(top: 3),
                       child: Wrap(spacing: 4, children: [
                         for (final k in react.keys)
-                          if ((react[k] as List?)?.isNotEmpty == true)
+                          if (react[k] is List && (react[k] as List).isNotEmpty)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                               decoration: BoxDecoration(color: const Color(0xFF00000033), borderRadius: BorderRadius.circular(8)),
@@ -502,7 +503,7 @@ class _ChatPageState extends State<ChatPage> {
         ]),
       ),
       child: Container(
-        decoration: bgPath == null
+        decoration: (bgPath == null || !File(bgPath!).existsSync())
             ? null
             : BoxDecoration(image: DecorationImage(image: FileImage(File(bgPath!)), fit: BoxFit.cover, opacity: 0.35)),
         child: SafeArea(
