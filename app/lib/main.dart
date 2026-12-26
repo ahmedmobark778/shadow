@@ -760,7 +760,7 @@ class _ConnectPageState extends State<ConnectPage> {
         // كاش-باستنغ: بعد ما ننشر نسخة، الرد المخزّن على السيرفر أو على الطريق كان
         // بيرجّع رقم قديم، فالتطبيق يقول «إنت على آخر نسخة» وهو مش كده (حصل مع ١٣٣).
         final r = await Api.get('/app-version?t=${DateTime.now().millisecondsSinceEpoch}',
-            timeout: const Duration(seconds: 8),
+            timeout: const Duration(seconds: 20),
             extra: {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'});
         final b = r is Map && r['build'] is int ? r['build'] as int : 0;
         if (!mounted) return;
