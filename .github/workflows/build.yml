@@ -415,6 +415,42 @@ jobs:
             echo ""
             echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # إصدار لكل بناء جانب «latest» — عشان download_count يبقى قابل للقراءة.
+      # «latest» بيتمسح ويتعمل من جديد كل بناء، فعدّاد التحميل بتاعه بيرجع صفر.
+      # ده إصدار إضافي بس: زر التحميل فضل على latest زي ما هو.
+      # سياسة الاحتفاظ: إصدار واحد لكل يوم (آخر بناء في اليوم)، ومفيش حاجة أقدم من ٧ أيام.
+      - name: Publish per-build release (for download counts)
+        if: ${{ !startsWith(github.ref_name, 'friend') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="build-${{ github.run_number }}"
+          cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "الإصدار $TAG موجود بالفعل"; else
+            gh release create "$TAG" shadow-tunnel.apk \
+              --title "Build ${{ github.run_number }}" \
+              --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" \
+              --target "${{ github.sha }}" || { echo "::warning::مقدرتش أعمل إصدار $TAG"; exit 0; }
+          fi
+          # نمسح إصدارات build-* التانية اللي في نفس اليوم (نحتفظ بالأحدث)
+          gh release list --limit 200 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
+            | while read -r t at; do
+                [ "$t" = "$TAG" ] && continue
+                d1=$(echo "$at" | cut -c1-10); d2=$(date -u +%Y-%m-%d)
+                if [ "$d1" = "$d2" ]; then gh release delete "$t" --cleanup-tag --yes || true; fi
+              done
+          # ونمسح أي build-* أقدم من ٧ أيام
+          CUTOFF=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh release list --limit 200 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
+            | while read -r t at; do
+                [ "$t" = "$TAG" ] && continue
+                if [[ "$at" < "$CUTOFF" ]]; then gh release delete "$t" --cleanup-tag --yes || true; fi
+              done
+          gh release list --limit 10 | head -10
+
       # الفحص الحقيقي: ننزّل الملف اللي اتنشر فعلاً ونفحصه. لو الرفع قطّع الملف، هنا بنمسكه.
       - name: Verify published release asset
         env:
