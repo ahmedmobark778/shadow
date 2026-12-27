@@ -375,6 +375,21 @@ jobs:
           fi
           echo "### ✅ الـ APK سليم — unzip -t ملقاش أخطاء" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+      # حارس قبل النشر: البناء اللي بيطلع بمعمارية واحدة (أو بحجم شاذ) ميتنشرش.
+      # حصل مرة وطلع APK 93 ميجا فيه arm64 بس — المستخدم كان هيستلمه.
+      - name: تأكيد المعماريتين والحجم قبل النشر
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          [ -f "$APK" ] || { echo "::error::مفيش APK"; exit 1; }
+          ABIS=$(unzip -l "$APK" | grep -oE 'lib/[a-z0-9_-]+/' | sort -u | tr '\n' ' ')
+          echo "ABIs: $ABIS"
+          echo "$ABIS" | grep -q 'lib/arm64-v8a/' || { echo "::error::مفيش arm64-v8a"; exit 1; }
+          echo "$ABIS" | grep -q 'lib/armeabi-v7a/' || { echo "::error::مفيش armeabi-v7a — البناء ناقص، مش هينشر"; exit 1; }
+          SIZE=$(stat -c%s "$APK")
+          echo "size=$SIZE"
+          if [ "$SIZE" -gt 85000000 ]; then echo "::error::حجم غير طبيعي ($SIZE) — مش هينشر"; exit 1; fi
+
       # الـ APK بيتنشر في Releases (مش بيستهلك حصة الـ artifacts اللي امتلت) تحت تاج ثابت اسمه latest
       - name: Publish APK to Release
         env:
