@@ -80,6 +80,13 @@ jobs:
             echo "export BUILD_NUM=$BUILD_NUM" >> "$BASH_ENV"
             cd app
             rm -rf "$CIRCLE_WORKING_DIRECTORY/symbols" && mkdir -p "$CIRCLE_WORKING_DIRECTORY/symbols"
+            # الـ box بتاع CircleCI 4GB، والـ Gradle daemon كان بيقوم بـ 8GB فيتقتل.
+            # بنثبّت الذاكرة هنا صراحةً (user-level + project-level) قبل أي build.
+            JVMARGS="-Xmx2560m -XX:MaxMetaspaceSize=768m"
+            mkdir -p "$HOME/.gradle"
+            printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" > "$HOME/.gradle/gradle.properties"
+            printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" >> android/gradle.properties
+            export GRADLE_OPTS="-Dorg.gradle.jvmargs=$JVMARGS"
             flutter pub get
             flutter build apk --release --target-platform android-arm64,android-arm \
               --build-name=3.0 --build-number="$BUILD_NUM" \
