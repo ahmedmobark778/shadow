@@ -579,14 +579,3 @@ jobs:
           git add last-failure.txt
           git -c user.name=ci -c user.email=ci@local commit -q -m "failure log run ${RUN}" || exit 0
           git push -q -f origin ci-logs || exit 0
-
-      # تسجيل عدّاد التحميل للنسخة اللي رايحة تتشال (خطوة مستقلة، مالهاش علاقة بالنشر)
-      - name: Record outgoing install count
-        if: ${{ !startsWith(github.ref_name, 'friend') }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
-          MIRROR_REPO: ahmedmobark778/shadow-downloads
-          PRIVATE_REPO: ${{ github.repository }}
-          TAG: latest
-        run: python3 .github/scripts/record-installs.py
