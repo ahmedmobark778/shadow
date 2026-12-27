@@ -23,6 +23,8 @@ class _AiReviewPageState extends State<AiReviewPage> {
   bool ready = false;
   bool fromPanel = false;
   bool busy = false;
+  // وقفنا لأن السيرفر قال «وقت» — مش هنعيد على كل جزء ونزنق الحارس
+  bool stop = false;
   String note = '';
   final List<Map<String, String>> results = [];
 
@@ -82,18 +84,21 @@ class _AiReviewPageState extends State<AiReviewPage> {
 
   /// مراجعة أجزاء: السيرفر الأول، وبعدين كل سكريبت لوحده.
   Future<void> _reviewAll() async {
-    setState(() { busy = true; note = ''; results.clear(); });
+    setState(() { busy = true; note = ''; results.clear(); stop = false; });
     try {
       // 1) كود السيرفر — بنقسّمه أجزاء ٦٠٠٠ حرف عشان الطلب يبقى صغير
       Map? src;
       try { final r = await Api.get('/admin/source', timeout: const Duration(seconds: 30)); if (r is Map) src = r; } catch (_) {}
       final serverCode = '${src?['code'] ?? ''}';
       if (serverCode.isNotEmpty) {
-        final parts = _chunks(serverCode, 6000);
+        // ٦٠٠٠ حرف كان بيدي ردود بتعدي ٦٠ ثانية (حد الدالة) فالطلب بيموت وبيتعاد،
+        // لحد ما حارس المعدل يرفض. ٣٠٠٠ حرف بتخلص في وقته.
+        final parts = _chunks(serverCode, 3000);
         for (var i = 0; i < parts.length; i++) {
           if (!mounted) return;
           setState(() => note = 'براجع السيرفر — جزء ${i + 1} من ${parts.length}...');
-          await _ask('السيرفر (${src?['file'] ?? 'index.js'}) — جزء ${i + 1}', parts[i], 'javascript');
+          final go = await _ask('السيرفر (${src?['file'] ?? 'index.js'}) — جزء ${i + 1}', parts[i], 'javascript');
+          if (!go || stop) break;
         }
       }
       // 2) السكريبتات
@@ -111,7 +116,8 @@ class _AiReviewPageState extends State<AiReviewPage> {
           } catch (_) {}
         }
         if (code.trim().length < 10) continue;
-        await _ask('سكريبت: ${sc['name'] ?? sc['id']}', code, 'python');
+        final go = await _ask('سكريبت: ${sc['name'] ?? sc['id']}', code, 'python');
+        if (!go || stop) break;
       }
       if (mounted) setState(() { busy = false; note = results.isEmpty ? 'مفيش حاجة اتراجعت.' : 'خلصت ${results.length} مراجعة.'; });
     } catch (e) {
@@ -119,14 +125,29 @@ class _AiReviewPageState extends State<AiReviewPage> {
     }
   }
 
-  Future<void> _ask(String title, String code, String lang) async {
+  Future<bool> _ask(String title, String code, String lang) async {
     try {
-      final r = await Api.post('/ai/review', {'code': code, 'lang': lang}, const Duration(seconds: 150));
-      if (!mounted) return;
+      // من غير إعادة محاولة تلقائية: إعادة المحاولة على المهلة هي اللي بتحوّل
+      // طلب بطيء واحد لـ «too_many_reviews». المهلة ٦٠ ثانية والسيرفر بيقطع عند ٤٥.
+      final r = await Api.post('/ai/review', {'code': code, 'lang': lang}, const Duration(seconds: 60), false);
+      if (!mounted) return true;
       final text = r is Map ? '${r['text'] ?? ''}' : '';
       setState(() => results.add({'title': title, 'text': text.isEmpty ? 'مفيش رد' : text, 'code': code, 'lang': lang}));
+      return true;
     } catch (e) {
-      if (mounted) setState(() => results.add({'title': title, 'text': 'فشلت المراجعة: $e', 'code': code, 'lang': lang}));
+      final msg = '${e is ApiException ? e.message : e}';
+      final slow = msg.contains('ai_timeout') || msg.contains('review_slow') || msg.contains('504') || msg.contains('429');
+      if (mounted) {
+        setState(() => results.add({
+          'title': title,
+          'text': slow
+              ? 'المراجعة واخدة وقت — الكود طويل على الرد السريع. جرّب تاني بعد شوية أو راجع الجزء ده لوحده.'
+              : 'فشلت المراجعة: $e',
+          'code': code, 'lang': lang,
+        }));
+        if (slow) { setState(() { busy = false; note = 'المراجعة واخدة وقت — وقفت بدل ما أعيد وأتزنق.'; stop = true; }); }
+      }
+      return false;
     }
   }
 

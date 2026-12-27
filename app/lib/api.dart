@@ -188,7 +188,7 @@ class Api {
         if (token != null) 'Authorization': 'Bearer $token',
       };
 
-  static Future<dynamic> _go(Future<http.Response> Function() f, [Duration? to]) async {
+  static Future<dynamic> _go(Future<http.Response> Function() f, [Duration? to, bool retry = true]) async {
     final t = to ?? const Duration(seconds: 15);
     http.Response r;
     try {
@@ -196,6 +196,9 @@ class Api {
       offline = false;
     } on Exception catch (e) {
       if (!isNetworkError(e)) rethrow;
+      // استدعاء بطيء (مراجعة AI) مش عايزين نعيده لوحده: الإعادة على المهلة بتضاعف
+      // الحمل وبتخلي الحارس يقول «طلبات كتير».
+      if (!retry) { offline = true; rethrow; }
       // مفيش رد: نجرّب نعيد اختيار العنوان مرة واحدة (لو العنوان اتغير)، ولو لسه مفيش نت نسيب الخطأ يطلع
       final before = base;
       try { await resolve(); } catch (_) {}
@@ -233,7 +236,7 @@ class Api {
   static Future<int> lastSync() async => (await SharedPreferences.getInstance()).getInt('last_sync') ?? 0;
   static Future<void> markSynced() async => (await SharedPreferences.getInstance()).setInt('last_sync', DateTime.now().millisecondsSinceEpoch);
   static Future<bool> syncDue({int hours = 6}) async => DateTime.now().millisecondsSinceEpoch - await lastSync() > hours * 3600 * 1000;
-  static Future post(String p, [Map? b, Duration? timeout]) => _go(() => http.post(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b ?? {})), timeout);
+  static Future post(String p, [Map? b, Duration? timeout, bool retry = true]) => _go(() => http.post(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b ?? {})), timeout, retry);
   static Future put(String p, Map b) => _go(() => http.put(Uri.parse('$base/api$p'), headers: _h, body: jsonEncode(b)));
   static Future del(String p) => _go(() => http.delete(Uri.parse('$base/api$p'), headers: _h));
 
