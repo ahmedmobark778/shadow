@@ -56,49 +56,28 @@ jobs:
             AAR=$(curl -s "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases?per_page=5" | jq -r '[.[].assets[]|select(.name|test("\\.aar$"))][0].browser_download_url')
             [ -n "$AAR" ] || { echo "مفيش AAR"; exit 1; }
             curl -sL -o native/libv2ray.aar "$AAR"
-            APK=$(curl -s "https://api.github.com/repos/2dust/v2rayNG/releases?per_page=10" | jq -r '[.[].assets[]|select(.name|test("universal.*\\.apk$"))][0].browser_download_url')
-            [ -n "$APK" ] || { echo "مفيش APK لـ v2rayNG"; exit 1; }
-            curl -sL -o /tmp/v2.apk "$APK"
-            unzip -o -q /tmp/v2.apk 'lib/*/libhev-socks5-tunnel.so' -d /tmp/v2x
-            for d in /tmp/v2x/lib/*; do a=$(basename "$d"); mkdir -p "native/jniLibs/$a"; cp "$d/libhev-socks5-tunnel.so" "native/jniLibs/$a/"; done
+            # مكتبة hev مش بناخدها من APK بتاع v2rayNG: النسخة الجاهزة هناك بتطلب
+            # com/v2ray/ang/service/TProxyService وده مش عندنا، فـ JNI_OnLoad بيرجع JNI_ERR.
+            # الملفين الموجودين في الريبو هما بالظبط اللي شحنوا في 239 وبيطلّبوا hev/htproxy/TProxyService.
+            for a in arm64-v8a armeabi-v7a; do
+              [ -s "native/jniLibs/$a/libhev-socks5-tunnel.so" ] || { echo "مكتبة hev ناقصة لـ $a"; exit 1; }
+            done
             ls -la native/libv2ray.aar native/jniLibs/*/libhev-socks5-tunnel.so
 
       - run:
-          name: بناء hev من السورس + توليد كلاس JNI المطابق
+          name: حارس مكتبة hev (الكلاس المطلوب = الكلاس اللي هنولّده)
           command: |
             set -eo pipefail
-            # المكتبة الجاهزة من v2rayNG بتطلب com/v2ray/ang/service/TProxyService،
-            # وده مش موجود في تطبيقنا، فـ JNI_OnLoad بيرجع JNI_ERR والنفق مش بيتعمل أصلاً.
-            # الحل الصح (زي ما كان في 239): نبني من سورس hev ونولّد الكلاس من جدول الدوال نفسه.
-            NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-            if [ ! -d "$NDK" ]; then
-              NDK=$(ls -d "${ANDROID_SDK_ROOT:-/opt/android-sdk}"/ndk/* 2>/dev/null | sort -V | tail -n1 || true)
-            fi
-            [ -d "$NDK" ] || { echo "مفيش NDK في الصورة"; ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null || true; exit 1; }
-            echo "NDK: $NDK"
-            rm -rf /tmp/proj && mkdir -p /tmp/proj/jni && cd /tmp/proj
-            echo 'include $(call all-subdir-makefiles)' > jni/Android.mk
-            printf 'APP_ABI := arm64-v8a armeabi-v7a\nAPP_PLATFORM := android-24\nAPP_LDFLAGS += -Wl,-z,max-page-size=16384\n' > jni/Application.mk
-            git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni/hev-socks5-tunnel
-            "$NDK/ndk-build" -j4
-            ls -la libs/*/
-            rm -rf "$CIRCLE_WORKING_DIRECTORY/native/tproxy_gen"
-            python3 "$CIRCLE_WORKING_DIRECTORY/tools/gen_tproxy.py" jni/hev-socks5-tunnel "$CIRCLE_WORKING_DIRECTORY/native/tproxy_gen" "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt"
-            echo "كلاس JNI: $(cat "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt")"
+            WANT=$(head -n1 native/tproxy_class.txt)
+            [ -n "$WANT" ] || { echo "native/tproxy_class.txt فاضي"; exit 1; }
             for a in arm64-v8a armeabi-v7a; do
-              mkdir -p "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a"
-              cp "libs/$a/libhev-socks5-tunnel.so" "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a/"
-            done
-            ls -la "$CIRCLE_WORKING_DIRECTORY"/native/jniLibs/*/libhev-socks5-tunnel.so
-            # حارس: الكلاس اللي المكتبة بتطلبه لازم يكون هو نفسه اللي هنولّده في التطبيق،
-            # وإلا JNI_OnLoad بيرجع JNI_ERR والنفق مش بيتعمل (اللي حصل في 247).
-            WANT=$(head -n1 "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt")
-            for a in arm64-v8a armeabi-v7a; do
-              if ! strings -a "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a/libhev-socks5-tunnel.so" | grep -qx "$WANT"; then
-                echo "المكتبة $a مش بتطلب الكلاس $WANT"; exit 1
+              SO="native/jniLibs/$a/libhev-socks5-tunnel.so"
+              if ! strings -a "$SO" | grep -qx "$WANT"; then
+                echo "مكتبة $a مش بتطلب الكلاس $WANT"; exit 1
               fi
+              echo "$a: $(stat -c%s "$SO") بايت — بيطلب $WANT"
             done
-            echo "المكتبتين بيطلّبوا $WANT — مطابق للتطبيق"
+            echo "مكتبة hev مطابقة للكلاس اللي setup_android.sh هيولّده"
 
       - run:
           name: مفتاح التوقيع من الـ release الخاص
