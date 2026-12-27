@@ -8,6 +8,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:record/record.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image/image.dart' as imgt;
 
@@ -238,6 +239,107 @@ class _ChatPageState extends State<ChatPage> {
       if (!mounted) return;
       setState(() { uploadPct = null; note = 'مقدرتش أرفع الصورة: $e'; });
     }
+  }
+
+  /// أقصى حجم للفيديو: ٢٠ ميجا.
+  ///
+  /// الرقم ده مش اختيارنا: Bot API بيرفع لحد ٥٠ ميجا، لكن تنزيل الملف من
+  /// getFile محدود بـ ٢٠ ميجا (توثيق تيليجرام الرسمي، getFile). يعني فيديو
+  /// أكبر من كده بيترفع ومش هيتفتح عند المستخدم، فبنمنعه من الأول برسالة واضحة.
+  static const int kMaxVideoBytes = 20 * 1024 * 1024;
+  static const int kMaxVideoSecs = 5 * 60;
+
+  /// فيديو من المعرض — نفس مسار الصوت في الرفع، بحد ٢٠ ميجا و٥ دقايق.
+  Future<void> _sendVideo() async {
+    try {
+      final x = await _pickVideo();
+      if (x == null) return;
+      final bytes = await x.readAsBytes();
+      if (!mounted) return;
+      if (bytes.length > kMaxVideoBytes) {
+        setState(() => note = 'الفيديو ${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} ميجا، والحد ٢٠ ميجا '
+            '(تيليجرام نفسه مش بينزّل أكبر من كده). قصّره أو صوّره بجودة أقل.');
+        return;
+      }
+      final secs = await _videoSecs(x.path);
+      if (secs != null && secs > kMaxVideoSecs) {
+        final m = (secs / 60).floor(); final r = secs % 60;
+        setState(() => note = 'الفيديو $m:${r.toString().padLeft(2, '0')} دقيقة، والحد ٥ دقايق.');
+        return;
+      }
+      final name = x.name.isEmpty ? 'video.mp4' : x.name;
+      setState(() { uploadPct = 0; note = ''; });
+      await Api.upload('file', name, _videoMime(name), bytes,
+          onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
+      if (!mounted) return;
+      setState(() => uploadPct = null);
+      await _load();
+      _jump();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { uploadPct = null; note = 'مقدرتش أرفع الفيديو: $e'; });
+    }
+  }
+
+  String _videoMime(String name) {
+    final n = name.toLowerCase();
+    if (n.endsWith('.mov')) return 'video/quicktime';
+    if (n.endsWith('.webm')) return 'video/webm';
+    if (n.endsWith('.mkv')) return 'video/x-matroska';
+    return 'video/mp4';
+  }
+
+  /// مدة الفيديو من غير أي مكتبة إضافية: بنقرا صندوق mvhd جوه moov في MP4/MOV.
+  /// بيرجّع null لو الملف مش MP4 أو الصندوق مش موجود — وساعتها الحجم لوحده هو الحكم.
+  Future<int?> _videoSecs(String path) async {
+    try {
+      final f = File(path);
+      final len = await f.length();
+      final raf = await f.open();
+      try {
+        const maxScan = 4 * 1024 * 1024;
+        final buf = await raf.read(len < maxScan ? len : maxScan);
+        final i = _indexOf(buf, 'mvhd'.codeUnits);
+        if (i < 0 || i + 24 > buf.length) return null;
+        final version = buf[i + 4];
+        if (version == 1) {
+          if (i + 32 > buf.length) return null;
+          final timescale = _be32(buf, i + 24);
+          final duration = _be64(buf, i + 28);
+          if (timescale == 0) return null;
+          return (duration / timescale).round();
+        }
+        final timescale = _be32(buf, i + 16);
+        final duration = _be32(buf, i + 20);
+        if (timescale == 0) return null;
+        return (duration / timescale).round();
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static int _indexOf(Uint8List b, List<int> pat) {
+    outer:
+    for (var i = 0; i + pat.length <= b.length; i++) {
+      for (var j = 0; j < pat.length; j++) {
+        if (b[i + j] != pat[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  static int _be32(Uint8List b, int o) => (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
+
+  static int _be64(Uint8List b, int o) => (_be32(b, o) << 32) | _be32(b, o + 4);
+
+  /// فيديو من المعرض.
+  Future<XFile?> _pickVideo() async {
+    const group = XTypeGroup(label: 'فيديو', extensions: ['mp4', 'mov', 'm4v', 'webm', 'mkv'], mimeTypes: ['video/*']);
+    return openFile(acceptedTypeGroups: const [group]);
   }
 
   /// تصغير صورة قبل الرفع: الديكودر الأصلي بيصغّرها (سريع)، والترميز JPEG في Dart.
@@ -476,6 +578,16 @@ class _ChatPageState extends State<ChatPage> {
                         const Text('رسالة صوتية', style: TextStyle(fontSize: 13)),
                       ]),
                     ),
+                  if (att != null && '${att['kind']}' == 'file' && '${att['mime'] ?? ''}'.startsWith('video/'))
+                    CupertinoButton(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                      onPressed: () => launchUrl(Uri.parse('${Api.base}/api/files/${att['id']}'), mode: LaunchMode.externalApplication),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(CupertinoIcons.play_rectangle_fill, size: 28),
+                        const SizedBox(width: 6),
+                        Text('فيديو • ${((att['size'] ?? 0) / (1024 * 1024)).toStringAsFixed(1)} ميجا', style: const TextStyle(fontSize: 13)),
+                      ]),
+                    ),
                   if (att != null && '${att['kind']}' == 'image')
                     ClipRRect(
                       borderRadius: BorderRadius.circular(10),
@@ -630,6 +742,11 @@ class _ChatPageState extends State<ChatPage> {
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => _sendText(),
                   ),
+                ),
+                CupertinoButton(
+                  padding: const EdgeInsets.all(6),
+                  onPressed: _sendVideo,
+                  child: const Icon(CupertinoIcons.videocam_fill, size: 26),
                 ),
                 CupertinoButton(
                   padding: const EdgeInsets.all(6),
