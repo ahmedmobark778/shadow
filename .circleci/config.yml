@@ -64,6 +64,43 @@ jobs:
             ls -la native/libv2ray.aar native/jniLibs/*/libhev-socks5-tunnel.so
 
       - run:
+          name: بناء hev من السورس + توليد كلاس JNI المطابق
+          command: |
+            set -eo pipefail
+            # المكتبة الجاهزة من v2rayNG بتطلب com/v2ray/ang/service/TProxyService،
+            # وده مش موجود في تطبيقنا، فـ JNI_OnLoad بيرجع JNI_ERR والنفق مش بيتعمل أصلاً.
+            # الحل الصح (زي ما كان في 239): نبني من سورس hev ونولّد الكلاس من جدول الدوال نفسه.
+            NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+            if [ ! -d "$NDK" ]; then
+              NDK=$(ls -d "${ANDROID_SDK_ROOT:-/opt/android-sdk}"/ndk/* 2>/dev/null | sort -V | tail -n1 || true)
+            fi
+            [ -d "$NDK" ] || { echo "مفيش NDK في الصورة"; ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null || true; exit 1; }
+            echo "NDK: $NDK"
+            rm -rf /tmp/proj && mkdir -p /tmp/proj/jni && cd /tmp/proj
+            echo 'include $(call all-subdir-makefiles)' > jni/Android.mk
+            printf 'APP_ABI := arm64-v8a armeabi-v7a\nAPP_PLATFORM := android-24\nAPP_LDFLAGS += -Wl,-z,max-page-size=16384\n' > jni/Application.mk
+            git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni/hev-socks5-tunnel
+            "$NDK/ndk-build" -j4
+            ls -la libs/*/
+            rm -rf "$CIRCLE_WORKING_DIRECTORY/native/tproxy_gen"
+            python3 "$CIRCLE_WORKING_DIRECTORY/tools/gen_tproxy.py" jni/hev-socks5-tunnel "$CIRCLE_WORKING_DIRECTORY/native/tproxy_gen" "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt"
+            echo "كلاس JNI: $(cat "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt")"
+            for a in arm64-v8a armeabi-v7a; do
+              mkdir -p "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a"
+              cp "libs/$a/libhev-socks5-tunnel.so" "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a/"
+            done
+            ls -la "$CIRCLE_WORKING_DIRECTORY"/native/jniLibs/*/libhev-socks5-tunnel.so
+            # حارس: الكلاس اللي المكتبة بتطلبه لازم يكون هو نفسه اللي هنولّده في التطبيق،
+            # وإلا JNI_OnLoad بيرجع JNI_ERR والنفق مش بيتعمل (اللي حصل في 247).
+            WANT=$(head -n1 "$CIRCLE_WORKING_DIRECTORY/native/tproxy_class.txt")
+            for a in arm64-v8a armeabi-v7a; do
+              if ! strings -a "$CIRCLE_WORKING_DIRECTORY/native/jniLibs/$a/libhev-socks5-tunnel.so" | grep -qx "$WANT"; then
+                echo "المكتبة $a مش بتطلب الكلاس $WANT"; exit 1
+              fi
+            done
+            echo "المكتبتين بيطلّبوا $WANT — مطابق للتطبيق"
+
+      - run:
           name: مفتاح التوقيع من الـ release الخاص
           command: |
             set -e
