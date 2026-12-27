@@ -72,7 +72,10 @@ jobs:
             [ -n "$WANT" ] || { echo "native/tproxy_class.txt فاضي"; exit 1; }
             for a in arm64-v8a armeabi-v7a; do
               SO="native/jniLibs/$a/libhev-socks5-tunnel.so"
-              if ! strings -a "$SO" | grep -qx "$WANT"; then
+              # ملاحظة: خطوات CircleCI بتشتغل بـ pipefail، وgrep -q بيقفل الأنبوب فياخد
+              # strings إشارة SIGPIPE (141) والخطوة تفشل غلط. فبنكتب المخرجات في ملف الأول.
+              strings -a "$SO" > "/tmp/strings-$a.txt"
+              if ! grep -qx "$WANT" "/tmp/strings-$a.txt"; then
                 echo "مكتبة $a مش بتطلب الكلاس $WANT"; exit 1
               fi
               echo "$a: $(stat -c%s "$SO") بايت — بيطلب $WANT"
