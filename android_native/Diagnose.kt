@@ -16,8 +16,8 @@ import java.net.InetAddress
  * شغالة أصلاً، يعني مستحيل يتقاس قبل المرحلة الأخيرة. ده مذكور في FIXES.md مش متخفي.
  */
 object Diagnose {
-    // مهلة كل مرحلة في وضع الفحص: أقصر من الاتصال العادي عشان نقدر نقيس كذا سيرفر ورا بعض
-    private const val PROBE_TIMEOUT_MS = 7000
+    // مفيش مهلة خاصة بالفحص: SshEngine بيقفل الاتصال بنفسه (12 ثانية للمصافحة)،
+    // فالفحص بيمشي على نفس المهلة الحقيقية اللي المستخدم بيشوفها، مش مهلة أسرع بتدّي نتيجة كدابة.
 
     private fun isIp(h: String): Boolean {
         if (h.contains(':')) return true          // IPv6
@@ -103,9 +103,7 @@ object Diagnose {
             compress = true,
             dnsServer = "1.1.1.1",
             tunnelDns = false,
-            dnsMode = "tcp",
-            probeOnly = true,
-            timeoutMs = PROBE_TIMEOUT_MS
+            resolveReal = { h -> ShadowVpnService.resolveHook?.invoke(h) }
         )
         try {
             eng.start()
@@ -116,7 +114,7 @@ object Diagnose {
             stages.add(st("SSH", true, if (authSeen && tAuth > 0L) now - tAuth else 0L, "تسجيل الدخول نجح"))
             return mapOf("ok" to true, "stages" to stages, "line" to "", "ms" to (now - t0), "stage" to "SSH")
         } catch (e: Throwable) {
-            val f = ShadowVpnService.classify(e, link)
+            val why = (e.message ?: e.toString()).trim().ifEmpty { "فشل غير معروف" }
             val name = when {
                 !tcpDone -> "TCP"
                 useSsl && !tlsDone -> "TLS"
@@ -130,7 +128,7 @@ object Diagnose {
                 else -> if (authSeen) tAuth else tPl
             }
             val ms = if (start > 0L) System.currentTimeMillis() - start else 0L
-            return fail(stages, name, ms, f.line, t0)
+            return fail(stages, name, ms, "⛔ فشل في مرحلة $name. السبب: $why", t0)
         } finally {
             try { eng.stop() } catch (_: Throwable) {}
         }

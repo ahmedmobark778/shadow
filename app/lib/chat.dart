@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -7,6 +9,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:record/record.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:image/image.dart' as imgt;
 
 import 'api.dart';
 
@@ -178,6 +181,10 @@ class _ChatPageState extends State<ChatPage> {
       if (secs < 1) { if (mounted) setState(() => note = 'التسجيل قصير جداً'); return; }
       final bytes = await File(path).readAsBytes();
       if (bytes.isEmpty) { if (mounted) setState(() => note = 'التسجيل فاضي'); return; }
+      if (bytes.length > 900 * 1024) {
+        if (mounted) setState(() => note = 'التسجيل أطول من المسموح (${(bytes.length / 1024).round()} كيلو). سجّل أقل من دقيقة.');
+        return;
+      }
       setState(() => uploadPct = 0);
       await Api.upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
@@ -209,9 +216,19 @@ class _ChatPageState extends State<ChatPage> {
     try {
       final x = await _pick();
       if (x == null) return;
-      final bytes = await x.readAsBytes();
+      final raw = await x.readAsBytes();
+      setState(() { uploadPct = 0; note = 'بضغط الصورة...'; });
+      // صورة الموبايل ٢-٨ ميجا، والسيرفر بيخزن لحد ٩٠٠ كيلو. بندرّس بالديكودر الأصلي
+      // (سريع) وبعدين بنرمّز JPEG، والنتيجة عادة ١٥٠-٤٠٠ كيلو.
+      var bytes = await _shrink(raw);
+      if (bytes.length > 900 * 1024) bytes = await _shrink(raw, maxW: 900, quality: 62);
+      if (!mounted) return;
+      if (bytes.length > 900 * 1024) {
+        setState(() { uploadPct = null; note = 'الصورة كبيرة حتى بعد الضغط (${(bytes.length / 1024).round()} كيلو). جرّب صورة تانية أو ابعتها كملف.'; });
+        return;
+      }
       setState(() { uploadPct = 0; note = ''; });
-      await Api.upload('image', x.name.isEmpty ? 'photo.jpg' : x.name, _mimeOf(x.name), bytes,
+      await Api.upload('image', x.name.isEmpty ? 'photo.jpg' : x.name, 'image/jpeg', bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
       if (!mounted) return;
       setState(() => uploadPct = null);
@@ -220,6 +237,26 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() { uploadPct = null; note = 'مقدرتش أرفع الصورة: $e'; });
+    }
+  }
+
+  /// تصغير صورة قبل الرفع: الديكودر الأصلي بيصغّرها (سريع)، والترميز JPEG في Dart.
+  /// بيرجّع الأصل لو أي خطوة فشلت أو لو الناتج مش أصغر منه.
+  Future<Uint8List> _shrink(Uint8List src, {int maxW = 1280, int quality = 78}) async {
+    try {
+      final codec = await ui.instantiateImageCodec(src, targetWidth: maxW);
+      final frame = await codec.getNextFrame();
+      final im = frame.image;
+      final w = im.width, h = im.height;
+      final data = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
+      im.dispose();
+      if (data == null) return src;
+      final pic = imgt.Image.fromBytes(width: w, height: h, bytes: data.buffer, numChannels: 4);
+      final out = imgt.encodeJpg(pic, quality: quality);
+      final bytes = Uint8List.fromList(out);
+      return bytes.length < src.length ? bytes : src;
+    } catch (_) {
+      return src;
     }
   }
 

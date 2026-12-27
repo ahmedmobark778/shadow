@@ -40,6 +40,10 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
+        // الإصلاح الذاتي (Diagnose) بيشتغل بره الخدمة، لكنه محتاج نفس حماية السوكيت
+        // ونفس حل الأسماء الحقيقي، وإلا الفحص وهو متصل بيروح على عنوان وهمي ويفشل غلط.
+        @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
+        @Volatile var resolveHook: ((String) -> String?)? = null
         // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من العنوان 198.18.0.1
         // عشان نقرا عدّاد النظام للواجهة ونقارنه بعدّاد SSH (كشف إعادة الإرسال).
         @Volatile var tunIface: String? = null
@@ -280,6 +284,9 @@ class ShadowVpnService : VpnService() {
 
     private fun start(link: String) {
         try {
+            // الفحص بياخد نفس أدوات الخدمة: protect للسوكيت وحل الأسماء الحقيقي
+            protectHook = { sk -> protect(sk) }
+            resolveHook = ::resolveRealAddress
             val isSsh = link.startsWith("ssh://")
             sshLink = link
             fastOk = true
@@ -289,9 +296,10 @@ class ShadowVpnService : VpnService() {
                 // فيبقى شكله متصل ومفيش أي حاجة بتوصّل الترافيك = "متصل ومفيش نت".
                 // 90 ثانية + أطول خطة (75 ثانية) = أقل من مهلة MainActivity (180 ثانية)،
                 // فالمستخدم بيشوف سبب حقيقي بدل "انتهت المهلة".
-                // ٤٥ ثانية بدل ٩٠: سيرفر ميت كان بياكل الميزانية كلها في أوضاعه،
-                // والمستخدم يستنى دقيقة ونص على سيرفر واحد.
-                val deadline = System.currentTimeMillis() + 25_000L
+                // ٤٥ ثانية: السيرفر الميت بقى بيتعلّم في SshEngine (فشل مرتين ← مركون ٥ دقايق)،
+                // فمش لازم نقصّر المهلة على السيرفرات البطيئة الشغالة. الرسالة اللي تحت
+                // بتقول ٤٥، ولازم الرقم يطابقها.
+                val deadline = System.currentTimeMillis() + 45_000L
                 var round = 0
                 while (true) {
                     if (!hasUnderlyingNetwork()) {
@@ -416,14 +424,14 @@ class ShadowVpnService : VpnService() {
         Thread {
             try { eng.start() } catch (e: Throwable) { failure = e } finally { finished.set(true) }
         }.apply { isDaemon = true }.start()
-        val deadline = System.currentTimeMillis() + 25_000L
+        val deadline = System.currentTimeMillis() + 45_000L
         while (!finished.get() && System.currentTimeMillis() < deadline) {
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
         if (!finished.get()) {
             fastOk = false
             try { eng.stop() } catch (_: Throwable) {}   // بيقفل السوكيت وبيوقف المحاولة
-            lastAttempt = "مهلة: السيرفر ما خلّصش مصادقة SSH في 25 ثانية"
+            lastAttempt = "مهلة: السيرفر ما خلّصش مصادقة SSH في 45 ثانية"
             return false
         }
         val e = failure
@@ -526,6 +534,8 @@ class ShadowVpnService : VpnService() {
     }
 
     private fun stopAll(stopSelfToo: Boolean = true) {
+        protectHook = null
+        resolveHook = null
         tunIface = null
         try { sup?.stop() } catch (_: Throwable) {}
         sup = null

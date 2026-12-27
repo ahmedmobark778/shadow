@@ -14,6 +14,7 @@ import 'logbook.dart';
 import 'site.dart';
 import 'chat.dart';
 import 'ai_review.dart';
+import 'repair.dart';
 import 'sshs8.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -651,6 +652,8 @@ class ConnectPage extends StatefulWidget {
 
 class _ConnectPageState extends State<ConnectPage> {
   static const ch = MethodChannel('shadow/vpn');
+  // الإصلاح الذاتي: الصفحة بتندّه، والفحص نفسه في Diagnose على الجهاز
+  late final RepairHost repairHost = _RepairHostImpl(this);
   List configs = [];
   Map? cfg;
   String ann = '', syncText = '';
@@ -748,15 +751,24 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   // فيه نسخة أحدث من التطبيق على السيرفر؟ (بيظهر بانر في صفحة الاتصال)
+  /// آخر ٧ الصبح عدّت: النهاردة لو إحنا بعدها، وإمبارح لو إحنا قبلها.
+  /// أي فحص اتسجّل بعد الوقت ده معناه «فحصت النهاردة» فمش بنكرر.
+  DateTime _dailyCheckAnchor() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day, 7);
+    return now.isBefore(today) ? today.subtract(const Duration(days: 1)) : today;
+  }
+
   Future<void> _checkUpdate({bool loud = false}) async {
     if (kBuild <= 0) return;
-    // مرة في اليوم، أو لما المستخدم يطلب بنفسه. قبل كده كان بيفحص مع كل فتحة تطبيق
-    // وكل تحديث، ولو السيرفر اتأخر يعلّق علامة حمراء على الشاشة.
+    // الفحص مرة واحدة كل يوم الساعة ٧ الصبح بالتوقيت المحلي (طلب المستخدم).
+    // لو التطبيق كان مقفول الساعة ٧، بيفحص أول ما يفتح بعدها — مرة واحدة في اليوم.
+    // قبل كده كان كل ٢٤ ساعة من آخر فحص، والوقت كان بيتسجّل **قبل** الطلب، فأي فشل
+    // شبكة كان بيقفل الفحص يوم كامل. ده اللي خلّى بناء ٢٣٩ ينزل ومحدش يعرف بيه.
     if (!loud) {
       final at = int.tryParse(await Api.prefGet('update_at') ?? '') ?? 0;
-      if (DateTime.now().millisecondsSinceEpoch - at < 24 * 3600 * 1000) return;
+      if (at >= _dailyCheckAnchor().millisecondsSinceEpoch) return;
     }
-    try { await Api.prefSet('update_at', '${DateTime.now().millisecondsSinceEpoch}'); } catch (_) {}
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         // كاش-باستنغ: بعد ما ننشر نسخة، الرد المخزّن على السيرفر أو على الطريق كان
@@ -775,12 +787,20 @@ class _ConnectPageState extends State<ConnectPage> {
         }
         final was = newBuild;
         setState(() { upFail = false; newBuild = b > kBuild ? b : 0; });
+        // وقت آخر فحص ناجح بس — مش قبل الطلب
+        try { await Api.prefSet('update_at', '${DateTime.now().millisecondsSinceEpoch}'); } catch (_) {}
         // إشعار نظام عادي لما تنزل نسخة جديدة، مرة واحدة لكل رقم بناء
         if (newBuild > 0 && newBuild != was) {
           final seen = await Api.prefGet('update_notified') ?? '';
           if (seen != '$newBuild') {
-            await Api.prefSet('update_notified', '$newBuild');
-            try { await ch.invokeMethod('notify', {'title': 'نسخة جديدة من Shadow', 'body': 'الإصدار ${newBuild} جاهز — اضغط للتحميل'}); } catch (_) {}
+            var told = false;
+            try {
+              await ch.invokeMethod('notify', {'title': 'نسخة جديدة من Shadow', 'body': 'الإصدار ${newBuild} جاهز — اضغط للتحميل'});
+              told = true;
+            } catch (_) {}
+            // لو الإشعار ما اتقالش (صلاحية مش ممنوحة مثلاً) مش بنعلّمه كأنه اتقال:
+            // البانر جوه التطبيق بيفضل ظاهر، والفحص الجاي بيحاول يبلّغ تاني.
+            if (told) await Api.prefSet('update_notified', '$newBuild');
           }
         }
         return;
@@ -933,6 +953,9 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _userDisconnected = false;
   int _reconnectWindow = 0;
 
+  // آخر بداية محاولة اتصال — بيفرق بين «محاولة شغالة» و«busy معلّقة»
+  int _lastAttemptAt = 0;
+
   Future<void> _autoReconnect() async {
     if (!reconnect || !mounted || _userDisconnected) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -944,11 +967,23 @@ class _ConnectPageState extends State<ConnectPage> {
     _reconnectTries++;
     toast(context, 'انقطع — بعيد المحاولة لوحدي ($_reconnectTries)');
     await Future<void>.delayed(const Duration(seconds: 2));
-    if (!mounted || connected || busy) return;
+    if (!mounted || connected) return;
+    // شبكة أمان: busy اللي فاضلة من محاولة ماتت من غير ما تقفل مش تمنع الإصلاح.
+    // المحاولة الحقيقية مهلة الاتصال فيها 200 ثانية، فأي حاجة أقدم من ٤ دقايق ميتة.
+    if (busy && DateTime.now().millisecondsSinceEpoch - _lastAttemptAt < 4 * 60 * 1000) return;
+    if (busy) { Logbook.add('warn', 'vpn', 'busy كانت معلّقة — بفكّها وبعيد المحاولة'); setState(() { busy = false; stage = ''; }); }
     final gen = ++connGen;
     setState(() { busy = true; stage = 'إعادة الاتصال...'; });
-    await _connectWithFailover(gen);
-    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+    Logbook.add('info', 'vpn', 'إعادة اتصال تلقائي (محاولة $_reconnectTries)');
+    // try/finally: قبل كده لو المحاولة رمت استثناء، busy كانت تفضل true للأبد
+    // وكل إعادة اتصال بعد كده كانت بترجع من غير ما تعمل حاجة — النفق بيفضل ميت والشاشة ساكتة.
+    try {
+      await _connectWithFailover(gen);
+    } catch (e) {
+      Logbook.add('error', 'vpn', 'إعادة الاتصال التلقائي وقعت: $e');
+    } finally {
+      if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+    }
   }
 
   // ---------- WireGuard ----------
@@ -1069,6 +1104,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   /// محاولة اتصال واحدة. null = نجحت، '__SIM__' = وضع محاكاة، غير كده نص الخطأ.
   Future<String?> _tryConnect(Map c, String link, String label, int gen) async {
+    _lastAttemptAt = DateTime.now().millisecondsSinceEpoch;
     _activeLink = link;
     if (mounted) setState(() => stage = label);
     final name = '${c['name'] ?? c['address']}';
@@ -1492,7 +1528,7 @@ class _ConnectPageState extends State<ConnectPage> {
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Shadow Tunnel'),
-        leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const PrefsPage()))),
+        leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PrefsPage(repairHost: repairHost)))),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
@@ -1732,7 +1768,7 @@ class _ConnectPageState extends State<ConnectPage> {
               ),
             ),
           ),
-          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: 3.0 (بناء $kBuild)' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'بناء $kBuild' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -2632,17 +2668,26 @@ class _AdminPageState extends State<AdminPage> {
   int tab = 0;
   @override
   Widget build(BuildContext c) {
-    final tabs = <String, Widget>{
-      // «مزوّدين» اتشال من اللوحة بطلب المستخدم: بيفتح نفس الموقع اللي بياخد منه السيرفرات بإيده
-      'إحصاء': const StatsTab(), 'سيرفرات': const ServersTab(),
-      'كونفج': const ConfigsTab(), 'أعضاء': const UsersTab(),
-      if (Api.user?['isOwner'] == true) 'أدمنية': const AdminsTab(),
-      'إشعارات': const NoticesTab(),
-      'سكريبتات السيرفر': const ScriptsTab(),
-      'إعدادات': const SettingsTab(),
-      'مراجعة AI': AiReviewPage(),
-    };
-    final names = tabs.keys.toList();
+    // بنبني التاب المختار بس. قبل كده كنا بنعمل الكل في كل build —
+    // تسعة widgets جديدة مع كل نقرة على الشريط أو أي setState في الصفحة.
+    Widget tabFor(int i) {
+      switch (i) {
+        case 0: return const StatsTab();
+        case 1: return const ServersTab();
+        case 2: return const ConfigsTab();
+        case 3: return const UsersTab();
+        case 4: return (Api.user?['isOwner'] == true) ? const AdminsTab() : const UsersTab();
+        case 5: return const NoticesTab();
+        case 6: return const ScriptsTab();
+        case 7: return const SettingsTab();
+        default: return AiReviewPage();
+      }
+    }
+    final names = <String>[
+      'إحصاء', 'سيرفرات', 'كونفج', 'أعضاء',
+      if (Api.user?['isOwner'] == true) 'أدمنية',
+      'إشعارات', 'سكريبتات السيرفر', 'إعدادات', 'مراجعة AI',
+    ];
     if (tab >= names.length) tab = 0;
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(middle: Text('لوحة الأدمن')),
@@ -2652,7 +2697,7 @@ class _AdminPageState extends State<AdminPage> {
           // 9 تابات على شاشة ضيقة: FittedBox بيمنع أي overflow بدل ما الكلام يتقصّ
           children: {for (var i = 0; i < names.length; i++) i: FittedBox(fit: BoxFit.scaleDown, child: Text(names[i], style: const TextStyle(fontSize: 11)))},
         )),
-        Expanded(child: KeyedSubtree(key: ValueKey(tab), child: tabs.values.elementAt(tab))),
+        Expanded(child: KeyedSubtree(key: ValueKey(tab), child: tabFor(tab))),
       ])),
     );
   }
@@ -3633,6 +3678,8 @@ class _UsersTabState extends State<UsersTab> {
   List users = [];
   bool loading = true;
   String? err;
+  // اللوحة كانت بتبني كل الأعضاء مرة واحدة (ListView عادي) — مع ألف عضو ده تجميد كامل.
+  int shown = 50;
   bool get owner => Api.user?['isOwner'] == true;
   @override
   void initState() { super.initState(); load(); }
@@ -3657,7 +3704,7 @@ class _UsersTabState extends State<UsersTab> {
             CupertinoButton(onPressed: load, child: const Text('جرّب تاني')),
           ])),
         CupertinoListSection.insetGrouped(header: Text('${users.length} ${tr('مستخدم')}'), children: [
-          for (final u in users)
+          for (final u in users.take(shown))
             CupertinoListTile(
               leading: Icon(u['role'] == 'admin' ? CupertinoIcons.star_circle_fill : CupertinoIcons.person_circle, color: u['role'] == 'admin' ? CupertinoColors.systemYellow : kAccent),
               title: Text('${u['name']}${u['isOwner'] == true ? '  ${tr('(الأساسي)')}' : ''}'),
@@ -3681,6 +3728,14 @@ class _UsersTabState extends State<UsersTab> {
               },
             ),
         ]),
+        if (users.length > shown)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+            child: CupertinoButton(
+              onPressed: () => setState(() => shown += 100),
+              child: Text('عرض ${users.length - shown > 100 ? 100 : users.length - shown} كمان (${users.length - shown} متبقي)'),
+            ),
+          ),
       ]);
 }
 
@@ -4733,7 +4788,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.info, color: kAccent),
             title: const Text('الإصدار'),
-            additionalInfo: Text(kBuild > 0 ? 'النسخة 3.0 (بناء $kBuild)' : 'نسخة تجريبية'),
+            additionalInfo: Text(kBuild > 0 ? 'بناء $kBuild' : 'نسخة تجريبية'),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),
@@ -4758,7 +4813,8 @@ class _PrefsExtrasState extends State<PrefsExtras> {
 }
 
 class PrefsPage extends StatelessWidget {
-  const PrefsPage({super.key});
+  final RepairHost? repairHost;
+  const PrefsPage({super.key, this.repairHost});
   Widget _opt(String label, bool on, VoidCallback f) => CupertinoListTile(
       title: Text(label), trailing: on ? const Icon(CupertinoIcons.check_mark, color: kAccent, size: 20) : null, onTap: f);
 
@@ -4777,6 +4833,16 @@ class PrefsPage extends StatelessWidget {
           _opt('فاتح', Settings.mode == 'light', () => Settings.setMode('light')),
           _opt('داكن', Settings.mode == 'dark', () => Settings.setMode('dark')),
         ]),
+        if (repairHost != null)
+          CupertinoListSection.insetGrouped(header: const Text('الاتصال'), children: [
+            CupertinoListTile(
+              leading: const Icon(CupertinoIcons.wrench_fill, color: kAccent),
+              title: const Text('الإصلاح الذاتي'),
+              subtitle: const Text('يفحص كل سيرفر على مراحل ويختار أسرع واحد شغال'),
+              trailing: const CupertinoListTileChevron(),
+              onTap: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => RepairPage(host: repairHost!))),
+            ),
+          ]),
         const PrefsExtras(),
         CupertinoListSection.insetGrouped(children: [
           CupertinoListTile(
@@ -4851,5 +4917,77 @@ class TrafficGraph extends CustomPainter {
       if (old.down[i] != down[i] || old.up[i] != up[i]) return true;
     }
     return false;
+  }
+}
+
+/// تنفيذ [RepairHost] فوق حالة صفحة الاتصال: نفس الاتصال الحقيقي، مفيش نسخة تانية.
+class _RepairHostImpl implements RepairHost {
+  final _ConnectPageState s;
+  _RepairHostImpl(this.s);
+
+  @override
+  Future<List<Map>> candidates() async {
+    final drops = await s._dropCounts();
+    final l = s.configs.whereType<Map>().where((c) => '${c['link'] ?? ''}'.isNotEmpty).toList()
+      ..sort((a, b) => (drops['${a['id']}'] ?? 0).compareTo(drops['${b['id']}'] ?? 0));
+    return l;
+  }
+
+  @override
+  bool get connected => s.connected;
+
+  @override
+  Object? get activeId => s.cfg?['id'];
+
+  @override
+  Future<RepairTry> probe(Map c, void Function(String) onStep) async {
+    final name = '${c['name'] ?? c['address'] ?? ''}';
+    onStep('بيفحص $name…');
+    final sw = Stopwatch()..start();
+    try {
+      final r = await _ConnectPageState.ch
+          .invokeMethod('diagnose', {'link': '${c['link'] ?? ''}'})
+          .timeout(const Duration(seconds: 120));
+      sw.stop();
+      final m = r is Map ? r : const {};
+      final stages = m['stages'] is List ? m['stages'] as List : const [];
+      final buf = <String>[];
+      for (final st in stages) {
+        if (st is Map) {
+          final ms = st['ms'] is int ? st['ms'] as int : 0;
+          buf.add('${st['name']} ${st['ok'] == true ? '✓' : '✗'}${ms > 0 ? ' ${ms}ms' : ''}');
+        }
+      }
+      final ms = m['ms'] is int ? m['ms'] as int : sw.elapsedMilliseconds;
+      return RepairTry(
+        cfg: c,
+        ok: m['ok'] == true,
+        ms: ms,
+        stagesLine: buf.join(' · '),
+        line: '${m['line'] ?? ''}',
+        failedAt: '${m['stage'] ?? ''}',
+      );
+    } on MissingPluginException {
+      return RepairTry(cfg: c, ok: false, ms: 0, line: 'الفحص مش مدعوم في النسخة دي (محرك الفحص مش موجود).');
+    } catch (e) {
+      return RepairTry(cfg: c, ok: false, ms: sw.elapsedMilliseconds, line: 'الفحص وقع: ${errText(e)}');
+    }
+  }
+
+  @override
+  Future<void> apply(Map c) async {
+    if (s.mounted) s.setState(() => s.cfg = c);
+    await Api.cacheSet('last_cfg', c['id']);
+  }
+
+  @override
+  Future<void> reconnect() async {
+    final gen = ++s.connGen;
+    if (s.mounted) s.setState(() { s.busy = true; s.stage = 'إعادة الاتصال...'; });
+    try { await _ConnectPageState.ch.invokeMethod('disconnect'); } catch (_) {}
+    s._set(false);
+    s._userDisconnected = false;
+    await s._connectWithFailover(gen);
+    if (s.mounted && gen == s.connGen) s.setState(() { s.busy = false; s.stage = ''; });
   }
 }

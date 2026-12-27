@@ -1,34 +1,84 @@
 import 'package:flutter/cupertino.dart' hide Text;
-import 'package:flutter/services.dart';
-import 'api.dart';
+import 'main.dart' show kGreen, kRed, kAccent, toast, card;
 import 'l10n.dart';
-import 'main.dart' show kGreen, kRed, toast, card;
-import 'servers.dart';
 
 /// الإصلاح الذاتي: فحص على مراحل لكل سيرفر محفوظ، وبعدين اختيار أسرع واحد شغال.
-/// كل حاجة على الجهاز: مفيش أي طلب للسيرفر الخلفي، ولا صلاحية زيادة، ولا خدمة في الخلفية.
+///
+/// المحرك الأصلي (android_native/Diagnose.kt) بيعمل المراحل بنفسه: DNS ← TCP ←
+/// TLS أو الـ Payload ← تسجيل الدخول SSH، وبيرجّع زمن كل مرحلة بالمللي واسم أول
+/// مرحلة فشلت. الصفحة دي بتنده عليه سيرفر ورا سيرفر، وبتختار الأسرع اللي وصل
+/// لتسجيل الدخول. كل حاجة على الجهاز: مفيش طلب للسيرفر الخلفي، ولا صلاحية زيادة.
+///
+/// اللي بيتعمله في التطبيق (main.dart) بيتلخّص في [RepairHost] عشان الصفحة دي
+/// تفضل واجهة بس، ومفيش نسخة تانية من منطق الاتصال تفرق عنه مع الوقت.
+
+/// نتيجة فحص سيرفر واحد.
+class RepairTry {
+  final Map cfg;
+  final bool ok;
+  final int ms;
+  final String stagesLine;
+  final String line;
+  final String failedAt;
+  const RepairTry({
+    required this.cfg,
+    required this.ok,
+    required this.ms,
+    this.stagesLine = '',
+    this.line = '',
+    this.failedAt = '',
+  });
+
+  String get name => '${cfg['name'] ?? cfg['address'] ?? ''}';
+  String get address => '${cfg['address'] ?? ''}';
+}
+
+/// نتيجة الفحص كله.
+class RepairPick {
+  final bool none;
+  final String note;
+  final RepairTry? best;
+  final List<RepairTry> tries;
+  const RepairPick({required this.none, required this.note, required this.best, required this.tries});
+}
+
+/// اللي التطبيق بيوفّره للفحص. التنفيذ في main.dart.
+abstract class RepairHost {
+  /// السيرفرات المحفوظة اللي ينفع تتفخص، مرتبة بالأكثر استقراراً الأول.
+  Future<List<Map>> candidates();
+
+  /// في اتصال شغال دلوقتي؟
+  bool get connected;
+
+  /// id السيرفر المختار حالياً.
+  Object? get activeId;
+
+  /// فحص سيرفر واحد. [onStep] بتحدّث السطر اللي المستخدم شايفه.
+  Future<RepairTry> probe(Map cfg, void Function(String) onStep);
+
+  /// تفعيل سيرفر كاختيار للاتصال الجاي (واختياره محفوظ).
+  Future<void> apply(Map cfg);
+
+  /// إعادة الاتصال على السيرفر المختار.
+  Future<void> reconnect();
+}
+
 class RepairPage extends StatefulWidget {
-  const RepairPage({super.key});
+  final RepairHost host;
+  const RepairPage({super.key, required this.host});
   @override
   State<RepairPage> createState() => _RepairPageState();
 }
 
 class _RepairPageState extends State<RepairPage> {
-  static const ch = MethodChannel('shadow/vpn');
+  static const int maxServers = 8;
   bool running = false;
   String step = '';
-  AutoPick? pick;
-  List<AutoPick> tries = const [];
+  RepairPick? pick;
+  List<RepairTry> tries = const [];
   String applied = '';
-
-  Future<bool> _isConnected() async {
-    try {
-      final r = await ch.invokeMethod('status');
-      return r is Map && r['running'] == true;
-    } catch (_) {
-      return false;
-    }
-  }
+  // الرسالة الخضرا مسموحة بس لما الفحص يبقى عمل حاجة فعلاً واتأكدنا منها
+  bool appliedGood = false;
 
   Future<void> run() async {
     if (running) return;
@@ -38,35 +88,83 @@ class _RepairPageState extends State<RepairPage> {
       pick = null;
       tries = const [];
       applied = '';
+      appliedGood = false;
     });
-    // بنقرا ملف السيرفرات الأول، فلو عدّله بإيده الفحص بياخد آخر نسخة
-    await Servers.refresh();
-    final p = await Servers.autoSelect(onStep: (s) {
-      if (mounted) setState(() => step = s);
-    });
+    List<Map> list;
+    try {
+      list = await widget.host.candidates();
+    } catch (_) {
+      list = const [];
+    }
+    if (!mounted) return;
+    if (list.isEmpty) {
+      setState(() {
+        running = false;
+        step = '';
+        pick = const RepairPick(
+            none: true, note: 'مفيش سيرفرات محفوظة تفحصها. افتح النت مرة عشان تتحمّل، أو ضيف سيرفر بنفسك.', best: null, tries: []);
+      });
+      return;
+    }
+    final limit = list.length > maxServers ? maxServers : list.length;
+    final out = <RepairTry>[];
+    for (var i = 0; i < limit; i++) {
+      final c = list[i];
+      final nm = '${c['name'] ?? c['address'] ?? ''}';
+      if (mounted) setState(() => step = 'بيفحص $nm (${i + 1}/$limit)');
+      RepairTry t;
+      try {
+        t = await widget.host.probe(c, (s) {
+          if (mounted) setState(() => step = s);
+        });
+      } catch (e) {
+        t = RepairTry(cfg: c, ok: false, ms: 0, line: 'الفحص وقع: $e');
+      }
+      out.add(t);
+      if (mounted) setState(() => tries = List<RepairTry>.unmodifiable(out));
+    }
+    RepairTry? best;
+    for (final t in out) {
+      if (t.ok && (best == null || t.ms < best.ms)) best = t;
+    }
+    final p = RepairPick(
+      none: best == null,
+      best: best,
+      tries: List<RepairTry>.unmodifiable(out),
+      note: best == null
+          ? 'مفيش سيرفر وصل لتسجيل الدخول. ${out.first.line.isEmpty ? 'بص على نتيجة الفحص تحت.' : 'أول فشل: ${out.first.line}'}'
+          : '',
+    );
     if (!mounted) return;
     setState(() {
       running = false;
       step = '';
       pick = p;
-      tries = p.tries;
     });
-    if (p.none || p.server == null) return;
+    if (best == null) return;
+    // Dart مش بيعمل promotion لمتغير متغيّر جوه closure — نثبّته في متغير نهائي
+    final RepairTry bestTry = best;
 
-    final cur = Servers.active;
-    final same = cur != null && cur.id == p.server!.id && cur.mode == p.mode;
-    if (same) {
-      await Servers.setActive(p.server!.id);
-      if (mounted) setState(() => applied = 'السيرفر اللي شغال دلوقتي هو نفسه الأسرع، ومختار بالفعل.');
+    final active = widget.host.activeId;
+    if (active != null && '$active' == '${bestTry.cfg['id']}') {
+      if (mounted) {
+        setState(() {
+          appliedGood = false;
+          applied = widget.host.connected
+              ? 'الفحص ملقاش أسرع من اللي شغال: «${bestTry.name}» هو الأسرع فعلاً (${bestTry.ms} ms) وفيه اتصال قايم. مفيش حاجة محتاجة تتغيّر.'
+              : 'الفحص ملقاش أسرع من المختار: «${bestTry.name}» هو الأسرع (${bestTry.ms} ms)، وهو مختار بالفعل. بس إنت مش متصل دلوقتي — الفحص مش بيعمل اتصال بنفسه. اضغط Connect في الشاشة الرئيسية.';
+        });
+      }
       return;
     }
-    if (await _isConnected()) {
-      if (!mounted) return;
+
+    final wasConnected = widget.host.connected;
+    if (wasConnected) {
       final go = await showCupertinoDialog<bool>(
         context: context,
         builder: (d) => CupertinoAlertDialog(
           title: const Text('في اتصال شغال'),
-          content: Text('الأسرع الشغال هو «${p.server!.name}» (${p.mode}). أقطع الاتصال الحالي وأبدّل عليه؟'),
+          content: Text('الأسرع الشغال هو «${bestTry.name}» (${bestTry.ms} ms). أقطع الاتصال الحالي وأبدّل عليه؟'),
           actions: [
             CupertinoDialogAction(
                 onPressed: () => Navigator.pop(d, false), child: const Text('سيب الاتصال الحالي')),
@@ -81,39 +179,41 @@ class _RepairPageState extends State<RepairPage> {
         if (mounted) setState(() => applied = 'سايب كل حاجة زي ما هي. مفيش حاجة اتغيّرت.');
         return;
       }
-      await Servers.applyPick(p);
-      if (mounted) setState(() => applied = 'اتبدّل على «${p.server!.name}» (${p.mode}) وبيعد الاتصال دلوقتي.');
-      await _reconnect();
+    }
+
+    await widget.host.apply(bestTry.cfg);
+    if (wasConnected) {
+      if (mounted) {
+        setState(() {
+          appliedGood = false;
+          applied = 'اتبدّل على «${bestTry.name}» وبيعد الاتصال دلوقتي...';
+        });
+      }
+      var okNow = false;
+      try {
+        await widget.host.reconnect();
+        okNow = widget.host.connected;
+      } catch (_) {
+        okNow = false;
+      }
+      if (!mounted) return;
+      setState(() {
+        appliedGood = okNow;
+        applied = okNow
+            ? 'اتبدّل على «${bestTry.name}» والاتصال قام فعلاً.'
+            : 'اتبدّل على «${bestTry.name}»، بس الاتصال لسه مش قايم. ده مش إصلاح: اضغط Connect في الشاشة الرئيسية، ولو فشل برضه جرّب سيرفر تاني من الإعدادات.';
+      });
       return;
     }
-    await Servers.applyPick(p);
-    if (mounted) setState(() => applied = 'اتفعّل «${p.server!.name}» (${p.mode}) كسيرفر الاتصال الجاي.');
-  }
-
-  // إعادة الاتصال بعد التبديل. نفس الإعدادات اللي صفحة الاتصال بتستخدمها.
-  Future<void> _reconnect() async {
-    final s = Servers.active;
-    if (s == null) return;
-    try {
-      await ch.invokeMethod('disconnect');
-    } catch (_) {}
-    try {
-      await ch.invokeMethod('connect', {
-        'link': s.link(),
-        'dns': await Api.prefGet('dns'),
-        'dnsmode': await Api.prefGet('dnsmode') ?? 'tcp',
-        'mtu': int.tryParse(await Api.prefGet('mtu') ?? '') ?? 1400,
-        'reconnect': (await Api.prefGet('reconnect')) != '0',
-        'compress': (await Api.prefGet('compress')) != '0',
-        'tdns': (await Api.prefGet('tdns')) != '0',
-        'force': true,
+    if (mounted) {
+      setState(() {
+        appliedGood = false;
+        applied = 'اتفعّل «${bestTry.name}» كسيرفر الاتصال الجاي. الفحص مش بيعمل اتصال بنفسه — اضغط Connect عشان تجرّبه.';
       });
-    } catch (e) {
-      if (mounted) toast(context, 'التبديل تم، بس إعادة الاتصال فشلت. اضغط Connect في الشاشة الرئيسية.');
     }
   }
 
-  Widget _row(AutoPick t) => Container(
+  Widget _row(RepairTry t) => Container(
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(12)),
@@ -123,12 +223,15 @@ class _RepairPageState extends State<RepairPage> {
                 color: t.ok ? kGreen : kRed, size: 18),
             const SizedBox(width: 8),
             Expanded(
-                child: Text('${t.server?.name ?? ''}',
-                    maxLines: 1, overflow: TextOverflow.ellipsis)),
-            Directionality(
-                textDirection: TextDirection.ltr,
-                child: Text(t.mode,
-                    style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey))),
+                child: Text(t.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            if (t.address.isNotEmpty && t.address != t.name)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 8),
+                child: Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: Text(t.address,
+                        style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey))),
+              ),
           ]),
           if (t.stagesLine.isNotEmpty)
             Padding(
@@ -161,7 +264,7 @@ class _RepairPageState extends State<RepairPage> {
               Text('بيفحص كل سيرفر محفوظ على مراحل، وبيقف عند أول واحدة تفشل:',
                   style: TextStyle(fontWeight: FontWeight.w600)),
               SizedBox(height: 8),
-              Text('DNS ← الاتصال بالسيرفر ← TLS أو الـ Payload ← الحالة المتوقعة ← تسجيل الدخول SSH',
+              Text('DNS ← الاتصال بالسيرفر ← TLS أو الـ Payload ← تسجيل الدخول SSH',
                   style: TextStyle(fontSize: 13)),
               SizedBox(height: 8),
               Text('وبعدين بيختار أسرع واحد شغال ويفعّله للاتصال الجاي.',
@@ -192,7 +295,8 @@ class _RepairPageState extends State<RepairPage> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                    color: kGreen.withOpacity(0.15), borderRadius: BorderRadius.circular(12)),
+                    color: (appliedGood ? kGreen : kAccent).withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(12)),
                 child: Text(applied, style: const TextStyle(fontSize: 13)),
               ),
             ],

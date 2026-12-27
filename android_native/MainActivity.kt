@@ -34,6 +34,25 @@ class MainActivity : FlutterActivity() {
                 "wgConnect" -> wgConnect(call, result)
                 "wgStatus" -> result.success(mapOf("running" to WgEngine.running, "error" to WgEngine.lastError, "stage" to WgEngine.stage, "version" to WgEngine.version()))
                 "wgDisconnect" -> { WgEngine.disconnect(); result.success(true) }
+                // الإصلاح الذاتي: فحص مراحل لسيرفر واحد (DNS ← TCP ← TLS ← Payload ← SSH).
+                // الفحص بيفتح اتصال حقيقي في وضع probeOnly وبيرجّع زمن كل مرحلة.
+                "diagnose" -> {
+                    val link = call.argument<String>("link") ?: ""
+                    Thread {
+                        val r = try {
+                            Diagnose.run(link)
+                        } catch (e: Throwable) {
+                            mapOf(
+                                "ok" to false,
+                                "stages" to emptyList<Map<String, Any>>(),
+                                "line" to "⛔ الفحص وقع: ${e.message ?: e.toString()}",
+                                "ms" to 0L,
+                                "stage" to ""
+                            )
+                        }
+                        runOnUiThread { result.success(r) }
+                    }.start()
+                }
                 "disconnect" -> {
                     WgEngine.disconnect()
                     startService(Intent(this, ShadowVpnService::class.java).setAction(ShadowVpnService.ACTION_STOP))
@@ -317,6 +336,13 @@ class MainActivity : FlutterActivity() {
 
     private fun postNotification(title: String, body: String) {
         try {
+            // أندرويد 13+: من غير الصلاحية الإشعار بيتبلع في صمت (الـ catch تحت مش بيشوفه).
+            // بنطلبها هنا، والفحص الجاي (كل ١٠ دقايق) بيبلّغ فعلاً.
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 202)
+                return
+            }
             val nm = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             val chId = "shadow_update"
             if (Build.VERSION.SDK_INT >= 26) {
