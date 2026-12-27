@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:file_selector/file_selector.dart';
+import 'package:image/image.dart' as imgt;
 import 'package:flutter/cupertino.dart' hide Text;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -638,7 +641,7 @@ class HomePage extends StatelessWidget {
     final pages = <Widget>[
       const ConnectPage(),
       if (showPy) const ScriptsPage(),
-      const ChatPage(),
+      ChatPage(onProfile: () => Navigator.of(c).push(CupertinoPageRoute(builder: (_) => const ProfilePage()))),
       if (showAdmin) const AdminPage(),
     ];
     return CupertinoTabScaffold(
@@ -1579,7 +1582,12 @@ class _ConnectPageState extends State<ConnectPage> {
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
         middle: const Text('Shadow Tunnel'),
-        leading: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PrefsPage(repairHost: repairHost)))),
+        // البروفايل كان شاشة ميتة: الوصول الوحيد ليها كان من OldChatPage اللي مفيش حاجة
+        // بتفتحها، فشجرة البناء كانت بترميها من الـ APK. بقى ليها مدخل من هنا ومن صورة الشات.
+        leading: Row(mainAxisSize: MainAxisSize.min, children: [
+          CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.gear), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PrefsPage(repairHost: repairHost)))),
+          CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.person_crop_circle), onPressed: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => const ProfilePage()))),
+        ]),
         trailing: CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.square_arrow_left),
             onPressed: () { Api.token = null; Api.user = null; Api.save(); Navigator.of(context, rootNavigator: true).pushReplacement(CupertinoPageRoute(builder: (_) => const LoginPage())); }),
       ),
@@ -2550,9 +2558,12 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   final name = TextEditingController();
-  String avatar = '';
+  final pass1 = TextEditingController();
+  final pass2 = TextEditingController();
+  String avatar = '';       // القيمة الأصلية اللي بتتحفظ (a1..a8 أو /api/files/<id>)
+  String avatarShown = '';  // رابط موقّع للعرض بس
   String badge = '';
-  bool loading = true, saving = false;
+  bool loading = true, saving = false, uploading = false, changingPass = false;
 
   @override
   void initState() {
@@ -2573,6 +2584,7 @@ class _ProfilePageState extends State<ProfilePage> {
       setState(() {
         name.text = '${r['displayName'] ?? r['name'] ?? ''}';
         avatar = '${r['avatar'] ?? ''}';
+        avatarShown = '${r['avatarUrl'] ?? ''}';
         badge = '${r['badge'] ?? ''}';
         loading = false;
       });
@@ -2587,8 +2599,11 @@ class _ProfilePageState extends State<ProfilePage> {
     setState(() => saving = true);
     try {
       final r = await Api.put('/profile', {'displayName': n, 'avatar': avatar});
-      if (Api.user != null) {
-        Api.user = {...Api.user!, 'displayName': r['displayName'] ?? n, 'avatar': r['avatar'] ?? avatar};
+      // الرد مستخدم مسطّح مش {user:{...}} — بنحدّث Api.user بيه عشان الاسم/الصورة
+      // يتغيروا على طول بدل ما يستنوا إعادة تشغيل.
+      if (r is Map) Api.user = Map<String, dynamic>.from(r);
+      if (mounted && r is Map) {
+        setState(() { avatar = '${r['avatar'] ?? avatar}'; avatarShown = '${r['avatarUrl'] ?? avatarShown}'; });
       }
       if (mounted) toast(context, 'اتحفظ ✅');
     } catch (e) {
@@ -2597,9 +2612,81 @@ class _ProfilePageState extends State<ProfilePage> {
     if (mounted) setState(() => saving = false);
   }
 
+  /// تصغير الصورة قبل الرفع: صورة الموبايل ٥-٨ ميجا وحد Vercel ٤.٥ ميجا، فكانت
+  /// بترجع 413. ٥١٢ بكسل وJPEG جودة ٨٢ بيدّي ٤٠-١٢٠ كيلو وكفاية لصورة ٩٢ بكسل.
+  Future<Uint8List> _shrink(Uint8List src, {int maxW = 512, int quality = 82}) async {
+    try {
+      final codec = await ui.instantiateImageCodec(src, targetWidth: maxW);
+      final frame = await codec.getNextFrame();
+      final im = frame.image;
+      final data = await im.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final w = im.width, h = im.height;
+      im.dispose();
+      if (data == null) return src;
+      final pic = imgt.Image.fromBytes(width: w, height: h, bytes: data.buffer, numChannels: 4);
+      final out = Uint8List.fromList(imgt.encodeJpg(pic, quality: quality));
+      return out.length < src.length ? out : src;
+    } catch (_) {
+      return src;
+    }
+  }
+
+  Future<void> _pickPhoto() async {
+    try {
+      const group = XTypeGroup(label: 'صور', extensions: ['jpg', 'jpeg', 'png', 'webp'], mimeTypes: ['image/*']);
+      final x = await openFile(acceptedTypeGroups: const [group]);
+      if (x == null) return;
+      setState(() => uploading = true);
+      final raw = await x.readAsBytes();
+      final small = await _shrink(raw);
+      if (small.length > 900 * 1024) {
+        if (mounted) { setState(() => uploading = false); toast(context, 'الصورة كبيرة حتى بعد الضغط. جرّب صورة تانية.'); }
+        return;
+      }
+      final r = await Api.upload('image', 'avatar.jpg', 'image/jpeg', small);
+      final att = (r is Map && r['att'] is Map) ? Map<String, dynamic>.from(r['att']) : null;
+      final id = att == null ? '' : '${att['id']}';
+      if (id.isEmpty) throw 'مفيش رد من السيرفر';
+      final u = await Api.put('/profile', {'avatar': '/api/files/$id'});
+      if (mounted) {
+        setState(() {
+          uploading = false;
+          avatar = '/api/files/$id';
+          avatarShown = (att!['url'] is String) ? '${att['url']}' : avatarShown;
+        });
+        if (u is Map) Api.user = Map<String, dynamic>.from(u);
+        toast(context, 'الصورة اتغيرت ✅');
+      }
+    } catch (e) {
+      if (mounted) { setState(() => uploading = false); toast(context, errText(e)); }
+    }
+  }
+
+  Future<void> _changePass() async {
+    final a = pass1.text, b = pass2.text;
+    if (a.length < 6) { toast(context, 'كلمة السر ٦ حروف على الأقل'); return; }
+    if (a != b) { toast(context, 'الكلمتين مش زي بعض'); return; }
+    setState(() => changingPass = true);
+    try {
+      await Api.post('/password', {'password': a});
+      pass1.clear(); pass2.clear();
+      if (mounted) toast(context, 'كلمة السر اتغيرت ✅');
+    } catch (e) {
+      if (mounted) toast(context, errText(e));
+    }
+    if (mounted) setState(() => changingPass = false);
+  }
+
   Widget _big() {
-    if (avatar.startsWith('http')) {
-      return ClipOval(child: Image.network(avatar, width: 92, height: 92, fit: BoxFit.cover,
+    // الصورة اللي اترفعت عندنا بتيجي مسار نسبي موقّع (/api/files/..?e=&t=)،
+    // وImage.network مش بيبعت هيدر التوكن — بالرابط الموقّع بيفتح من غير هيدر.
+    final shown = avatarShown.isNotEmpty ? avatarShown : avatar;
+    if (shown.startsWith('/')) {
+      return ClipOval(child: Image.network('${Api.base}$shown', width: 92, height: 92, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => _initial()));
+    }
+    if (shown.startsWith('http')) {
+      return ClipOval(child: Image.network(shown, width: 92, height: 92, fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => _initial()));
     }
     if (kAvatars.containsKey(avatar)) {
@@ -2698,6 +2785,46 @@ class _ProfilePageState extends State<ProfilePage> {
                   const Padding(
                     padding: EdgeInsets.only(top: 16),
                     child: Text('الصورة بتتحفظ على حسابك وبتظهر لكل اللي في الدردشة.',
+                        style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
+                  ),
+                  const SizedBox(height: 12),
+                  CupertinoButton(
+                    color: kAccent.withOpacity(.16),
+                    onPressed: uploading ? null : _pickPhoto,
+                    child: uploading
+                        ? const CupertinoActivityIndicator(radius: 9)
+                        : const Text('صورة من المعرض', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 26, bottom: 6, right: 4),
+                    child: Text('كلمة السر', style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
+                  ),
+                  CupertinoTextField(
+                    controller: pass1,
+                    placeholder: 'كلمة السر الجديدة',
+                    obscureText: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+                  ),
+                  const SizedBox(height: 10),
+                  CupertinoTextField(
+                    controller: pass2,
+                    placeholder: 'تأكيد كلمة السر',
+                    obscureText: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(color: kField, borderRadius: BorderRadius.circular(12)),
+                  ),
+                  const SizedBox(height: 12),
+                  CupertinoButton(
+                    color: kAccent.withOpacity(.16),
+                    onPressed: changingPass ? null : _changePass,
+                    child: changingPass
+                        ? const CupertinoActivityIndicator(radius: 9)
+                        : const Text('تغيير كلمة السر', style: TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 10),
+                    child: Text('الحساب اللي داخل بتيليجرام ومفيش عنده كلمة سر: أول واحدة بتحطها من هنا من غير القديمة.',
                         style: TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
                   ),
                 ]),

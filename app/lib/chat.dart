@@ -24,7 +24,9 @@ import 'api.dart';
 /// - الصور من المعرض عن طريق زر +، وبتترفع بالشرائح مع نسبة، وبتظهر فوراً.
 /// - البروفايل (الاسم + الصورة) وخلفية الدردشة من الإعدادات جوه نفس الشاشة.
 class ChatPage extends StatefulWidget {
-  const ChatPage({super.key});
+  const ChatPage({super.key, this.onProfile});
+  /// فتح شاشة البروفايل من صورة الشات — الشاشة نفسها عايشة في main.dart
+  final VoidCallback? onProfile;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -411,7 +413,9 @@ class _ChatPageState extends State<ChatPage> {
     if (go != true) return;
     try {
       final r = await Api.put('/profile', {'displayName': c.text.trim()});
-      if (r is Map && r['user'] is Map) Api.user = Map<String, dynamic>.from(r['user']);
+      // PUT /api/profile بيرجّع المستخدم نفسه مسطّح (displayName فوق)، مش {user:{...}}.
+      // الشرط القديم كان عمره ما بيتحقق، فالاسم كان بيتحفظ على السيرفر وبيفضل زي ما هو في التطبيق.
+      if (r is Map) Api.user = Map<String, dynamic>.from(r);
       if (mounted) setState(() {});
       await _load();
     } catch (e) {
@@ -425,7 +429,15 @@ class _ChatPageState extends State<ChatPage> {
       if (x == null) return;
       final bytes = await x.readAsBytes();
       setState(() { uploadPct = 0; note = ''; });
-      final r = await Api.upload('image', 'avatar.jpg', 'image/jpeg', bytes,
+      // صورة الموبايل ٥-٨ ميجا والحد ٤.٥ ميجا على Vercel، فكانت بترجع 413.
+      // بنصغّرها هنا الأول (٥١٢ بكسل) قبل ما تلمس الشبكة.
+      setState(() { uploadPct = 0; note = 'بضغط الصورة...'; });
+      final small = await _shrink(bytes, maxW: 512, quality: 82);
+      if (small.length > 900 * 1024) {
+        setState(() { uploadPct = null; note = 'الصورة كبيرة حتى بعد الضغط. جرّب صورة تانية.'; });
+        return;
+      }
+      final r = await Api.upload('image', 'avatar.jpg', 'image/jpeg', small,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
       final att = (r is Map && r['att'] is Map) ? Map<String, dynamic>.from(r['att']) : null;
       final id = att == null ? '' : '${att['id']}';
@@ -526,9 +538,12 @@ class _ChatPageState extends State<ChatPage> {
         );
     if (a.isEmpty) return fallback();
     if (RegExp(r'^a[1-8]$').hasMatch(a)) return fallback();
-    if (!a.startsWith('http://') && !a.startsWith('https://')) return fallback();
+    // السيرفر بيرجّع مسار نسبي موقّع (/api/files/..?e=&t=) — كان بيرجع حرف لأن
+    // الشرط بيطلب http، فالصورة كانت بتختفي بعد ما تتغير.
+    final full = a.startsWith('/') ? '${Api.base}$a' : a;
+    if (!full.startsWith('http://') && !full.startsWith('https://')) return fallback();
     return ClipOval(
-      child: Image.network(a, width: size, height: size, fit: BoxFit.cover,
+      child: Image.network(full, width: size, height: size, fit: BoxFit.cover,
           headers: Api.authHeaders,
           errorBuilder: (_, __, ___) => fallback(),
           loadingBuilder: (c, w, p) => p == null ? w : fallback()),
@@ -659,7 +674,7 @@ class _ChatPageState extends State<ChatPage> {
         backgroundColor: const Color(0xFF161616),
         middle: const Text('الدردشة'),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          CupertinoButton(padding: EdgeInsets.zero, onPressed: _pickAvatar, child: _avatarOf({'avatar': avatarUrl ?? '', 'name': '${Api.user?['name'] ?? ''}'}, 26)),
+          CupertinoButton(padding: EdgeInsets.zero, onPressed: widget.onProfile ?? _pickAvatar, child: _avatarOf({'avatar': avatarUrl ?? '', 'name': '${Api.user?['name'] ?? ''}'}, 26)),
           CupertinoButton(padding: EdgeInsets.zero, onPressed: _editProfile, child: const Icon(CupertinoIcons.person)),
           CupertinoButton(padding: EdgeInsets.zero, onPressed: _pickBg, child: const Icon(CupertinoIcons.photo)),
         ]),
