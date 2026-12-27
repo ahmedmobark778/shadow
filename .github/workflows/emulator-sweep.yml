@@ -21,7 +21,6 @@ jobs:
           cache: true
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
-        with: { python-version: '3.11' }
       - name: Download native libs (Xray AAR + hev tunnel)
         env:
           GH_TOKEN: ${{ github.token }}
