@@ -196,6 +196,19 @@ jobs:
             # ملف APK مقطوع بيدّي «الحزمة تبدو غير صالحة» على التليفون بعد التحميل
             unzip -t "$APK" > /tmp/ziptest.txt 2>&1 || { echo "الـ APK تالف (unzip -t فشل)"; tail -5 /tmp/ziptest.txt; exit 1; }
             tail -1 /tmp/ziptest.txt
+            # مفيش سيرفرات مجانية ولا أي يوزر/باسورد جوه الـ APK: أي حساب مكتوب في الكود
+            # بيتقرا من الملف التنفيذي بـ strings، والـ APK على مِرور عام. البناء اللي
+            # يرجّع أي واحد منهم لازم يفشل قبل الرفع، مش يتنشر وبعدين نتدارك.
+            rm -rf /tmp/apkx && mkdir -p /tmp/apkx
+            unzip -q "$APK" -d /tmp/apkx || { echo "فك الـ APK فشل"; exit 1; }
+            printf '%s\n' 09vpn.com u5007787846 pHWN5CB02bG6IR u2843280978 Shfaai8hqmw6 \
+              u1007856502 Shhf8sm8h15z u5091195117 Shiml1q5hiko > /tmp/creds.txt
+            if grep -r -F -f /tmp/creds.txt /tmp/apkx > /tmp/credhits.txt 2>&1; then
+              echo "لقيت بيانات سيرفرات جوه الـ APK — البناء مرفوض:"
+              head -20 /tmp/credhits.txt
+              exit 1
+            fi
+            echo "فحص البيانات: صفر نتيجة لـ 9 أنماط"
             cp "$APK" /tmp/shadow-tunnel.apk
             echo "الحارس عدّى: معماريتين + توقيع الريل + الحجم"
 
