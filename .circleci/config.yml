@@ -126,10 +126,9 @@ jobs:
             grep -q 'lib/armeabi-v7a/' /tmp/apklist.txt || { echo "armeabi-v7a مش موجود"; exit 1; }
             # التوقيع لازم يكون بمفتاح الريل، مش debug. البناء بيفضل يمشي لو المفتاح اتجاهل،
             # وده اللي حصل في 100005، فبنقفل الباب هنا بدل ما نكتشفه على تليفونه.
-            APKSIGNER=$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | tail -n1)
-            [ -n "$APKSIGNER" ] || { echo "مفيش apksigner في الـ SDK"; exit 1; }
-            GOT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
-            WANT=$(keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" | grep -m1 'SHA256:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+            GOT=$(python3 tools/apk_cert_sha256.py "$APK" | tr 'A-F' 'a-f')
+            keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" > /tmp/ks.txt
+            WANT=$(grep -m1 'SHA256:' /tmp/ks.txt | awk '{print $NF}' | tr 'A-F' 'a-f')
             echo "توقيع الـ APK: $GOT"
             echo "مفتاح الريل:   $WANT"
             [ -n "$GOT" ] && [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
