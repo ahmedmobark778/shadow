@@ -759,8 +759,22 @@ class _ConnectPageState extends State<ConnectPage> {
     return now.isBefore(today) ? today.subtract(const Duration(days: 1)) : today;
   }
 
+  // فحص واحد في المرة: initState بينده، وload() بينده كمان مع أول تحميل،
+  // فالاتنين كانوا بيقفزوا في نفس اللحظة وبيتبعتوا طلبين لنفس الحاجة.
+  bool _upChecking = false;
+
   Future<void> _checkUpdate({bool loud = false}) async {
     if (kBuild <= 0) return;
+    if (_upChecking) return;
+    _upChecking = true;
+    try {
+      await _checkUpdateInner(loud: loud);
+    } finally {
+      _upChecking = false;
+    }
+  }
+
+  Future<void> _checkUpdateInner({bool loud = false}) async {
     // الفحص مرة واحدة كل يوم الساعة ٧ الصبح بالتوقيت المحلي (طلب المستخدم).
     // لو التطبيق كان مقفول الساعة ٧، بيفحص أول ما يفتح بعدها — مرة واحدة في اليوم.
     // قبل كده كان كل ٢٤ ساعة من آخر فحص، والوقت كان بيتسجّل **قبل** الطلب، فأي فشل
