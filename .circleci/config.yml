@@ -112,8 +112,12 @@ jobs:
             source "$BASH_ENV"
             APK=app/build/app/outputs/flutter-apk/app-release.apk
             SZ=$(stat -c%s "$APK"); echo "الحجم: $SZ بايت"
-            unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "arm64 مش موجود"; exit 1; }
-            unzip -l "$APK" | grep -q 'lib/armeabi-v7a/' || { echo "armeabi-v7a مش موجود"; exit 1; }
+            # ملاحظة: خطوات CircleCI بتشتغل بـ bash -eo pipefail، وgrep -q بيقفل الأنبوب
+            # بعد أول تطابق فياخد unzip إشارة SIGPIPE (141) والخطوة تفشل غلط.
+            # فبنكتب القائمة في ملف الأول وبعدين ندوّر فيه.
+            unzip -l "$APK" > /tmp/apklist.txt
+            grep -q 'lib/arm64-v8a/' /tmp/apklist.txt || { echo "arm64 مش موجود"; exit 1; }
+            grep -q 'lib/armeabi-v7a/' /tmp/apklist.txt || { echo "armeabi-v7a مش موجود"; exit 1; }
             [ "$SZ" -le 85000000 ] || { echo "كبر عن الحد"; exit 1; }
             cp "$APK" /tmp/shadow-tunnel.apk
 
