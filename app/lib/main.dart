@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
 import 'servers.dart';
+import 'builtin_servers.dart';
 import 'logbook.dart';
 import 'site.dart';
 import 'chat.dart';
@@ -3041,9 +3042,35 @@ class ServersTab extends StatefulWidget { const ServersTab({super.key}); @overri
 class _ServersTabState extends State<ServersTab> {
   List items = [];
   bool loading = true;
+  // السيرفرات المدمجة المؤقتة اللي المستخدم أخفاها — بتتخزن محلياً، ومش بترجع تاني.
+  static const _kHiddenBuiltins = 'builtin_hidden';
+  Set<String> hiddenBuiltins = {};
 
   @override
-  void initState() { super.initState(); load(); }
+  void initState() { super.initState(); _loadHidden(); load(); }
+
+  Future<void> _loadHidden() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getStringList(_kHiddenBuiltins) ?? <String>[];
+      if (mounted) setState(() => hiddenBuiltins = raw.toSet());
+    } catch (_) {}
+  }
+
+  Future<void> _hideBuiltin(String id) async {
+    final next = {...hiddenBuiltins, id};
+    setState(() => hiddenBuiltins = next);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList(_kHiddenBuiltins, next.toList());
+    } catch (_) {}
+  }
+
+  /// المدمجة اللي لسه ما اتخفتش، بنفس شكل سيرفرات الباك-إند.
+  List<Map> get builtinRows => [
+        for (final b in kBuiltinServers)
+          if (!hiddenBuiltins.contains(b.id)) b.toMap(),
+      ];
 
   Future<void> load() async {
     try {
@@ -3207,34 +3234,42 @@ class _ServersTabState extends State<ServersTab> {
         if (loading) const Padding(padding: EdgeInsets.all(24), child: Center(child: CupertinoActivityIndicator())),
         if (!loading && items.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش سيرفرات — اضغط «+ سيرفر جديد»', style: TextStyle(color: CupertinoColors.systemGrey)))),
         CupertinoListSection.insetGrouped(children: [
-          for (final it in items.whereType<Map>())
+          for (final it in [...items.whereType<Map>(), ...builtinRows])
             Dismissible(
               key: ValueKey('${it['id']}'),
               direction: DismissDirection.endToStart,
               background: Container(color: kRed, alignment: Alignment.centerLeft, padding: const EdgeInsets.only(left: 20), child: const Icon(CupertinoIcons.delete, color: CupertinoColors.white)),
-              onDismissed: (_) async { await Api.del('/admin/servers/${it['id']}'); load(); },
+              onDismissed: (_) async {
+                // المدمجة مش على السيرفر، فالحذف معناه إخفاء محلي دائم — ومش بترجع تاني.
+                if (it['builtin'] == true) { await _hideBuiltin('${it['id']}'); return; }
+                await Api.del('/admin/servers/${it['id']}'); load();
+              },
               child: CupertinoListTile(
                 leading: Icon(it['enabled'] == false ? CupertinoIcons.bolt_slash_fill : CupertinoIcons.bolt_fill, color: it['enabled'] == false ? CupertinoColors.systemGrey : kGreen),
                 title: Text('${(it['name'] ?? '').toString().isEmpty ? it['host'] : it['name']}'),
-                subtitle: Text(ltr('${it['host']}:${it['port'] ?? 22}') + '  •  ${it['user'] ?? ''}  •  ${it['mode'] == 'direct' ? 'مباشر' : 'SSL'}',
+                subtitle: Text(ltr('${it['host']}:${it['port'] ?? 22}') + '  •  ${it['user'] ?? ''}  •  ${it['mode'] == 'direct' ? 'مباشر' : 'SSL'}' +
+                    (it['builtin'] == true ? '  •  مؤقت لحد ${it['expires'] ?? ''}' : ''),
                     style: const TextStyle(fontSize: 12)),
-                trailing: CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async {
-                  await Api.put('/admin/servers/${it['id']}', {'enabled': v});
-                  load();
-                }),
+                trailing: it['builtin'] == true
+                    ? const CupertinoListTileChevron()
+                    : CupertinoSwitch(value: it['enabled'] != false, onChanged: (v) async {
+                        await Api.put('/admin/servers/${it['id']}', {'enabled': v});
+                        load();
+                      }),
                 onTap: () async {
                   final a = await showCupertinoModalPopup<String>(context: context, builder: (d) => CupertinoActionSheet(
                     title: Text('${it['host']}'),
                     message: Text(ltr('${it['user'] ?? ''}@${it['host']}:${it['port'] ?? 22}')),
                     actions: [
                       CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'cfg'), child: const Text('تحويله لكونفج شغّال')),
-                      CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'edit'), child: const Text('تعديل اليوزر/الباسورد')),
-                      CupertinoActionSheetAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, 'del'), child: const Text('حذف')),
+                      if (it['builtin'] != true) CupertinoActionSheetAction(onPressed: () => Navigator.pop(d, 'edit'), child: const Text('تعديل اليوزر/الباسورد')),
+                      CupertinoActionSheetAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, it['builtin'] == true ? 'hide' : 'del'), child: Text(it['builtin'] == true ? 'إخفاؤه من القايمة' : 'حذف')),
                     ],
                     cancelButton: CupertinoActionSheetAction(onPressed: () => Navigator.pop(d), child: const Text('إلغاء')),
                   ));
                   if (a == 'cfg') await toConfig(it);
                   else if (a == 'edit') await edit(it);
+                  else if (a == 'hide') await _hideBuiltin('${it['id']}');
                   else if (a == 'del') { await Api.del('/admin/servers/${it['id']}'); load(); }
                 },
               ),
