@@ -65,6 +65,24 @@ jobs:
             ls -la native/libv2ray.aar native/jniLibs/*/libhev-socks5-tunnel.so
 
       - run:
+          name: توليد كلاس JNI من سورس hev (مطابق لجدول الدوال)
+          command: |
+            set -eo pipefail
+            # الكلاس لازم يكون فيه كل الدوال اللي المكتبة بتسجّلها (٤) وبنفس التوقيع.
+            # البديل اليدوي كان فيه ٣ واتنين بتوقيع غلط، فـ RegisterNatives فشل
+            # وJNI_OnLoad رجّع JNI_ERR. بنولّد من السورس نفسه، ومش محتاجين NDK لكده.
+            rm -rf /tmp/hevsrc && git clone --depth 1 https://github.com/heiher/hev-socks5-tunnel /tmp/hevsrc
+            rm -rf native/tproxy_gen
+            python3 tools/gen_tproxy.py /tmp/hevsrc native/tproxy_gen native/tproxy_class.txt
+            echo "الكلاس المولَّد: $(cat native/tproxy_class.txt)"
+            F=$(find native/tproxy_gen -name '*.java' | head -n1)
+            for m in TProxyStartService TProxyStopService TProxyIsRunning TProxyGetStats; do
+              grep -q "$m" "$F" || { echo "الكلاس المولَّد ناقص $m"; exit 1; }
+            done
+            grep -q 'boolean TProxyIsRunning' "$F" || { echo "توقيع TProxyIsRunning غلط"; exit 1; }
+            echo "الكلاس فيه الدوال الأربعة بتوقيعاتها"
+
+      - run:
           name: حارس مكتبة hev (الكلاس المطلوب = الكلاس اللي هنولّده)
           command: |
             set -eo pipefail

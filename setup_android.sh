@@ -41,8 +41,12 @@ package $TP_PKG;
 public class $TP_NAME {
     static { System.loadLibrary("hev-socks5-tunnel"); }
 
-    public static native void TProxyStartService(String configPath, int fd);
-    public static native void TProxyStopService();
+    // التوقيعات دي لازم تطابق جدول JNINativeMethod في src/hev-jni.c بالحرف،
+    // وإلا RegisterNatives بيفشل وJNI_OnLoad بيرجع JNI_ERR (اللي حصل في 250:
+    // TProxyIsRunning كانت ناقصة أصلاً، واتنين راجعين void بدل boolean).
+    public static native boolean TProxyStartService(String configPath, int fd);
+    public static native boolean TProxyStopService();
+    public static native boolean TProxyIsRunning();
     public static native long[] TProxyGetStats();
 }
 JV
