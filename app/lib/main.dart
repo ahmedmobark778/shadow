@@ -702,7 +702,7 @@ class _ConnectPageState extends State<ConnectPage> {
     _checkUpdate();   // فحص النسخة مع فتح التطبيق، مش مربوط بتحميل الملفات
     // بيفحص كل نص ساعة، بس مش بيحدّث فعلياً غير لو عدّت 6 ساعات من آخر تحديث
     auto = Timer.periodic(const Duration(minutes: 30), (_) { if (!busy) load(silent: true); });
-    syncTimer = Timer.periodic(const Duration(seconds: 3), (_) => _sync());
+    syncTimer = Timer.periodic(const Duration(seconds: 5), (_) => _sync());
     _checkNet();
     _loadWg();
     // كل ٣٠ ثانية: كان كل ١٠ ثواني، وكل فحص بيعمل طلبين حقيقيين على الشبكة —
@@ -921,6 +921,10 @@ class _ConnectPageState extends State<ConnectPage> {
   // المفتاح في الإعدادات كان موجود من زمان بس مفيش حاجة بتستخدمه: القطع كان
   // بيسيب الشاشة على «مش متصل» لحد ما المستخدم يدوس تاني.
   int _reconnectTries = 0;
+  // وقت الاتصال بيتحدّث كل ثانية — لكن مش بإعادة رسم الشاشة كلها.
+  // قبل كده كان setState كل ثانية على شاشة الاتصال كاملة، وده أوضح تهنيج
+  // على الأجهزة الضعيفة لأن المستخدم واقف يتفرج على العدّاد نفسه.
+  final ValueNotifier<int> _secs = ValueNotifier<int>(0);
   // آخر القطعيات: (السيرفر، مدة الجلسة، الوقت). بعد يوم استخدام عادي بتبيّن
   // أي سيرفرات بتقطع فعلاً، بدل التخمين.
   int _connectedAt = 0;
@@ -1293,7 +1297,7 @@ class _ConnectPageState extends State<ConnectPage> {
     connected = v; tick?.cancel(); netTimer?.cancel();
     if (v) {
       sw..reset()..start();
-      tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
+      tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) _secs.value = sw.elapsed.inSeconds; });
       ms = null; up = down = lastUp = lastDown = samples = 0; spUp = spDown = 0; statsOk = true;
       speedMbps = null; speedTesting = false;
       histDown.clear(); histUp.clear();
@@ -1718,7 +1722,9 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           )),
           const SizedBox(height: 22),
-          Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
+          ValueListenableBuilder<int>(
+            valueListenable: _secs,
+            builder: (_, __, ___) => Center(child: Text(busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey))),
           Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'نسختك: 3.0 (بناء $kBuild)' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
