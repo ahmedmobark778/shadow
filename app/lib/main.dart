@@ -10,7 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'l10n.dart';
 import 'linkparse.dart';
 import 'servers.dart';
-import 'builtin_servers.dart';
 import 'logbook.dart';
 import 'site.dart';
 import 'chat.dart';
@@ -3054,12 +3053,6 @@ class _ServersTabState extends State<ServersTab> {
     } catch (_) {}
   }
 
-  /// المدمجة اللي لسه ما اتخفتش، بنفس شكل سيرفرات الباك-إند.
-  List<Map> get builtinRows => [
-        for (final b in kBuiltinServers)
-          if (!hiddenBuiltins.contains(b.id)) b.toMap(),
-      ];
-
   Future<void> load() async {
     try {
       final r = await Api.get('/admin/servers');
@@ -3222,7 +3215,7 @@ class _ServersTabState extends State<ServersTab> {
         if (loading) const Padding(padding: EdgeInsets.all(24), child: Center(child: CupertinoActivityIndicator())),
         if (!loading && items.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Center(child: Text('مفيش سيرفرات — اضغط «+ سيرفر جديد»', style: TextStyle(color: CupertinoColors.systemGrey)))),
         CupertinoListSection.insetGrouped(children: [
-          for (final it in [...items.whereType<Map>(), ...builtinRows])
+          for (final it in items.whereType<Map>())
             Dismissible(
               key: ValueKey('${it['id']}'),
               direction: DismissDirection.endToStart,

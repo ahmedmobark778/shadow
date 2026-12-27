@@ -204,12 +204,20 @@ class _ChatPageState extends State<ChatPage> {
     if (playingId == id) { await player.stop(); if (mounted) setState(() => playingId = null); return; }
     try {
       await player.stop();
-      await player.play(UrlSource('${Api.base}/api/files/$id'));
+      await player.play(UrlSource(_fileUrl(att)));
       if (mounted) setState(() => playingId = id);
       player.onPlayerComplete.first.then((_) { if (mounted) setState(() => playingId = null); });
     } catch (e) {
       if (mounted) setState(() => note = 'مقدرتش أشغّل التسجيل: $e');
     }
+  }
+
+  /// رابط الملف: السيرفر بيرجّع `att['url']` موقّع وقصير العمر، والمشغّل/المتصفح
+  /// بيفتحوه من غير هيدر. لو الرد قديم ومفيهوش url بنرجع للرابط القديم بالتوكن.
+  String _fileUrl(Map att) {
+    final u = '${att['url'] ?? ''}';
+    if (u.isEmpty) return '${Api.base}/api/files/${att['id']}';
+    return u.startsWith('http') ? u : '${Api.base}$u';
   }
 
   /// زر +: صورة من المعرض → رفع → الرسالة بترجع من السيرفر وبتظهر على طول
@@ -419,11 +427,14 @@ class _ChatPageState extends State<ChatPage> {
       setState(() { uploadPct = 0; note = ''; });
       final r = await Api.upload('image', 'avatar.jpg', 'image/jpeg', bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
-      final id = (r is Map && r['att'] is Map) ? '${r['att']['id']}' : '';
+      final att = (r is Map && r['att'] is Map) ? Map<String, dynamic>.from(r['att']) : null;
+      final id = att == null ? '' : '${att['id']}';
       if (id.isEmpty) throw 'مفيش رد من السيرفر';
-      final url = '${Api.base}/api/files/$id';
-      await Api.put('/profile', {'avatar': url});
-      if (mounted) setState(() { uploadPct = null; avatarUrl = url; });
+      // بنخزّن المسار العادي على البروفايل، والسيرفر بيدّي رابط موقّع كل مرة بيرجّع
+      // بيانات المستخدم — كده الصورة مش بتقف عن الشغل بعد ساعات.
+      await Api.put('/profile', {'avatar': '/api/files/$id'});
+      final shown = _fileUrl(att!);
+      if (mounted) setState(() { uploadPct = null; avatarUrl = shown; });
       await _load();
     } catch (e) {
       if (mounted) setState(() { uploadPct = null; note = 'مقدرتش أغير الصورة: $e'; });
@@ -581,7 +592,7 @@ class _ChatPageState extends State<ChatPage> {
                   if (att != null && '${att['kind']}' == 'file' && '${att['mime'] ?? ''}'.startsWith('video/'))
                     CupertinoButton(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      onPressed: () => launchUrl(Uri.parse('${Api.base}/api/files/${att['id']}'), mode: LaunchMode.externalApplication),
+                      onPressed: () => launchUrl(Uri.parse(_fileUrl(att)), mode: LaunchMode.externalApplication),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
                         const Icon(CupertinoIcons.play_rectangle_fill, size: 28),
                         const SizedBox(width: 6),
