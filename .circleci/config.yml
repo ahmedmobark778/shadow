@@ -97,6 +97,11 @@ jobs:
             printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" > "$HOME/.gradle/gradle.properties"
             printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" >> android/gradle.properties
             export GRADLE_OPTS="-Dorg.gradle.jvmargs=$JVMARGS"
+            # التوقيع بمفتاح الريل: setup_android.sh بيوصّل signingConfigs بس لو KS_PATH موجود.
+            # من غير السطرين دول Gradle بيوقّع بمفتاح debug من غير ما يقول، وده بيكسر كل تحديث.
+            export KS_PATH="$CIRCLE_WORKING_DIRECTORY/signing/shadow-release.jks"
+            [ -s "$KS_PATH" ] || { echo "مفتاح التوقيع مش موجود في $KS_PATH"; exit 1; }
+            [ -n "$KS_PASS" ] || { echo "KS_PASS مش مضبوط في إعدادات المشروع"; exit 1; }
             flutter pub get
             flutter build apk --release --target-platform android-arm64,android-arm \
               --build-name=3.0 --build-number="$BUILD_NUM" \
@@ -119,6 +124,15 @@ jobs:
             unzip -l "$APK" > /tmp/apklist.txt
             grep -q 'lib/arm64-v8a/' /tmp/apklist.txt || { echo "arm64 مش موجود"; exit 1; }
             grep -q 'lib/armeabi-v7a/' /tmp/apklist.txt || { echo "armeabi-v7a مش موجود"; exit 1; }
+            # التوقيع لازم يكون بمفتاح الريل، مش debug. البناء بيفضل يمشي لو المفتاح اتجاهل،
+            # وده اللي حصل في 100005، فبنقفل الباب هنا بدل ما نكتشفه على تليفونه.
+            APKSIGNER=$(ls -1 "$ANDROID_SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | tail -n1)
+            [ -n "$APKSIGNER" ] || { echo "مفيش apksigner في الـ SDK"; exit 1; }
+            GOT=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+            WANT=$(keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" | grep -m1 'SHA256:' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+            echo "توقيع الـ APK: $GOT"
+            echo "مفتاح الريل:   $WANT"
+            [ -n "$GOT" ] && [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
             [ "$SZ" -le 85000000 ] || { echo "كبر عن الحد"; exit 1; }
             cp "$APK" /tmp/shadow-tunnel.apk
 
