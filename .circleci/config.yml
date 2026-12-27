@@ -126,6 +126,10 @@ jobs:
             # للمستخدم ومحدش بيلاحظه غير لما يفتح الشاشة (زي شاشة البروفايل في 247).
             export PATH="$HOME/flutter/bin:$PATH"
             cd app
+            # setup_android.sh بيعمل flutter create لو مجلد android مش موجود،
+            # وده بيرجّع قالب test/widget_test.dart الافتراضي اللي بيعمل import لـ MyApp
+            # مش موجود عندنا — فالاختبار بيفشل على حاجة مش بتاعتنا.
+            rm -f test/widget_test.dart
             flutter test --reporter expanded
 
       - run:
