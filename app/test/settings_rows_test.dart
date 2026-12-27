@@ -37,7 +37,7 @@ void main() {
   const rowPages = <String>[
     'NoticesPage',
     'CarriersPage',
-    'SshmaxPage',
+    'SitePage',
   ];
 
   test('كل صفحة مربوطة بصف في الإعدادات مستخدمة فعلاً', () {

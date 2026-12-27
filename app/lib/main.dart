@@ -1105,15 +1105,17 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _log(String level, String msg) => Logbook.add(level, 'connect', msg);
 
   /// فتح الموقع جوه التطبيق وسحب حساب منه، وبعدها اتصال مباشر بيه.
-  Future<void> _pullFromSite() async {
+  Future<void> _pullFromSite({String url = 'https://sshs8.com/ssh-dropbear/', String label = 'من الموقع'}) async {
     if (busy) { toast(context, 'في محاولة اتصال شغالة. استنى تخلص أو الغيها الأول.'); return; }
-    // نفس الشاشة اللي كانت شغالة قبل كده بالحرف: متصفح الموقع وزر «سحب الحساب»
-    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SitePage()));
+    // نفس الشاشة اللي كانت شغالة قبل كده بالحرف: متصفح الموقع وزر «سحب الحساب».
+    // SSHMax بقى بيمشي من هنا كمان، بدل ما يعمل طلبات مخفية في الخلفية:
+    // المستخدم بيفتح الموقع ويتعامل معاه زي أي زيارة، والتطبيق بيقرا الحساب من الصفحة.
+    final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => SitePage(startUrl: url)));
     if (acc == null || !mounted) return;
-    await _log('info', 'حساب من الموقع: ${acc.host} / ${acc.user}');
+    await _log('info', 'حساب من $label: ${acc.host} / ${acc.user}');
     final gen = ++connGen;
-    setState(() { busy = true; stage = 'الاتصال بالسيرفر من الموقع...'; });
-    final err = await _tryConnect({'name': 'من الموقع', 'link': acc.link}, acc.link, 'من الموقع', gen);
+    setState(() { busy = true; stage = 'الاتصال بالسيرفر من $label...'; });
+    final err = await _tryConnect({'name': label, 'link': acc.link}, acc.link, label, gen);
     if (!mounted || gen != connGen) return;
     if (err == null || err == '__SIM__') {
       await _onConnected();
@@ -1647,23 +1649,10 @@ class _ConnectPageState extends State<ConnectPage> {
             if (!kLite && Api.isAdmin) CupertinoListTile(
               leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
               title: const Text('سيرفرات SSHMax — مزوّد تاني'),
-              subtitle: const Text('نفس الفكرة: دوس «إنشاء» والتطبيق يعمل الحساب ويتوصل بيه (حسابات ٧ أيام)'),
+              subtitle: const Text('بيفتح موقع SSHMax جوه التطبيق زي أي زيارة: اعمل الحساب بنفسك واضغط «سحب الحساب»'),
               trailing: const CupertinoListTileChevron(),
-              onTap: () async {
-                final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => const SshmaxPage()));
-                if (acc == null || !mounted) return;
-                await _log('info', 'حساب SSHMax: ${acc.host} / ${acc.user}');
-                final gen = ++connGen;
-                setState(() { busy = true; stage = 'الاتصال بسيرفر SSHMax...'; });
-                final err = await _tryConnect({'name': 'SSHMax', 'link': acc.link}, acc.link, 'SSHMax', gen);
-                if (!mounted || gen != connGen) return;
-                if (err == null || err == '__SIM__') {
-                  await _onConnected();
-                } else if (err != '__CANCELLED__') {
-                  toast(context, err);
-                }
-                if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
-              },
+              // نفس مسار الموقع التاني بالظبط — مفيش طلبات مخفية ولا توكن كابتشا في الخلفية
+              onTap: () => _pullFromSite(url: 'https://sshmax.net/ssh-stunnel', label: 'SSHMax'),
             ),
             CupertinoListTile(
               leading: const Icon(CupertinoIcons.arrow_2_circlepath, color: kAccent),
