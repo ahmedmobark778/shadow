@@ -17,7 +17,6 @@ import 'chat.dart';
 import 'ai_review.dart';
 import 'repair.dart';
 import 'sshs8.dart';
-import 'sshmax.dart';
 import 'wg.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_selector/file_selector.dart';
