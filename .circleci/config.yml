@@ -101,6 +101,16 @@ jobs:
             bash setup_android.sh
 
       - run:
+          name: اختبارات (flutter test)
+          command: |
+            set -eo pipefail
+            # نفس البوابة اللي بنشغّلها محلياً. من غيرها، استثناء في بناء شاشة بيوصل
+            # للمستخدم ومحدش بيلاحظه غير لما يفتح الشاشة (زي شاشة البروفايل في 247).
+            export PATH="$HOME/flutter/bin:$PATH"
+            cd app
+            flutter test --reporter expanded
+
+      - run:
           name: flutter build apk (release، المعماريتين)
           command: |
             set -e
@@ -154,6 +164,16 @@ jobs:
             [ -n "$WANT" ] || { echo "مفيش بصمة في مخرجات keytool"; head -10 /tmp/ks.txt; exit 1; }
             [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
             [ "$SZ" -le 85000000 ] || { echo "كبر عن الحد"; exit 1; }
+            # بايثون المدمج جزء من التطبيق مش رفاهية: من غيره مفيش تشغيل سكربتات.
+            PY=$(grep -c 'assets/chaquopy/' /tmp/apklist.txt || true)
+            echo "ملفات chaquopy: ${PY:-0}"
+            [ "${PY:-0}" -gt 0 ] || { echo "بايثون المدمج مش جوه الـ APK (assets/chaquopy فاضي)"; exit 1; }
+            for a in arm64-v8a armeabi-v7a; do
+              grep -q "lib/$a/libpython3.11.so" /tmp/apklist.txt || { echo "libpython3.11.so مش موجود في $a"; exit 1; }
+            done
+            # ملف APK مقطوع بيدّي «الحزمة تبدو غير صالحة» على التليفون بعد التحميل
+            unzip -t "$APK" > /tmp/ziptest.txt 2>&1 || { echo "الـ APK تالف (unzip -t فشل)"; tail -5 /tmp/ziptest.txt; exit 1; }
+            tail -1 /tmp/ziptest.txt
             cp "$APK" /tmp/shadow-tunnel.apk
             echo "الحارس عدّى: معماريتين + توقيع الريل + الحجم"
 
