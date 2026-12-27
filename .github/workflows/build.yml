@@ -499,37 +499,9 @@ jobs:
           gh release view "$T" -R "$MIRROR_REPO" >/dev/null 2>&1 || \
             gh release create "$T" -R "$MIRROR_REPO" --title "Shadow Tunnel APK (build $RUN)" \
               --notes "Public download mirror for the Shadow Tunnel APK. Binary only: no source code here." >/dev/null 2>&1 || true
-          # قبل ما نستبدل الملف: نقرا عدّاد التحميل بتاع النسخة اللي رايحة تتشال
-          # ونسجّله في ملف في الريبو الخاص، عشان الرقم يفضل بعد الاستبدال.
-          # لو القراءة فشلت لأي سبب: مفيش سطر — مش صفر. صفر كاذب أسوأ من فراغ.
-          OUT_BUILD=$(gh api "repos/$MIRROR_REPO/releases/tags/$T" --jq '.name' 2>/dev/null | grep -oE '[0-9]+' | tail -1 || true)
-          OUT_COUNT=$(gh api "repos/$MIRROR_REPO/releases/tags/$T" --jq '.assets[0].download_count' 2>/dev/null || true)
-          if [ -n "${OUT_BUILD:-}" ] && [ -n "${OUT_COUNT:-}" ]; then
-            python3 - "$OUT_BUILD" "$OUT_COUNT" "${{ github.repository }}" <<'PYEOF' || echo "::warning::مقدرتش أسجّل عدّاد التحميل"
-import json, os, sys, base64, urllib.request, datetime
-build, count, repo = sys.argv[1], sys.argv[2], sys.argv[3]
-tok = os.environ['GH_TOKEN']
-path = 'installs.jsonl'
-url = f'https://api.github.com/repos/{repo}/contents/{path}'
-def req(method, url, data=None):
-    r = urllib.request.Request(url, method=method, data=json.dumps(data).encode() if data else None,
-        headers={'Authorization': f'token {tok}', 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'})
-    return json.load(urllib.request.urlopen(r))
-try:
-    cur = req('GET', url); sha = cur['sha']
-    body = base64.b64decode(cur['content']).decode()
-except Exception:
-    sha, body = None, ''
-line = json.dumps({'build': int(build), 'installs': int(count),
-    'at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}) + '\n'
-data = {'message': f'installs for build {build}', 'content': base64.b64encode((body + line).encode()).decode(), 'branch': 'main'}
-if sha: data['sha'] = sha
-req('PUT', url, data)
-print('recorded', line.strip())
-PYEOF
-          else
-            echo "::warning::مفيش عدّاد سابق (أول بناء أو الريلز لسه ما اتعملش) — مش هنسجّل صفر"
-          fi
+          # قبل الاستبدال: نسجّل عدّاد تحميل النسخة اللي رايحة تتشال (تقريبي، بيتأخر دقايق)
+          MIRROR_REPO="$MIRROR_REPO" PRIVATE_REPO="${{ github.repository }}" TAG="$T" \
+            python3 .github/scripts/record-installs.py || echo "::warning::تسجيل العدّاد ما اشتغلش"
           ok=""
           for i in 1 2 3; do
             if gh release upload "$T" shadow-tunnel.apk -R "$MIRROR_REPO" --clobber; then ok=1; break; fi
