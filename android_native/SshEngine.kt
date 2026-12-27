@@ -44,13 +44,21 @@ class SshEngine(
     private val tunnelDns: Boolean = true,
     // حل الاسم من الشبكة الحقيقية (مش من النفق). التطبيق نفسه جوه النفق، فمحلّل النظام
     // بيرجّع عنوان وهمي من 198.18.0.0/15، والاتصال بعنوان وهمي بيفضل معلّق.
-    private val resolveReal: ((String) -> String?)? = null
+    private val resolveReal: ((String) -> String?)? = null,
+    // عنوان الباك-إند بتاعنا: الوجهة دي عمرها ما تتركن. ركن الباك-إند بعد فشلين كان
+    // بيعمل انقطاع من صنع التطبيق: الدردشة والدخول ورفع اللوج بيقعوا ٥ دقايق.
+    private val ownHost: String = "shadow-backend-ten.vercel.app"
 ) {
     companion object {
         const val SOCKS_PORT = 10808
         // مهل ثابتة: من غيرها سيرفر بيفتح TCP وبيسكت كان بيخلّي المصافحة (TLS/SSH) معلّقة للأبد
         private const val CONNECT_TIMEOUT_MS = 12000
         private const val HANDSHAKE_TIMEOUT_MS = 12000
+        // فشلين كانوا قليلين: أي تعتيم شبكة لحظي كان بيركن وجهة شغالة ٥ دقايق. بقى ٤ فشول
+        // وباك-أوف (٢ ← ٤ ← ٨ ← ١٠ دقايق كحد أقصى) بدل حيطة ثابتة.
+        private const val PARK_AFTER = 4
+        private fun parkMs(fails: Int): Long =
+            minOf(120_000L shl (fails - PARK_AFTER).coerceIn(0, 3), 600_000L)
         // سياق TLS واحد: إعادة استخدامه بتخلي الجلسة تتعاد (session resumption) بدل مصافحة كاملة كل محاولة
         private val sslCtx: SSLContext by lazy {
             val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
@@ -222,6 +230,10 @@ class SshEngine(
     @Volatile private var reqCount = 0
     @Volatile private var okCount = 0
     @Volatile private var failCount = 0
+    // «مركون» و«زحمة» مش فشل: كانوا بيتحسبوا مع الفشل فالرقم اللي المستخدم بيحكم بيه غلط
+    @Volatile private var parkedCount = 0
+    @Volatile private var busyCount = 0
+    private var ownIps: Set<String>? = null
     @Volatile private var lastFail = ""
     // هوست فشل مرتين: بنركّنه ٥ دقايق بدل ما كل طلب جديد يستنى ١٢ ثانية على قناة مش هتفتح.
     private val parkedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -280,8 +292,19 @@ class SshEngine(
         else -> "رد السيرفر بكود $code"
     }
 
+    /// الوجهة دي بتاعتنا؟ الباك-إند عمره ما يتركن: ركنه بيقطع الدردشة والدخول ورفع
+    /// اللوج، والشاشة بتقول «فشل» على حاجة إحنا رفضناها.
+    private fun isOwnTarget(host: String, target: String): Boolean {
+        val h = host.lowercase()
+        if (h == ownHost.lowercase() || h.endsWith(".vercel.app")) return true
+        val ips = ownIps ?: try {
+            java.net.InetAddress.getAllByName(ownHost).map { it.hostAddress ?: "" }.toSet()
+        } catch (_: Throwable) { emptySet<String>() }.also { ownIps = it }
+        return target in ips
+    }
+
     fun diag(): String =
-        "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount" +
+        "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount • مركون: $parkedCount • زحمة: $busyCount" +
             // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
             "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
@@ -1043,14 +1066,18 @@ class SshEngine(
             if (tunnelDns && atyp == 3) resolveViaTunnel(s, host)?.let { target = it }
 
             val parkKey = "$target:$port"
-            val parkedAt = parkedHosts[parkKey] ?: 0L
-            if (parkedAt > 0L) {
-                if (System.currentTimeMillis() - parkedAt < 5 * 60 * 1000L) {
-                    failCount++
-                    lastFail = "$parkKey ← مركون مؤقتاً (فشل مرتين)"
-                    reply(co, 5); c.close(); return
+            val ownTarget = isOwnTarget(host, target)
+            if (!ownTarget) {
+                val parkedAt = parkedHosts[parkKey] ?: 0L
+                if (parkedAt > 0L) {
+                    if (System.currentTimeMillis() - parkedAt < parkMs(hostFails[parkKey] ?: PARK_AFTER)) {
+                        // ده مش فشل نفق: إحنا اللي رفضنا نحاول. عدّاده لوحده ومش بيرفع رقم الفشل.
+                        parkedCount++
+                        lastFail = "$parkKey ← مركون (مش فشل) — هيرجع لوحده"
+                        reply(co, 5); c.close(); return
+                    }
+                    parkedHosts.remove(parkKey); hostFails.remove(parkKey)
                 }
-                parkedHosts.remove(parkKey); hostFails.remove(parkKey)
             }
             val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
             ch.setHost(target); ch.setPort(port)
@@ -1063,7 +1090,7 @@ class SshEngine(
             pending.incrementAndGet()
             if (!openGate.tryAcquire(20, TimeUnit.SECONDS)) {
                 pending.decrementAndGet()
-                failCount++; lastFail = "$host:$port ← زحمة: طلبات كتير مستنية السيرفر"
+                busyCount++; lastFail = "$host:$port ← زحمة: طلبات كتير مستنية السيرفر (مش فشل)"
                 reply(co, 5); c.close(); return
             }
             try { ch.connect(12000) } catch (e: Throwable) {
@@ -1072,7 +1099,7 @@ class SshEngine(
                 failCount++; lastFail = "$host:$port ← ${why(code)}"
                 val _n = (hostFails[parkKey] ?: 0) + 1
                 hostFails[parkKey] = _n
-                if (_n >= 2) parkedHosts[parkKey] = System.currentTimeMillis()
+                if (!ownTarget && _n >= PARK_AFTER) parkedHosts[parkKey] = System.currentTimeMillis()
                 reply(co, 5); c.close(); return
             } finally { openGate.release() }
             pending.decrementAndGet()
