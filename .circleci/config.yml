@@ -112,28 +112,31 @@ jobs:
               --dart-define=API_BASE=
 
       - run:
-          name: حارس (المعماريتين + الحجم)
+          name: حارس (المعماريتين + التوقيع + الحجم)
           command: |
-            set -e
+            set -eo pipefail
             source "$BASH_ENV"
             APK=app/build/app/outputs/flutter-apk/app-release.apk
+            KS_PATH="$CIRCLE_WORKING_DIRECTORY/signing/shadow-release.jks"
             SZ=$(stat -c%s "$APK"); echo "الحجم: $SZ بايت"
-            # ملاحظة: خطوات CircleCI بتشتغل بـ bash -eo pipefail، وgrep -q بيقفل الأنبوب
-            # بعد أول تطابق فياخد unzip إشارة SIGPIPE (141) والخطوة تفشل غلط.
-            # فبنكتب القائمة في ملف الأول وبعدين ندوّر فيه.
-            unzip -l "$APK" > /tmp/apklist.txt
-            grep -q 'lib/arm64-v8a/' /tmp/apklist.txt || { echo "arm64 مش موجود"; exit 1; }
-            grep -q 'lib/armeabi-v7a/' /tmp/apklist.txt || { echo "armeabi-v7a مش موجود"; exit 1; }
-            # التوقيع لازم يكون بمفتاح الريل، مش debug. البناء بيفضل يمشي لو المفتاح اتجاهل،
-            # وده اللي حصل في 100005، فبنقفل الباب هنا بدل ما نكتشفه على تليفونه.
-            GOT=$(python3 tools/apk_cert_sha256.py "$APK" | tr 'A-F' 'a-f')
-            keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" > /tmp/ks.txt
-            WANT=$(grep -m1 'SHA256:' /tmp/ks.txt | awk '{print $NF}' | tr 'A-F' 'a-f')
+            unzip -l "$APK" > /tmp/apklist.txt || { echo "unzip فشل على الـ APK"; exit 1; }
+            A64=$(grep -c 'lib/arm64-v8a/' /tmp/apklist.txt || true)
+            V7=$(grep -c 'lib/armeabi-v7a/' /tmp/apklist.txt || true)
+            echo "ملفات arm64: ${A64:-0} / ملفات v7a: ${V7:-0}"
+            [ "${A64:-0}" -gt 0 ] || { echo "arm64 مش موجود"; exit 1; }
+            [ "${V7:-0}" -gt 0 ] || { echo "armeabi-v7a مش موجود"; exit 1; }
+            GOT=$(python3 tools/apk_cert_sha256.py "$APK" 2>&1 | tr 'A-F' 'a-f') || { echo "البارسر فشل: $GOT"; exit 1; }
             echo "توقيع الـ APK: $GOT"
+            if ! keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" > /tmp/ks.txt 2>&1; then
+              echo "keytool فشل على $KS_PATH"; head -5 /tmp/ks.txt; exit 1
+            fi
+            WANT=$(grep -m1 'SHA256:' /tmp/ks.txt | awk '{print $NF}' | tr 'A-F' 'a-f' || true)
             echo "مفتاح الريل:   $WANT"
-            [ -n "$GOT" ] && [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
+            [ -n "$WANT" ] || { echo "مفيش بصمة في مخرجات keytool"; head -10 /tmp/ks.txt; exit 1; }
+            [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
             [ "$SZ" -le 85000000 ] || { echo "كبر عن الحد"; exit 1; }
             cp "$APK" /tmp/shadow-tunnel.apk
+            echo "الحارس عدّى: معماريتين + توقيع الريل + الحجم"
 
       - store_artifacts:
           path: /tmp/shadow-tunnel.apk
