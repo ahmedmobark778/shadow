@@ -15,7 +15,7 @@ jobs:
   build-apk:
     docker:
       - image: cimg/android:2024.11   # فيه Android SDK + NDK + JDK 17
-    resource_class: medium            # 2 vCPU / 4 GB
+    resource_class: large             # 4 vCPU / 8 GB — Chaquopy بيحتاج أكتر من 4GB
     steps:
       - checkout
 
@@ -82,7 +82,7 @@ jobs:
             rm -rf "$CIRCLE_WORKING_DIRECTORY/symbols" && mkdir -p "$CIRCLE_WORKING_DIRECTORY/symbols"
             # الـ box بتاع CircleCI 4GB، والـ Gradle daemon كان بيقوم بـ 8GB فيتقتل.
             # بنثبّت الذاكرة هنا صراحةً (user-level + project-level) قبل أي build.
-            JVMARGS="-Xmx2560m -XX:MaxMetaspaceSize=768m"
+            JVMARGS="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
             mkdir -p "$HOME/.gradle"
             printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" > "$HOME/.gradle/gradle.properties"
             printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" >> android/gradle.properties
