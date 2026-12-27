@@ -102,6 +102,7 @@ jobs:
               --build-name=3.0 --build-number="$BUILD_NUM" \
               --obfuscate --split-debug-info="$CIRCLE_WORKING_DIRECTORY/symbols" \
               --dart-define=BUILD="$BUILD_NUM" \
+              --dart-define=DISPLAY_BUILD="$((239 + CIRCLE_BUILD_NUM))" \
               --dart-define=LITE_BUILD=false \
               --dart-define=API_BASE=
 

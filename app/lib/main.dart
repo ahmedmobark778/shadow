@@ -31,6 +31,11 @@ const kRed = Color(0xFFFF453A);
 /// رقم البناء (بيتحدد من الـ CI بـ --dart-define=BUILD=N). بيستخدم لفحص وجود نسخة أحدث.
 const int kBuild = int.fromEnvironment('BUILD', defaultValue: 0);
 
+/// الرقم اللي بيتعرض للمستخدم. الـ CI بيبعت 239+N عشان يفضل متسلسل مع 239 القديمة،
+/// بينما kBuild بيفضل 100000+N عشان يطابق versionCode ومقارنة التحديث مع السيرفر.
+const int kDisplayBuild = int.fromEnvironment('DISPLAY_BUILD', defaultValue: 0);
+const int kShownBuild = kDisplayBuild > 0 ? kDisplayBuild : kBuild;
+
 final GlobalKey<NavigatorState> rootNav = GlobalKey<NavigatorState>();
 
 void main() async {
@@ -1782,7 +1787,7 @@ class _ConnectPageState extends State<ConnectPage> {
               ),
             ),
           ),
-          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kBuild > 0 ? 'بناء $kBuild' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
+          Padding(padding: const EdgeInsets.only(top: 4), child: Center(child: Text(kShownBuild > 0 ? 'بناء $kShownBuild' : 'نسخة تجريبية', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (connected && diag.isNotEmpty && Api.isAdmin)
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
@@ -4802,7 +4807,7 @@ class _PrefsExtrasState extends State<PrefsExtras> {
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.info, color: kAccent),
             title: const Text('الإصدار'),
-            additionalInfo: Text(kBuild > 0 ? 'بناء $kBuild' : 'نسخة تجريبية'),
+            additionalInfo: Text(kShownBuild > 0 ? 'بناء $kShownBuild' : 'نسخة تجريبية'),
           ),
           CupertinoListTile(
             leading: const Icon(CupertinoIcons.share, color: kAccent),
