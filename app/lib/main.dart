@@ -1410,27 +1410,57 @@ class _ConnectPageState extends State<ConnectPage> {
   // في Xray التطبيق مستثنى من النفق، فأي طلب من جوّه التطبيق بيقيس الشبكة مش النفق — منعملوش.
   String _activeLink = '';
 
+  // آخر قراءة لعداد النفق وقت الفحص — بنقارن بيها عشان الحكم يبقى على الترافيك الحقيقي
+  int _liveBytesAt = 0;
+  // أكتر من هدف: هدف واحد محجوب على شبكة معيّنة كان بيخلي نفق شغال يبان ميّت.
+  // النجاح من أي واحد منهم معناه إن الترافيك بيعدّي.
+  static const _probeHosts = <String>[
+    'https://www.gstatic.com/generate_204',
+    'https://cp.cloudflare.com/generate_204',
+    'https://connectivitycheck.gstatic.com/generate_204',
+  ];
+
   /// فحص حياة: أصغر طلب ممكن للسيرفر من جوه النفق. نجاحه معناه إن الترافيك فعلاً بيعدّي.
+  Future<bool> _probeOnce() async {
+    for (final u in _probeHosts) {
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await c.getUrl(Uri.parse(u));
+        final res = await req.close().timeout(const Duration(seconds: 8));
+        await res.drain<void>();
+        if (res.statusCode >= 200 && res.statusCode < 400) return true;
+      } catch (_) {
+        // جرّب الهدف اللي بعده
+      } finally {
+        c.close(force: true);
+      }
+    }
+    return false;
+  }
+
   Future<void> _liveness() async {
     // في Xray التطبيق نفسه مستثنى من النفق، فقياسه مش بيقول حاجة عن النفق
     if (!connected || !_activeLink.startsWith('ssh://')) { _deadChecks = 0; return; }
-    try {
-      // هدف محايد (٢٠٤ فاضي): لو سيرفرنا هو اللي واقع مش معناه إن النفق بايظ
-      final c = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-      final req = await c.getUrl(Uri.parse('https://www.gstatic.com/generate_204'));
-      final res = await req.close().timeout(const Duration(seconds: 8));
-      await res.drain<void>();
-      c.close(force: true);
-      if (res.statusCode < 200 || res.statusCode >= 400) throw StateError('status ${res.statusCode}');
+    final movedSince = (up + down) - _liveBytesAt;
+    _liveBytesAt = up + down;
+    if (await _probeOnce()) {
       if (!mounted) return;
       if (_deadChecks != 0 || tunnelDead) setState(() { _deadChecks = 0; tunnelDead = false; });
-    } catch (_) {
-      _deadChecks++;
-      if (!mounted) return;
-      if (_deadChecks >= 3 && !tunnelDead) {
-        setState(() => tunnelDead = true);
-        Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة)');
-      }
+      return;
+    }
+    // فشل الفحص مش معناه إن النفق بايظ: الأهداف ممكن تكون محجوبة على الشبكة دي،
+    // أو الـ DNS بيرجع متأخر. لو النفق بيحرّك بايتات فعلاً في نفس الفترة، الترافيك
+    // بيعدّي — والحكم لازم يقول كده. الشريط الأحمر لما الفحص يفشل ومفيش بايت بيتحرك.
+    if (movedSince > 16 * 1024) {
+      _deadChecks = 0;
+      if (tunnelDead && mounted) setState(() => tunnelDead = false);
+      return;
+    }
+    _deadChecks++;
+    if (!mounted) return;
+    if (_deadChecks >= 3 && !tunnelDead) {
+      setState(() => tunnelDead = true);
+      Logbook.add('error', 'vpn', 'النفق شغال بس مفيش ترافيك بيعدّي (٣ فحوصات فاشلة ومفيش بايت اتحرك)');
     }
   }
 
