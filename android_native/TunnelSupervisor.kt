@@ -49,7 +49,9 @@ class TunnelSupervisor(
     /** فشل فحص ورا بعض قبل ما نقرر إن النفق مات. */
     private val failLimit: Int = DEFAULT_FAIL_LIMIT,
     /** أقصى محاولات استرجاع ورا بعض قبل ما نعلن DOWN. */
-    private val maxRecovery: Int = DEFAULT_MAX_RECOVERY
+    private val maxRecovery: Int = DEFAULT_MAX_RECOVERY,
+    /** المحرك لسه عايش؟ لو الجلسة نفسها اتقفلت بنقولها فورًا بدل ما نستنى السكوت. */
+    private val isAlive: () -> Boolean = { true }
 ) {
 
     enum class State { IDLE, CONNECTING, UP, RECOVERING, DOWN, STOPPING }
@@ -115,6 +117,13 @@ class TunnelSupervisor(
                     enterRecovery()
                     recoveries = 1
                     continue
+                }
+                // الجلسة اتقفلت من برّه (السيرفر قفلها أو الشبكة): ده مش «سكوت».
+                // لو استنينا مهلة السكوت كان السبب بيضيع والنفق بيبان كأنه معلّق.
+                if (!isAlive()) {
+                    val why = reasonText()
+                    note("جلسة SSH اتقفلت من برّه" + (if (why.isBlank()) "" else " • $why"))
+                    enterRecovery(); recoveries = 1; continue
                 }
                 if (idleMs() < silenceMs) { fails = 0; continue }
                 if (healthCheck(probeBudgetMs)) { fails = 0; continue }

@@ -529,7 +529,8 @@ class ShadowVpnService : VpnService() {
             onTick = { diag = try { ssh?.diag() ?: diag } catch (_: Throwable) { diag } },
             reasonText = {
                 try { ssh?.diag()?.lineSequence()?.take(2)?.joinToString(" • ") ?: "" } catch (_: Throwable) { "" }
-            }
+            },
+            isAlive = { try { ssh?.isAlive() == true } catch (_: Throwable) { true } }
         ).also { it.attach() }
     }
 
