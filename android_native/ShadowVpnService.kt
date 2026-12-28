@@ -428,11 +428,6 @@ class ShadowVpnService : VpnService() {
             stage = "متصل"
             holdWake()
             starting = false
-        // إلغاء حقيقي: رقم جديد بيخلّي أي ثريد محاولة قديم يخرج من نفسه، والمحرك المعلّق
-        // بيتقفل بدل ما يفضل بيحاول في الخلفية.
-        attempt++
-        try { pendingEng?.stop() } catch (_: Throwable) {}
-        pendingEng = null
             if (isSsh) startSupervisor()
         } catch (e: Throwable) {
             if (mine != attempt) return   // اتلغت: مش خطأ نعرضه للمستخدم
@@ -577,6 +572,11 @@ class ShadowVpnService : VpnService() {
         sup = null
         running = false
         starting = false
+        // إلغاء حقيقي: رقم جديد بيخلّي أي ثريد محاولة قديم يخرج من نفسه، والمحرك المعلّق
+        // بيتقفل بدل ما يفضل بيحاول في الخلفية.
+        attempt++
+        try { pendingEng?.stop() } catch (_: Throwable) {}
+        pendingEng = null
         // آخر تشخيص بيفضل محفوظ قبل ما نفضي الحالي: التطبيق بيقراه وقت القطع
         // فيكتب العدّادات في سطر «انقطع الاتصال».
         // الشرط مهم: stopAll بتتنادى أكتر من مرة (onRevoke، onTaskRemoved، onDestroy)،
