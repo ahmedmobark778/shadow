@@ -117,6 +117,7 @@ const clientIp = req => {
 };
 const limiter = (max, windowMs) => (req, res, next) => {
   const k = req.path + '|' + clientIp(req), n = Date.now(), e = _hits.get(k);
+  if (!e && _hits.size > 20000) _hits.clear();
   if (!e || n > e.t) { _hits.set(k, { t: n + windowMs, c: 1 }); return next(); }
   if (++e.c > max) return res.status(429).json({ error: 'too_many_requests' });
   next();
@@ -588,7 +589,7 @@ app.post('/api/auth/login', async (req, res) => {
 const auth = (req, res, next) => {
   try {
     const t = (req.headers.authorization || '').replace('Bearer ', '');
-    const payload = jwt.verify(t, JWT_SECRET);
+    const payload = jwt.verify(t, JWT_SECRET, { algorithms: ['HS256'] });
     let u = db.users.find(x => x.id === payload.id);
     // السيرفر اتعمله restart والداتا ضاعت؟ التوكن سليم، نرجّع المستخدم من بياناته بدل ما نطلب تحقق تاني
     if (!u && payload.tg) {
