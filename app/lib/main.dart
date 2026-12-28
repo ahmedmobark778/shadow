@@ -1130,6 +1130,20 @@ class _ConnectPageState extends State<ConnectPage> {
       await PulledStore.put(PulledStore.fromSite(acc, site: label));
       if (mounted) toast(context, 'الحساب اتحفظ في «حساباتي المسحوبة»');
     } catch (_) {}
+    // حساب طلب على 80: بنحفظه وبنقوله السبب بدل ما ندخل اتصال هيموت عند «إرسال الطلب».
+    // الاتصال مش بيبدأ لوحده هنا — القرار له هو بعد ما يشوف السبب.
+    if (acc.payloadOn80 && mounted) {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (d) => CupertinoAlertDialog(
+          title: const Text('الحساب ده مش هينفع'),
+          content: Text('${acc.host}:${acc.port}\n\n${SiteAccount.cfNote}'),
+          actions: [CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d), child: const Text('تمام'))],
+        ),
+      );
+      await _log('error', 'حساب طلب على 80 من $label (${acc.host}) — مش هيعدي Cloudflare');
+      return;
+    }
     final gen = ++connGen;
     setState(() { busy = true; stage = 'الاتصال بالسيرفر من $label...'; });
     final err = await _tryConnect({'name': label, 'link': acc.link}, acc.link, label, gen);
@@ -1763,7 +1777,8 @@ Future<String> cloudflareBlockReason(Map c) async {
             ),
             CupertinoListTile(
               title: const Text('سيرفرات SSHMax — مزوّد تاني'),
-              subtitle: const Text('بيفتح موقع SSHMax جوه التطبيق زي أي زيارة: اعمل الحساب بنفسك واضغط «سحب الحساب»'),
+              subtitle: const Text('بيفتح SSHMax جوه التطبيق: اختار قسم STunnel (SSL/TLS على 443) — '
+                  'قسم Websocket بيطلع طلب على 80 ومش بيعدي Cloudflare'),
               trailing: const CupertinoListTileChevron(),
               // نفس مسار الموقع التاني بالظبط — مفيش طلبات مخفية ولا توكن كابتشا في الخلفية
               onTap: () => _pullFromSite(url: 'https://sshmax.net/ssh-stunnel', label: 'SSHMax'),

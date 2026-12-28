@@ -256,6 +256,13 @@ class _PulledPageState extends State<PulledPage> {
                             ]),
                             const SizedBox(height: 4),
                             Text(a.ageLine, style: TextStyle(fontSize: 11, color: old ? kRedC : CupertinoColors.systemGrey)),
+                            // الحساب ده طلب على 80: بنقولها في الصف نفسه قبل ما يدوس «اتصل»،
+                            // بدل ما يكتشفها من رسالة فشل بعد المحاولة.
+                            if (a.port == 80 || a.link.contains('mode=payload')) ...[
+                              const SizedBox(height: 4),
+                              const Text('طلب على بورت 80 — مش هيعدي Cloudflare. محتاج حساب SSL/TLS على 443.',
+                                  style: TextStyle(fontSize: 11, color: kRedC)),
+                            ],
                             const SizedBox(height: 8),
                             Row(children: [
                               CupertinoButton(

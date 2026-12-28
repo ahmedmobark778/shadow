@@ -42,6 +42,16 @@ class SiteAccount {
     return bits.join(' • ');
   }
 
+  /// حساب طلب (Payload) على بورت 80: بيمشي HTTP خام، فلو السيرفر راكب Cloudflare
+  /// الطلب بيموت عند «إرسال الطلب». الحساب الصح للـ Cloudflare هو SSL/TLS على 443.
+  bool get payloadOn80 => kind == 'ws' || port == 80;
+
+  /// التحذير اللي بيتقال قبل الاتصال بحساب طلب على 80.
+  static const String cfNote =
+      'ده حساب طلب (Payload) على بورت 80. Cloudflare بترد HTTP على 80 ومش بتمرر نفق SSH خام، '
+      'فالطلب بيموت عند مرحلة «إرسال الطلب» مهما جرّبت. '
+      'ارجع للقسم اللي فيه SSL/TLS (STunnel) واسحب حساب على 443.';
+
   /// سطر بيقول للمستخدم هو ساحب أنهي نوع، عشان يمسك الغلط قبل ما يتصل.
   String get typeLabel {
     final n = section == 'websocket' ? 'SSH Websocket'
@@ -111,6 +121,10 @@ class _SitePageState extends State<SitePage> {
           } catch (_) {}
         },
       ));
+    if (widget.startUrl.toLowerCase().contains('sshmax')) {
+      _note = 'اختار قسم STunnel (SSL/TLS على 443) — قسم Websocket بيطلع حساب طلب على 80 '
+          'ومش بيعدي Cloudflare.';
+    }
     _freshLoad();
   }
 
@@ -226,7 +240,9 @@ class _SitePageState extends State<SitePage> {
           ? (notSsh
               ? 'دي صفحة قسم مش SSH — التطبيق بيسحب حسابات SSH بس (Websocket / Dropbear / STunnel / Tunnel).'
               : 'الصفحة دي مفيهاش حساب — لو دي صفحة أنواع أو دول، افتح صفحة الحساب اللي فيها اسم المستخدم والباسورد، وبعدين اضغط سحب الحساب.')
-          : 'النوع: ${acc.typeLabel} — أكد البيانات قبل الاتصال.';
+          : acc.payloadOn80
+              ? 'النوع: ${acc.typeLabel} — ${SiteAccount.cfNote}'
+              : 'النوع: ${acc.typeLabel} — أكد البيانات قبل الاتصال.';
     });
     if (acc == null) return;
     await _edit(acc);
@@ -300,21 +316,30 @@ class _SitePageState extends State<SitePage> {
       if (m != null) user = m.group(0)!;
     }
     if (user.isEmpty && pass.isEmpty) return null;
-    // البورت: اللي مكتوب في الصفحة هو الصح، وإلا حسب النوع (Websocket 80 و SSL 443)
-    var port = ws ? 80 : 443;
-    // سطر قصير زي «Port: 80» هو الأدق (مقالات الموقع فيها كلام كتير عن البورتات)
+    // البورت: اللي مكتوب في الصفحة هو الصح، وإلا حسب النوع (Websocket 80 و SSL 443).
+    // لو الصفحة فيها الاتنين، بناخد 443 (SSL/TLS) قبل 80: حساب الطلب على 80
+    // مش بيعدي Cloudflare، وحساب 443 هو اللي بيشتغل. الترتيب ده مقصود.
+    final ports = <int>{};
+    // سطر قصير زي «Port: 443» هو الأدق (مقالات الموقع فيها كلام كتير عن البورتات)
     for (final l in lines) {
-      if (l.length > 30) continue;
-      final m = RegExp(r'^(?:ssh\s*|ws\s*)?port\s*[:=\-]?\s*(\d{2,5})$', caseSensitive: false).firstMatch(l);
-      if (m != null) { port = int.parse(m.group(1)!); break; }
+      if (l.length > 40) continue;
+      final m = RegExp(r'port\s*[:=\-]?\s*(\d{2,5})', caseSensitive: false).firstMatch(l);
+      if (m != null) ports.add(int.parse(m.group(1)!));
     }
-    if (port == (ws ? 80 : 443)) {
-      final pm = RegExp(r'\bport\b[^0-9]{0,8}(\d{2,5})', caseSensitive: false).firstMatch(raw);
-      if (pm != null) port = int.parse(pm.group(1)!);
+    // مفيش لابل واضح: بنبص على «port» في نص الصفحة كلها كاحتياط
+    if (ports.isEmpty) {
+      for (final m in RegExp(r'\bport\b[^0-9]{0,8}(\d{2,5})', caseSensitive: false).allMatches(raw)) {
+        ports.add(int.parse(m.group(1)!));
+      }
     }
+    final int port = ports.contains(443)
+        ? 443
+        : (ports.isNotEmpty ? ports.first : (ws ? 80 : 443));
+    // النوع بيتبع البورت المختار مش اسم القسم: 443 = SSL/TLS، 80 = طلب (payload)
+    final String kind = port == 80 ? 'ws' : 'ssl';
     // مفيش اختراع باسورد من اليوزر: اللي مش موجود في الصفحة بيفضل فاضي والمستخدم يكتبه
     final made = DateTime.now();
-    return SiteAccount(host: host, user: user, pass: pass, port: port, kind: ws ? 'ws' : 'ssl',
+    return SiteAccount(host: host, user: user, pass: pass, port: port, kind: kind,
         section: section, createdAt: made,
         expiresAt: _expiryOf(raw) ?? made.add(const Duration(days: 4)));
   }
@@ -334,6 +359,18 @@ class _SitePageState extends State<SitePage> {
           const SizedBox(height: 4),
           Text('النوع: ${a.typeLabel}',
               style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+          if (a.payloadOn80) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: CupertinoColors.systemRed.withOpacity(.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Text(SiteAccount.cfNote,
+                  style: TextStyle(fontSize: 11, color: CupertinoColors.systemRed)),
+            ),
+          ],
           const SizedBox(height: 12),
           _box(host, 'السيرفر (IP أو الاسم)'),
           const SizedBox(height: 8),
