@@ -853,7 +853,8 @@ async function buildVenv() {
 // بيinstall جوه الـ venv، ولو الـ venv مش متاح بيحاول في مساحة المستخدم مع --break-system-packages
 async function pipInstall(pkgs) {
   const v = await ensureVenv();
-  const base = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-input'];
+  // --only-binary:all: = مفيش بناء من السورس، يعني مفيش كود بيتنفّذ وقت التثبيت
+  const base = ['-m', 'pip', 'install', '-q', '--disable-pip-version-check', '--no-input', '--no-cache-dir', '--only-binary=:all:'];
   const args = v.degraded ? [...base, '--user', '--break-system-packages', ...pkgs] : [...base, ...pkgs];
   const r = await runCmd(v.py, args, PY_PIP_TIMEOUT);
   return { ok: r.code === 0, out: String(r.out || '').split('\n').slice(-3).join(' | '), py: v.py };
