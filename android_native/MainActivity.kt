@@ -71,7 +71,11 @@ class MainActivity : FlutterActivity() {
                         "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop),
                         // آخر تشخيص قبل القطع: الخدمة بتحفظه في stopAll قبل ما تفضي diag،
                         // فسطر «انقطع الاتصال» بيطلع بعدّاداته بدل فاضي
-                        "lastDiag" to (if (wg) "" else ShadowVpnService.lastDiag)))
+                        "lastDiag" to (if (wg) "" else ShadowVpnService.lastDiag),
+                        // نتيجة الفحص الحقيقي من جوّه النفق. null = مش معروف (وضع مش بيسمح
+                        // بالفحص) — والفرق بينها وبين true مهم للشاشة.
+                        "tunOk" to (if (wg) null else ShadowVpnService.tunOk),
+                        "tunProbe" to (if (wg) "" else ShadowVpnService.tunProbe)))
                 }
                 // حالة الشبكة الحقيقية للشريط اللي فوق: مفيش تخمين، كلها من ConnectivityManager
                 "netInfo" -> result.success(netInfo())

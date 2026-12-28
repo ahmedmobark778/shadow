@@ -58,6 +58,11 @@ class ShadowVpnService : VpnService() {
         // عدّاد محاولات الاتصال: بيتزوّد مع كل ACTION_START، و`begin` بيستناه يتغيّر
         // بدل ما يعتبر `running` بتاع نفق قديم نجاح للمحاولة الجديدة.
         @Volatile var startSeq: Int = 0
+    // نتيجة آخر فحص حقيقي من جوّه النفق: null = مش معروف (وضع مش بيسمح بالفحص)،
+    // true = بايتات عدّت من النفق ورجعت، false = الخدمة شغالة والترافيك مش بيعدّي.
+    // الحالة اللي الشاشة بتعرضها لازم تيجي من هنا، مش من `running` لوحدها.
+    @Volatile var tunOk: Boolean? = null
+    @Volatile var tunProbe: String = ""
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -297,6 +302,8 @@ class ShadowVpnService : VpnService() {
     // قبل كده stopAll كانت بتقفل الـ tun والخدمة، والثريد اللي بيعمل connect بيكمّل شغله،
     // يطلّع tun جديد ويحط running = true — يعني المستخدم داس إلغاء والتطبيق يقول «متصل».
     @Volatile private var attempt = 0
+    @Volatile private var probeOn = false
+    @Volatile private var probeFails = 0
     @Volatile private var pendingEng: SshEngine? = null
 
     private fun start(link: String, mine: Int) {
@@ -429,6 +436,10 @@ class ShadowVpnService : VpnService() {
             holdWake()
             starting = false
             if (isSsh) startSupervisor()
+            // فحص الترافيك من جوّه النفق: من غير كده «متصل» معناها «الخدمة شغالة» بس.
+            if (!isSsh) tunProbe = "وضع Xray — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
+            else if (picked.isNotEmpty()) tunProbe = "وضع تطبيقات مختارة — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
+            startTunProbe(isSsh && picked.isEmpty())
         } catch (e: Throwable) {
             if (mine != attempt) return   // اتلغت: مش خطأ نعرضه للمستخدم
             Log.e("ShadowVpn", "start failed", e)
@@ -488,6 +499,50 @@ class ShadowVpnService : VpnService() {
         ssh = null
         pendingEng = null
         return false
+    }
+
+    /// فحص حقيقي للمسار كله: السوكيت هنا **مش محمي**، فبيعدّي من الـ tun ← hev ←
+    /// السوكس المحلي ← قناة SSH. نجاحه معناه إن بايتات خرجت ورجعت، مش إن قناة اتفتحت.
+    private fun probeOnce(): Boolean {
+        return try {
+            val ip = java.net.InetAddress.getByName("connectivitycheck.gstatic.com").hostAddress ?: return false
+            val s = java.net.Socket()
+            try {
+                s.connect(java.net.InetSocketAddress(ip, 80), 6000)
+                s.soTimeout = 6000
+                val o = s.getOutputStream()
+                o.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray())
+                o.flush()
+                val buf = ByteArray(64)
+                val n = s.getInputStream().read(buf)
+                n > 0 && String(buf, 0, n, Charsets.ISO_8859_1).lineSequence().firstOrNull()?.contains("204") == true
+            } finally { try { s.close() } catch (_: Throwable) {} }
+        } catch (_: Throwable) { false }
+    }
+
+    private fun startTunProbe(canProbe: Boolean) {
+        probeOn = false
+        tunOk = null
+        probeFails = 0
+        if (!canProbe) return
+        probeOn = true
+        Thread {
+            // مهلة صغيرة الأول: hev لسه بيقوم، والفشل في أول ثانية مش دليل على حاجة
+            try { Thread.sleep(2500) } catch (_: InterruptedException) {}
+            while (probeOn) {
+                val ok = probeOnce()
+                if (ok) {
+                    probeFails = 0
+                    tunOk = true
+                    tunProbe = "بايتات عدّت من النفق ورجعت"
+                } else {
+                    probeFails++
+                    // فشلتين ورا بعض = مش رفرفة: النفق شغال والترافيك مش بيعدّي
+                    if (probeFails >= 2) { tunOk = false; tunProbe = "مفيش بايت عدّى من النفق في آخر فحصين" }
+                }
+                try { Thread.sleep(if (tunOk == false) 10_000L else 25_000L) } catch (_: InterruptedException) {}
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     // wake lock: من غير كده الأندرويد بينيم الجهاز والنفق بيموت في الخلفية (دوز/سكرين مقفول)
@@ -577,6 +632,9 @@ class ShadowVpnService : VpnService() {
         attempt++
         try { pendingEng?.stop() } catch (_: Throwable) {}
         pendingEng = null
+        probeOn = false
+        tunOk = null
+        tunProbe = ""
         // آخر تشخيص بيفضل محفوظ قبل ما نفضي الحالي: التطبيق بيقراه وقت القطع
         // فيكتب العدّادات في سطر «انقطع الاتصال».
         // الشرط مهم: stopAll بتتنادى أكتر من مرة (onRevoke، onTaskRemoved، onDestroy)،
