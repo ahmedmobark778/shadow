@@ -807,9 +807,16 @@ const busyUser = new Set();      // تشغيل واحد لكل مستخدم في
 // بنعمل بيئة افتراضية خاصة بالسيرفر مرة واحدة، والسكريبتات بتشتغل جواها.
 let venvInfo = { py: PY_BIN, degraded: false, err: '' };
 let venvP = null;
+// env نضيف لأي عملية pip/venv: التوكنات وأسرار السيرفر ما بتوصلش لحاجات بتتنزّل من النت
+const SAFE_ENV = {
+  PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+  HOME: process.env.HOME || '/tmp', TMPDIR: os.tmpdir(),
+  LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+  PIP_ROOT_USER_ACTION: 'ignore', PIP_DISABLE_PIP_VERSION_CHECK: '1', PIP_NO_INPUT: '1',
+};
 const runCmd = (bin, args, timeout) => new Promise(resolve => {
   let out = '', ch;
-  try { ch = spawn(bin, args, { env: { ...process.env, PIP_ROOT_USER_ACTION: 'ignore' }, stdio: ['ignore', 'pipe', 'pipe'] }); }
+  try { ch = spawn(bin, args, { env: SAFE_ENV, stdio: ['ignore', 'pipe', 'pipe'] }); }
   catch (e) { return resolve({ code: -1, out: e.message }); }
   const t = setTimeout(() => { try { ch.kill('SIGKILL'); } catch (_) {} }, timeout);
   const add = b => { if (out.length < 4000) out += b.toString('utf8'); };
