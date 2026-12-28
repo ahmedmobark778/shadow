@@ -87,6 +87,7 @@ class ShadowVpnService : VpnService() {
             ACTION_START -> {
                 startFg()
                 lastDrop = ""   // محاولة جديدة = سطر انقطاع فاضي (كان بيفضل من المحاولة اللي قبلها)
+                lastDiag = ""   // ونفس الحاجة لآخر تشخيص: محاولة جديدة مش بتحمل عدّادات اللي قبلها
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
                 if (starting) return START_NOT_STICKY   // محاولة شغالة بالفعل: منبدأش واحدة فوقها
                 if (running) {
@@ -546,7 +547,10 @@ class ShadowVpnService : VpnService() {
         starting = false
         // آخر تشخيص بيفضل محفوظ قبل ما نفضي الحالي: التطبيق بيقراه وقت القطع
         // فيكتب العدّادات في سطر «انقطع الاتصال».
-        lastDiag = diag
+        // الشرط مهم: stopAll بتتنادى أكتر من مرة (onRevoke، onTaskRemoved، onDestroy)،
+        // والنداء التاني كان بيكتب سلسلة فاضية فوق آخر تشخيص حقيقي — فالعدّادات كانت
+        // بتضيع بالظبط في اللحظة اللي محتاجينها فيها.
+        if (diag.isNotEmpty()) lastDiag = diag
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         dropWake()
