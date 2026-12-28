@@ -376,37 +376,33 @@ class SshEngine(
     }
 
     /**
-     * بيجرّب يفتح قناة تمرير حقيقية لوجهات معروفة. نجاح فتح القناة بيثبت إن السيرفر بيمرّر ويتصل بره.
-     * بيرجّع false لو السيرفر ما ردّش أو رفض (والسبب بيتسجّل في selfTest).
-     */
-    /**
-     * فحص تمرير سريع ومحدود بزمن ([budgetMs]).
+     * فحص تمرير حقيقي: بيفتح قناة `direct-tcpip` لوجهتين معروفين، وأول قناة تفتح = السيرفر بيمرّر.
      *
-     * ليه اتغيّر: الفحص القديم كان بيفتح 3 وجهات ورا بعض (لغاية 21 ثانية)، وأي فشل فيه كان
-     * بيوقّع اتصال سليم ويودّينا لمحاولة تانية. أغلب سيرفرات SSH المجانية بتحجب 1.1.1.1،
-     * فالمحصّلة كانت "بطء + فشل" في حالة السيرفر شغال.
-     *
-     * القاعدة الجديدة:
-     * - القناة اتفتحت → السيرفر بيمرّر.
-     * - رفض صريح (exitStatus = 1 = administratively prohibited) → مفيش تمرير فعلاً.
-     * - مهلة أو أي خطأ تاني → منعتبرهاش فشل (نكمّل، والفحص الحقيقي بيتعمل في الخلفية).
+     * الباج اللي كان هنا: الشرط كان `code != 1`، والـ `exitStatus` مش بيتحط أصلاً على قناة
+     * `direct-tcpip` (بييجي من رسالة exit-status بتاعة قنوات الجلسة)، فبيرجع -1 في كل الحالات —
+     * والمهلة كذلك. يعني الفحص كان بيرجّع true مهما حصل، حتى للسيرفر اللي بيسلّم SSH ومش بيمرّر
+     * ولا بايت. ده كان بيخلي التطبيق يقول «متصل» وهو مش موصّل حاجة. دلوقتي أي استثناء = فشل.
      */
-    fun selfTestBlocking(budgetMs: Int = 2500): Boolean {
+    fun selfTestBlocking(budgetMs: Int = 8000): Boolean {
         val s = session ?: return false
-        var ch: ChannelDirectTCPIP? = null
-        return try {
-            ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            ch.setHost("1.1.1.1"); ch.setPort(443)
-            ch.connect(budgetMs)
-            selfTest = "ناجح (السيرفر بيمرّر الترافيك)"
-            true
-        } catch (e: Throwable) {
-            val code = try { ch?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
-            selfTest = if (code == 1) "فشل: ${why(1)}" else "مش متأكد (الفحص ما ردّش في ${budgetMs}ms) — النفق شغال"
-            code != 1
-        } finally {
-            try { ch?.disconnect() } catch (_: Throwable) {}
+        var reason = "مفيش رد من السيرفر"
+        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 80, "www.google.com" to 443)) {
+            var ch: ChannelDirectTCPIP? = null
+            try {
+                ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+                ch.setHost(h); ch.setPort(p)
+                ch.connect(budgetMs)
+                selfTest = "ناجح (السيرفر بيمرّر الترافيك)"
+                return true
+            } catch (e: Throwable) {
+                val code = try { ch?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
+                reason = why(code)
+            } finally {
+                try { ch?.disconnect() } catch (_: Throwable) {}
+            }
         }
+        selfTest = "فشل: $reason"
+        return false
     }
 
     /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */
