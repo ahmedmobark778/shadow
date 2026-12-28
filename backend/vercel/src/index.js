@@ -888,6 +888,14 @@ app.post('/api/scripts/:id/run', auth, adminOnly, (req, res) => {
   const id = uid();
   try { fs.writeFileSync(file, String(sc.code || '')); }
   catch (e) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} return res.status(500).json({ error: 'write: ' + e.message }); }
+  // السكريبت بيشتغل كـ nobody لما السيرفر root: ما يقدرش يقرا .env ولا يعدّل كود السيرفر
+  let dropTo = null;
+  try {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      fs.chmodSync(dir, 0o777); fs.chmodSync(file, 0o644);
+      dropTo = { uid: 65534, gid: 65534 };
+    }
+  } catch (_) {}
   // باينف نضيف: من غير JWT_SECRET ولا توكن البوت ولا أي سر تاني
   const env = {
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: dir, TMPDIR: dir,
@@ -920,7 +928,7 @@ app.post('/api/scripts/:id/run', auth, adminOnly, (req, res) => {
     attempt++;
     const mark = r.text.length;   // عشان ندوّر على خطأ المكتبة في محاولة الحالية بس
     let ch;
-    try { ch = spawn(py, ['-u', file], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { ch = spawn(py, ['-u', file], { cwd: dir, env, ...(dropTo || {}), stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { r.text += '\n[فشل تشغيل بايثون: ' + e.message + ']\n'; finish(-1); return; }
     r.proc = ch;
     ch.stdout.on('data', push);
