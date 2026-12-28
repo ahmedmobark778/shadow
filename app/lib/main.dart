@@ -31,6 +31,9 @@ import 'package:share_plus/share_plus.dart';
 const kAccent = Color(0xFF0A84FF);
 const kGreen = Color(0xFF30D158);
 const kRed = Color(0xFFFF453A);
+// حالة ثالثة غير «متصل» وغير «غير متصل»: النفق شغال بس مش قادرين نثبت إن الترافيك
+// بيعدّي (وضع تطبيقات مختارة أو Xray). ليها لونها وكلامها عشان تبان من نظرة.
+const kAmber = Color(0xFFFF9F0A);
 
 /// رقم البناء (بيتحدد من الـ CI بـ --dart-define=BUILD=N). بيستخدم لفحص وجود نسخة أحدث.
 const int kBuild = int.fromEnvironment('BUILD', defaultValue: 0);
@@ -914,6 +917,9 @@ class _ConnectPageState extends State<ConnectPage> {
       // سبب آخر قطع بيتحط جوّه التشخيص نفسه، فالمستخدم يشوفه على الشاشة
       // من غير ما يفتح السجل — ده اللي بيقول لنا النفق مات ولا التطبيق هو اللي قفل.
       final dropWhy = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
+      final tOk = (r is Map) ? r['tunOk'] : null;
+      final tTxt = (r is Map && r['tunProbe'] != null) ? '${r['tunProbe']}' : '';
+      if (mounted && (tOk != tunOk || tTxt != tunProbe)) setState(() { tunOk = tOk is bool ? tOk : null; tunProbe = tTxt; });
       final base = (r is Map && running) ? '${r['diag'] ?? ''}' : '';
       final d = base + (dropWhy.isEmpty ? '' : '\nآخر قطع: $dropWhy');
       if (mounted && d != diag) setState(() => diag = d);
@@ -1578,8 +1584,28 @@ Future<String> cloudflareBlockReason(Map c) async {
   int _deadChecks = 0;
   String _lastStatsSig = '';
   bool tunnelDead = false;
+  // نتيجة الفحص الحقيقي من جوّه النفق: null = مش معروف، true = بايتات عدّت ورجعت،
+  // false = النفق شغال والترافيك مش بيعدّي.
+  bool? tunOk;
+  String tunProbe = '';
   // سبب آخر فشل اتصال — سطر واحد بسيط للمستخدم العادي (التشخيص الكامل يفضل للأدمن)
   String lastErrLine = '';
+
+  /// كلام الحالة: «متصل» مش بتتقال غير لما الفحص الحقيقي يثبت إن بايتات عدّت.
+  /// tunOk == false معناها النفق شغال والترافيك واقف، وnull معناها مش قادرين نثبت.
+  String get _stateText {
+    if (!connected) return 'غير متصل';
+    if (tunOk == false) return 'النفق شغال — الترافيك مش بيعدّي';
+    if (tunOk == null) return 'متصل — مش متأكد إن الترافيك بيعدّي';
+    return tr('متصل');
+  }
+
+  Color get _stateColor {
+    if (!connected) return CupertinoColors.systemGrey;
+    if (tunOk == false) return kRed;
+    if (tunOk == null) return kAmber;
+    return kGreen;
+  }
 
   /// أول سطرين من رسالة الفشل: المرحلة اللي وقف عندها، وبعدها السبب نفسه.
   /// `split('\n').first` كان بياخد «وقف عند مرحلة: «...»» بس — عنوان من غير حكاية.
@@ -1999,13 +2025,15 @@ Future<String> cloudflareBlockReason(Map c) async {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
-                    color: kGreen.withOpacity(.12),
+                    color: _stateColor.withOpacity(.12),
                     borderRadius: BorderRadius.circular(22),
-                    border: Border.all(color: kGreen.withOpacity(.45))),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(CupertinoIcons.checkmark_shield_fill, size: 16, color: kGreen),
-                  SizedBox(width: 6),
-                  Text('متصل', style: TextStyle(fontSize: 13, color: kGreen, fontWeight: FontWeight.w600)),
+                    border: Border.all(color: _stateColor.withOpacity(.45))),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(tunOk == true ? CupertinoIcons.checkmark_shield_fill : CupertinoIcons.exclamationmark_shield_fill,
+                      size: 16, color: _stateColor),
+                  const SizedBox(width: 6),
+                  Text(tunOk == true ? 'متصل' : (tunOk == false ? 'مفيش ترافيك' : 'مش متأكد'),
+                      style: TextStyle(fontSize: 13, color: _stateColor, fontWeight: FontWeight.w600)),
                 ]),
               ),
               const SizedBox(width: 8),
@@ -2047,9 +2075,10 @@ Future<String> cloudflareBlockReason(Map c) async {
             valueListenable: _secs,
             builder: (_, __, ___) => Center(
               child: Text(
-                busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage) : (connected ? '${tr('متصل')}  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
+                busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage)
+                    : (connected ? '$_stateText  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: connected ? kGreen : CupertinoColors.systemGrey),
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: busy ? (connected ? kGreen : CupertinoColors.systemGrey) : _stateColor),
               ),
             ),
           ),
@@ -2061,6 +2090,13 @@ Future<String> cloudflareBlockReason(Map c) async {
           // سبب الفشل بيتعرض لما مش متصل. قبل كده كان جوه `if (connected)` ومعاه شرط
           // `!connected` — الشرطين ما يتحققوش مع بعض أبداً، فالسطر كان كود ميت: المستخدم
           // ما كانش يشوف غير توست بيعدّي، والشاشة ترجع «غير متصل» من غير أي سبب.
+          // سبب الحالة الثالثة: بيقول الوضع اللي منعنا نتأكد (تطبيقات مختارة / Xray)
+          if (connected && tunOk != true && tunProbe.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              child: Text(tunProbe, textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: tunOk == false ? kRed : kAmber)),
+            ),
           if (lastErrLine.isNotEmpty && !connected && !busy)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
