@@ -1727,7 +1727,30 @@ Future<String> cloudflareBlockReason(Map c) async {
               leading: const Icon(CupertinoIcons.tray_full, color: kAccent),
               title: const Text('حساباتي المسحوبة (محفوظة على الجهاز)'),
               subtitle: const Text('اللي سحبته من sshs8 وSSHMax — اتصل، امسح، أو اسحب نسخة جديدة مكان القديمة'),
-              onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PulledPage(onConnect: (a) async {
+              onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PulledPage(
+                onTest: (a) async {
+                  // نفس مسار التشخيص اللي بيستخدمه الإصلاح: بيرجع مرحلة مرحلة،
+                  // فالمستخدم يعرف السيرفر هو المشكلة ولا التطبيق.
+                  try {
+                    final r = await _ConnectPageState.ch
+                        .invokeMethod('diagnose', {'link': a.link})
+                        .timeout(const Duration(seconds: 120));
+                    final m = r is Map ? r : const {};
+                    final stages = (m['stages'] is List) ? (m['stages'] as List) : const [];
+                    if (stages.isEmpty) return 'مفيش نتيجة من الفحص.';
+                    final b = <String>[];
+                    for (final st in stages) {
+                      if (st is Map) {
+                        final ms = st['ms'] is int ? st['ms'] as int : 0;
+                        b.add('${st['name']} ${st['ok'] == true ? '✓' : '✗'}${ms > 0 ? ' ${ms}ms' : ''}');
+                      }
+                    }
+                    return b.join('\n');
+                  } catch (e) {
+                    return 'الاختبار ما كملش: $e';
+                  }
+                },
+                onConnect: (a) async {
                 Navigator.of(context).pop();
                 final gen = ++connGen;
                 setState(() { busy = true; stage = 'الاتصال بـ ${a.host}...'; });

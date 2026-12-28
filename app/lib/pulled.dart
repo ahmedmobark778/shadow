@@ -147,8 +147,10 @@ class PulledStore {
 
 /// شاشة «حساباتي المسحوبة» — قايمة محلية، منفصلة تماماً عن سيرفرات الباك-إند.
 class PulledPage extends StatefulWidget {
-  const PulledPage({super.key, required this.onConnect});
+  const PulledPage({super.key, required this.onConnect, this.onTest});
   final void Function(PulledAccount a) onConnect;
+  /// اختبار السيرفر من جوّه التطبيق: بيرجّع نص المراحل. null = مفيش اختبار.
+  final Future<String> Function(PulledAccount a)? onTest;
 
   @override
   State<PulledPage> createState() => _PulledPageState();
@@ -184,6 +186,29 @@ class _PulledPageState extends State<PulledPage> {
     if (ok != true) return;
     final l = await PulledStore.remove(a.id);
     if (mounted) setState(() => items = l);
+  }
+
+  bool _testing = false;
+
+  Future<void> _test(PulledAccount a) async {
+    if (_testing) return;
+    setState(() => _testing = true);
+    String text;
+    try {
+      text = await widget.onTest!(a);
+    } catch (e) {
+      text = 'الاختبار وقع: $e';
+    }
+    if (!mounted) return;
+    setState(() => _testing = false);
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        title: Text('اختبار ${a.host}'),
+        content: SingleChildScrollView(child: Text(text, style: const TextStyle(fontSize: 13))),
+        actions: [CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(d), child: const Text('تمام'))],
+      ),
+    );
   }
 
   @override
@@ -238,6 +263,12 @@ class _PulledPageState extends State<PulledPage> {
                                 color: kAccentC.withOpacity(.2),
                                 onPressed: () => widget.onConnect(a),
                                 child: const Text('اتصل', style: TextStyle(fontSize: 13)),
+                              ),
+                              const SizedBox(width: 8),
+                              CupertinoButton(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                onPressed: widget.onTest == null ? null : () => _test(a),
+                                child: const Text('اختبر', style: TextStyle(fontSize: 13)),
                               ),
                               const SizedBox(width: 8),
                               CupertinoButton(
