@@ -68,7 +68,10 @@ class MainActivity : FlutterActivity() {
                         "error" to (if (wg) WgEngine.lastError else ShadowVpnService.lastError),
                         "stage" to (if (wg) WgEngine.stage else ShadowVpnService.stage),
                         "diag" to (if (wg) "WireGuard ${WgEngine.version()}".trim() else ShadowVpnService.diag),
-                        "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop)))
+                        "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop),
+                        // آخر تشخيص قبل القطع: الخدمة بتحفظه في stopAll قبل ما تفضي diag،
+                        // فسطر «انقطع الاتصال» بيطلع بعدّاداته بدل فاضي
+                        "lastDiag" to (if (wg) "" else ShadowVpnService.lastDiag)))
                 }
                 // حالة الشبكة الحقيقية للشريط اللي فوق: مفيش تخمين، كلها من ConnectivityManager
                 "netInfo" -> result.success(netInfo())
