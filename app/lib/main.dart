@@ -1423,6 +1423,42 @@ Future<String> cloudflareBlockReason(Map c) async {
     if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
   }
 
+  /// إعادة اتصال من التحذير الأحمر: بنفصل عن النفق الحالي ونعيد المحاولة بنفس مسار
+  /// الاتصال. قبل كده كان بينادي `toggle()` وإحنا متصلين، و`toggle` بيدخل فرع الفصل
+  /// ويحط `_userDisconnected = true` — يعني التحذير اللي بيقول «دوس أعيد» كان بيفصل
+  /// وبيوقف إعادة الاتصال التلقائي كمان، فالتطبيق يقعد ساكت والنفق ميت.
+  Future<void> _reconnectNow() async {
+    if (busy) return;
+    final gen = ++connGen;
+    setState(() {
+      busy = true;
+      stage = 'بفصل الاتصال القديم...';
+      tunnelDead = false;
+      _deadChecks = 0;
+      lastErrLine = '';
+    });
+    stageTimer?.cancel();
+    stageTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      try {
+        final r = await ch.invokeMethod('status');
+        final st = (r is Map ? '${r['stage'] ?? ''}' : '');
+        if (st.isNotEmpty && st != stage && mounted && busy) setState(() => stage = st);
+      } catch (_) {}
+    });
+    try { await ch.invokeMethod('disconnect'); } catch (_) {}
+    if (!mounted || gen != connGen) return;
+    _set(false);
+    await _log('info', 'إعادة اتصال من التحذير الأحمر');
+    if (cfg == null) {
+      stageTimer?.cancel();
+      if (mounted) setState(() { busy = false; stage = ''; });
+      return;
+    }
+    await _connectWithFailover(gen);
+    stageTimer?.cancel();
+    if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+  }
+
   /// إلغاء المحاولة الجارية بأمره: بنقفل الاتصال، بنقول له إنه اتلغى (مش فشل)،
   /// وبنجهّز الواجهة إنها تتجاهل أي نتيجة جاية من المحاولة القديمة.
   Future<void> _cancelConnect() async {
@@ -1987,7 +2023,7 @@ Future<String> cloudflareBlockReason(Map c) async {
             // وهو مش عارف ليه مفيش نت. الضغط بيعيد الاتصال.
             if (tunnelDead)
               GestureDetector(
-                onTap: () { setState(() { tunnelDead = false; _deadChecks = 0; }); toggle(); },
+                onTap: _reconnectNow,
                 child: Container(
                   margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                   padding: const EdgeInsets.all(12),
