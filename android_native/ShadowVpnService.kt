@@ -102,7 +102,8 @@ class ShadowVpnService : VpnService() {
                 starting = true; lastError = null; stage = "جاري التحضير..."
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
-                Thread { start(link) }.start()
+                val mine = attempt
+                Thread { start(link, mine) }.start()
             }
         }
         return START_NOT_STICKY
@@ -255,13 +256,14 @@ class ShadowVpnService : VpnService() {
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
-    private fun connectWithPlan(link: String): Boolean {
+    private fun connectWithPlan(link: String, mine: Int = attempt): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
+            if (mine != attempt) return false   // اتلغت: مفيش محاولة جديدة
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            if (trySsh(at.link)) {
+            if (trySsh(at.link, mine)) {
                 rememberGood(at.label)
                 connectedAt = System.currentTimeMillis()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
@@ -285,8 +287,15 @@ class ShadowVpnService : VpnService() {
     @Volatile private var allowedApps: Array<String>? = null
     @Volatile private var dnsPref: String? = null
 
-    private fun start(link: String) {
+    // رقم المحاولة الحالية. أي إلغاء بيزوّده، والمحاولة القديمة بتشوف الرقم اتغيّر فتخرج.
+    // قبل كده stopAll كانت بتقفل الـ tun والخدمة، والثريد اللي بيعمل connect بيكمّل شغله،
+    // يطلّع tun جديد ويحط running = true — يعني المستخدم داس إلغاء والتطبيق يقول «متصل».
+    @Volatile private var attempt = 0
+    @Volatile private var pendingEng: SshEngine? = null
+
+    private fun start(link: String, mine: Int) {
         try {
+            if (mine != attempt) return   // اتلغت قبل ما تبدأ
             // الفحص بياخد نفس أدوات الخدمة: protect للسوكيت وحل الأسماء الحقيقي
             protectHook = { sk -> protect(sk) }
             resolveHook = ::resolveRealAddress
@@ -305,6 +314,7 @@ class ShadowVpnService : VpnService() {
                 val deadline = System.currentTimeMillis() + 45_000L
                 var round = 0
                 while (true) {
+                    if (mine != attempt) return   // اتلغت وإحنا بنحاول
                     if (!hasUnderlyingNetwork()) {
                         stage = "مفيش شبكة، مستنّي رجوعها..."
                         if (!autoReconnect || System.currentTimeMillis() > deadline)
@@ -316,7 +326,7 @@ class ShadowVpnService : VpnService() {
                             "\n\nمقدرتش أفتح النفق في ٤٥ ثانية. جرّب سيرفر تاني أو شبكة تانية.")
                     round++
                     stage = if (round == 1) "جاري الاتصال بالسيرفر..." else "السيرفر ما ردّش، بحاول تاني ($round)..."
-                    if (connectWithPlan(link)) break
+                    if (connectWithPlan(link, mine)) break
                     if (fatalMsg != null) throw IllegalStateException(fatalMsg)
                     Thread.sleep(1500)
                 }
@@ -350,6 +360,8 @@ class ShadowVpnService : VpnService() {
                 for (a in picked) try { b.addAllowedApplication(a); added++ } catch (_: Exception) {}
                 if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
             } else if (!isSsh) b.addDisallowedApplication(packageName)
+            // آخر لحظة ممكن الإلغاء يسبقها: قبل ما النفق يتفتح فعلياً
+            if (mine != attempt) return
             tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
             liveSince = System.currentTimeMillis()
             liveMode = if (isSsh) {
@@ -398,6 +410,11 @@ class ShadowVpnService : VpnService() {
             }
             yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
+            if (mine != attempt) {   // اتلغت بعد ما النفق اتفتح: نقفل اللي فتحناه ونخرج
+                try { tun?.close() } catch (_: Throwable) {}
+                tun = null
+                return
+            }
             TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
             // "متصل" وإحنا لسه في نص المصادقة
@@ -405,8 +422,14 @@ class ShadowVpnService : VpnService() {
             stage = "متصل"
             holdWake()
             starting = false
+        // إلغاء حقيقي: رقم جديد بيخلّي أي ثريد محاولة قديم يخرج من نفسه، والمحرك المعلّق
+        // بيتقفل بدل ما يفضل بيحاول في الخلفية.
+        attempt++
+        try { pendingEng?.stop() } catch (_: Throwable) {}
+        pendingEng = null
             if (isSsh) startSupervisor()
         } catch (e: Throwable) {
+            if (mine != attempt) return   // اتلغت: مش خطأ نعرضه للمستخدم
             Log.e("ShadowVpn", "start failed", e)
             // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
             val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
@@ -416,9 +439,10 @@ class ShadowVpnService : VpnService() {
     }
 
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
-    private fun trySsh(link: String): Boolean {
+    private fun trySsh(link: String, mine: Int = attempt): Boolean {
         fatalMsg = null
         val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns, ::resolveRealAddress)
+        pendingEng = eng   // عشان stopAll تقدر تقطع محاولة شغالة، مش تسيبها تكمّل لوحدها
         // مهلة صارمة للمحاولة الواحدة: سيرفر بيقبل TCP وبيسكت في نص المصادقة كان
         // بيسيب المحاولة معلّقة للأبد والواجهة على "جاري الاتصال" لحد ما يقفل التطبيق.
         // بنشغّل المحاولة في ثريد، ولو عدّت المهلة بنقفل السوكيت ونعتبرها فاشلة ونكمّل للي بعدها.
@@ -453,13 +477,15 @@ class ShadowVpnService : VpnService() {
             if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
             return false
         }
+        if (mine != attempt) { try { eng.stop() } catch (_: Throwable) {}; pendingEng = null; return false }
         ssh = eng
         stage = "فحص النفق..."
-        if (eng.selfTestBlocking()) return true
+        if (eng.selfTestBlocking()) { pendingEng = null; return true }
         fastOk = false
         lastAttempt = "السيرفر اتصل بس مش بيمرّر الترافيك (${eng.selfTestText})"
         try { eng.stop() } catch (_: Throwable) {}
         ssh = null
+        pendingEng = null
         return false
     }
 
