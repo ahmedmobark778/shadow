@@ -44,7 +44,7 @@ class ShadowVpnService : VpnService() {
         // ونفس حل الأسماء الحقيقي، وإلا الفحص وهو متصل بيروح على عنوان وهمي ويفشل غلط.
         @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
         @Volatile var resolveHook: ((String) -> String?)? = null
-        // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من العنوان 198.18.0.1
+        // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من عنوان الـ tun
         // عشان نقرا عدّاد النظام للواجهة ونقارنه بعدّاد SSH (كشف إعادة الإرسال).
         @Volatile var tunIface: String? = null
         // وضع الاتصال الحالي ولحظة بدايته — بيتحطوا في سبب القطع عشان نعرف
@@ -58,6 +58,12 @@ class ShadowVpnService : VpnService() {
         // عدّاد محاولات الاتصال: بيتزوّد مع كل ACTION_START، و`begin` بيستناه يتغيّر
         // بدل ما يعتبر `running` بتاع نفق قديم نجاح للمحاولة الجديدة.
         @Volatile var startSeq: Int = 0
+        // عناوين النفق. قبل كده كانت 198.18.0.1 والـ DNS 198.18.0.2 — الاتنين جوه مدى
+        // العناوين الوهمية اللي mapdns بيوزّع منها، فاسم ممكن ياخد عنوان الـ tun نفسه.
+        const val TUN_IP = "10.111.222.1"
+        const val TUN_DNS = "10.111.222.2"
+        const val TUN_NET = "10.111.222.0"
+        const val TUN_MASK = "255.255.255.0"
     // نتيجة آخر فحص حقيقي من جوّه النفق: null = مش معروف (وضع مش بيسمح بالفحص)،
     // true = بايتات عدّت من النفق ورجعت، false = الخدمة شغالة والترافيك مش بيعدّي.
     // الحالة اللي الشاشة بتعرضها لازم تيجي من هنا، مش من `running` لوحدها.
@@ -121,7 +127,7 @@ class ShadowVpnService : VpnService() {
     }
 
     // عنوان السيرفر الحقيقي: بيتحل من الشبكة الحقيقية (مش من النفق) وبيتكاش.
-    // التطبيق نفسه جوه النفق، فمحلّل النظام بيرجّع عنوان وهمي من 198.18.0.0/15،
+    // التطبيق نفسه جوه النفق، فمحلّل النظام بيرجّع عنوان وهمي من مدى mapdns،
     // وأي إعادة اتصال كانت بتفشل على «عنوان السيرفر: 198.18.0.22» وتقعد ٩٠ ثانية على الفاضي.
     private val resolvedIps = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -274,7 +280,17 @@ class ShadowVpnService : VpnService() {
         for ((i, at) in plan.withIndex()) {
             if (mine != attempt) return false   // اتلغت: مفيش محاولة جديدة
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            if (trySsh(at.link, mine)) {
+            var ok = trySsh(at.link, mine)
+            if (!ok && mine == attempt && at.link.isNotEmpty() &&
+                (lastAttempt.contains("closed by foreign host", true) ||
+                 lastAttempt.contains("End of IO Stream", true) ||
+                 lastAttempt.contains("قفل الاتصال قبل", true))) {
+                // الجبهة قفلت قبل ما تبعت SSH: نفس السيرفر بيتجرّب تاني بدل ما يتحسب ميت
+                stage = "السيرفر قفل قبل الرد — بحاول تاني على نفس السيرفر..."
+                try { Thread.sleep(400) } catch (_: InterruptedException) {}
+                ok = trySsh(at.link, mine)
+            }
+            if (ok) {
                 rememberGood(at.label)
                 connectedAt = System.currentTimeMillis()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
@@ -359,9 +375,9 @@ class ShadowVpnService : VpnService() {
 
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
-            val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
+            val dns = if (isSsh) TUN_DNS else (dnsPref ?: "1.1.1.1")
             val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1300)
-                .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
+                .addAddress(TUN_IP, 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
             // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
@@ -383,7 +399,7 @@ class ShadowVpnService : VpnService() {
             } else "xray"
             tunIface = try {
                 java.net.NetworkInterface.getNetworkInterfaces().toList()
-                    .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == "198.18.0.1" } }?.name
+                    .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == TUN_IP } }?.name
             } catch (_: Throwable) { null }
 
             val cfg = File(filesDir, "tun.yml")
@@ -392,11 +408,15 @@ class ShadowVpnService : VpnService() {
             val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
                 .getString("flutter.pref:share", "0") == "1"
             val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
-            val yml = StringBuilder("tunnel:\n  mtu: 1300\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
+            val yml = StringBuilder("tunnel:\n  mtu: 1300\n  ipv4: $TUN_IP\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
             // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
             // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
             // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
-            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.18.0.0\n  netmask: 255.255.0.0\n  cache-size: 10000\n")
+            // عنوان الـ tun والـ DNS كانوا جوه مدى العناوين الوهمية بتاع mapdns (198.18.0.0/15،
+            // وده كمان مدى الـ benchmark في RFC 2544 اللي بعض الشبكات بتتعامل معاه خصوصاً).
+            // يعني اسم ممكن ياخد عنوان الـ tun نفسه، والاتصال بيه مايدخلش النفق أصلاً —
+            // الشكل اللي بيقول «متصل» ومفيش حاجة بتعدّي. المدى كله بقى 10.111.222.0/24.
+            if (isSsh) yml.append("mapdns:\n  address: $TUN_DNS\n  port: 53\n  network: $TUN_NET\n  netmask: $TUN_MASK\n  cache-size: 10000\n")
             else yml.append("  udp: 'udp'\n")
             // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
             // tcp-read-write-timeout كان 120 ثانية: أي اتصال ساكت دقيقتين (تاب مفتوح، websocket، لعبة) كان بيتقفل.

@@ -283,6 +283,14 @@ class SshEngine(
     @Volatile private var openMsTotal = 0L
     @Volatile private var openCount = 0
 
+    /// السيرفر/الجبهة قفلت الاتصال قبل أي بانر أو رد HTTP: ده عطل عابر على جبهات 443
+    /// (بترفض اتصال وتقبل اللي بعده)، مش دليل إن السيرفر ميت.
+    private fun isPrematureClose(msg: String): Boolean {
+        val m = msg.lowercase()
+        return m.contains("closed by foreign host") || m.contains("eof") ||
+            m.contains("end of io stream") || m.contains("connection reset")
+    }
+
     private fun why(code: Int): String = when (code) {
         -1 -> "مهلة: السيرفر ما ردّش على طلب فتح القناة"
         1 -> "السيرفر رفض: التمرير ممنوع على الحساب ده"
@@ -581,7 +589,9 @@ class SshEngine(
         if (p.size != 4) return false
         val a = p[0].toIntOrNull() ?: return false
         val b = p[1].toIntOrNull() ?: return false
-        return (a == 198 && (b == 18 || b == 19)) || (a == 100 && b in 64..127)
+        // 198.18/15 و100.64/10 مدى mapdns القديم، و10.111.222/24 الحالي
+        return (a == 198 && (b == 18 || b == 19)) || (a == 100 && b in 64..127) ||
+            (a == 10 && b == 111 && p[2].toIntOrNull() == 222)
     }
 
     private fun payloadProblem(src: String): String? {
@@ -631,12 +641,20 @@ class SshEngine(
                 }
                 return
             }
+            // الانتظار بقى «سكوت» مش «مهلة واحدة»: بنستنى طول ما البايتات بتيجي، وبنستسلم
+            // بعد ~2.5 ثانية سكوت متواصل. قبل كده كان أول 350 مللي سكوت بيخلّينا نرجع —
+            // وجبهة 443 بطيئة (بانرها بيوصل بعد ~2.1 ثانية) كانت بتتحسب سيرفر ميت وهي شغالة.
             sock.soTimeout = 350
+            var silent = 0
             val ring = ByteArray(5)
             var cnt = 0
             var guard = 0
             while (guard++ < 20000) {
-                val b = try { pin.read() } catch (_: java.net.SocketTimeoutException) { return }
+                val b = try { silent = 0; pin.read() } catch (_: java.net.SocketTimeoutException) {
+                    silent++
+                    if (silent >= 7) return   // ~2.5 ثانية سكوت متواصل
+                    continue
+                }
                 if (b < 0) return
                 if (cnt < 5) { ring[cnt++] = b.toByte() } else { System.arraycopy(ring, 1, ring, 0, 4); ring[4] = b.toByte() }
                 if (cnt == 5) {

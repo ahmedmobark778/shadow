@@ -186,7 +186,7 @@ class MainActivity : FlutterActivity() {
                 if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue
                 for (a in n.inetAddresses) {
                     val h = a.hostAddress ?: ""
-                    if (!a.isLoopbackAddress && h.contains(".") && !h.startsWith("198.18.")) return h
+                    if (!a.isLoopbackAddress && h.contains(".") && !h.startsWith("198.18.") && !h.startsWith("10.111.222.")) return h
                 }
             }
         } catch (_: Throwable) {}

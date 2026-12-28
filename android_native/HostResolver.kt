@@ -29,7 +29,8 @@ class HostResolver(private val ctx: Context) {
             if (p.size != 4) return false
             val a = p[0].toIntOrNull() ?: return false
             val b = p[1].toIntOrNull() ?: return false
-            if (a == 198 && (b == 18 || b == 19)) return true   // 198.18.0.0/15
+            if (a == 198 && (b == 18 || b == 19)) return true   // 198.18.0.0/15 (مدى قديم)
+            if (a == 10 && b == 111 && p[2].toIntOrNull() == 222) return true   // مدى mapdns الحالي
             if (a == 100 && b in 64..127) return true            // 100.64.0.0/10
             if (a == 0 || a == 127) return true
             return false

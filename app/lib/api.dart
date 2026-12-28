@@ -33,7 +33,10 @@ class Api {
   // ده اللي بيخلي نسخة صاحبك تروح على سيرفره هو، مش على سيرفري.
   static const String _fixedBase = String.fromEnvironment('API_BASE');
   static bool get isFixed => _fixedBase.isNotEmpty;
-  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'http://de28.spaceify.eu:26255';
+  // العنوان الافتراضي كان سيرفر قديم مش شغال (de28.spaceify.eu بيرفض الاتصال)، وده بيأخّر
+  // أول فتح وأول دخول لحد ما الحل التلقائي يلاقي عنوان شغال. بقى السيرفر الشغال على طول،
+  // وserver.json فيه نفس العنوان فالحل التلقائي بيفضل شغال زي ما هو.
+  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'https://shadow-backend-ten.vercel.app';
   static String? token;
   static Map<String, dynamic>? user;
   static bool get isAdmin => user?['role'] == 'admin';
