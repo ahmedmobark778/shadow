@@ -922,7 +922,11 @@ class _ConnectPageState extends State<ConnectPage> {
         setState(() => _set(running));
         if (wasConnected && !running) {
           // سبب الانقطاع بيتكتب في السجل (وبيتدفع للسيرفر) عشان نعرف مين قطع الاتصال
-          final d = (r is Map && r['diag'] != null) ? '${r['diag']}' : '';
+          // وقت القطع الخدمة بتكون وقفت وdiag بيتفضى، فبناخد آخر تشخيص محفوظ
+          // (lastDiag) — من غيره سطر الانقطاع كان بيطلع من غير العدّادات خالص.
+          final live = (r is Map && r['diag'] != null) ? '${r['diag']}' : '';
+          final kept = (r is Map && r['lastDiag'] != null) ? '${r['lastDiag']}' : '';
+          final d = live.isNotEmpty ? live : kept;
           final drop = (r is Map && r['lastDrop'] != null) ? '${r['lastDrop']}' : '';
           Logbook.add('error', 'vpn', 'انقطع الاتصال${err == null ? '' : ': $err'}${drop.isEmpty ? '' : '\n$drop'}${d.isEmpty ? '' : '\n$d'}');
           if (err != null) toast(context, 'انقطع الاتصال: $err');
@@ -1804,10 +1808,11 @@ class _ConnectPageState extends State<ConnectPage> {
                 child: const Text('قطع الاتصال', style: TextStyle(fontSize: 13, color: CupertinoColors.systemGrey)),
               ),
             ])),
-          if (!connected)
           Center(child: GestureDetector(
-            // الدايرة دي بتظهر بس وهو مش متصل: دوسة = اتصال، ولما يكون بيثصل = إلغاء
-            onTap: toggle,
+            // الدايرة رجعت تبان على طول زي التصميم القديم (طلب المستخدم): أخضر وهو
+            // متصل، أكسنت وهو مش متصل، أحمر وهو بيثصل. كانت بتختفي وهو متصل وبيبقى
+            // فيه علامة حمرا مكانها، وده اللي شكله غلط عنده.
+            onTap: (busy && connected) ? null : toggle,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 350),
               width: 176, height: 176,
