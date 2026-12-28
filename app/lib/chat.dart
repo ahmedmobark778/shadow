@@ -14,6 +14,12 @@ import 'package:image/image.dart' as imgt;
 
 import 'api.dart';
 
+/// حد الرفع اللي التطبيق بيرفض عنده قبل ما يبعت. السيرفر على Vercel بيرفض أي
+/// جسم أكبر من ٤.٥ ميجا عند الحافة، فالسقف الحقيقي ٤ ميجا (تحت الحد بشوية).
+/// ٩٠٠ كيلو كانت سقف التخزين في Redis؛ لما اتظبط تخزين تيليجرام بقى السقف هو
+/// ده. الرسالة بتقول الرقم الحقيقي قبل التسجيل، مش بعده.
+const int kMaxUpload = 4 * 1024 * 1024;
+
 /// دردشة مبنية من الأول: خفيفة، بتفتح على طول، وزي واتس في الشكل والحركة.
 ///
 /// القرارات اللي بنت عليها:
@@ -184,8 +190,8 @@ class _ChatPageState extends State<ChatPage> {
       if (secs < 1) { if (mounted) setState(() => note = 'التسجيل قصير جداً'); return; }
       final bytes = await File(path).readAsBytes();
       if (bytes.isEmpty) { if (mounted) setState(() => note = 'التسجيل فاضي'); return; }
-      if (bytes.length > 900 * 1024) {
-        if (mounted) setState(() => note = 'التسجيل أطول من المسموح (${(bytes.length / 1024).round()} كيلو). سجّل أقل من دقيقة.');
+      if (bytes.length > kMaxUpload) {
+        if (mounted) setState(() => note = 'التسجيل ${(bytes.length / 1048576).toStringAsFixed(1)} ميجا والحد ${(kMaxUpload / 1048576).round()} ميجا. سجّل أقصر شوية.');
         return;
       }
       setState(() => uploadPct = 0);
@@ -232,10 +238,10 @@ class _ChatPageState extends State<ChatPage> {
       // صورة الموبايل ٢-٨ ميجا، والسيرفر بيخزن لحد ٩٠٠ كيلو. بندرّس بالديكودر الأصلي
       // (سريع) وبعدين بنرمّز JPEG، والنتيجة عادة ١٥٠-٤٠٠ كيلو.
       var bytes = await _shrink(raw);
-      if (bytes.length > 900 * 1024) bytes = await _shrink(raw, maxW: 900, quality: 62);
+      if (bytes.length > kMaxUpload) bytes = await _shrink(raw, maxW: 900, quality: 62);
       if (!mounted) return;
-      if (bytes.length > 900 * 1024) {
-        setState(() { uploadPct = null; note = 'الصورة كبيرة حتى بعد الضغط (${(bytes.length / 1024).round()} كيلو). جرّب صورة تانية أو ابعتها كملف.'; });
+      if (bytes.length > kMaxUpload) {
+        setState(() { uploadPct = null; note = 'الصورة ${(bytes.length / 1048576).toStringAsFixed(1)} ميجا حتى بعد الضغط والحد ${(kMaxUpload / 1048576).round()} ميجا. جرّب صورة تانية.'; });
         return;
       }
       setState(() { uploadPct = 0; note = ''; });
@@ -259,6 +265,7 @@ class _ChatPageState extends State<ChatPage> {
   static const int kMaxVideoBytes = 20 * 1024 * 1024;
   static const int kMaxVideoSecs = 5 * 60;
 
+  // ignore: unused_element
   /// فيديو من المعرض — نفس مسار الصوت في الرفع، بحد ٢٠ ميجا و٥ دقايق.
   Future<void> _sendVideo() async {
     try {
@@ -433,7 +440,7 @@ class _ChatPageState extends State<ChatPage> {
       // بنصغّرها هنا الأول (٥١٢ بكسل) قبل ما تلمس الشبكة.
       setState(() { uploadPct = 0; note = 'بضغط الصورة...'; });
       final small = await _shrink(bytes, maxW: 512, quality: 82);
-      if (small.length > 900 * 1024) {
+      if (small.length > kMaxUpload) {
         setState(() { uploadPct = null; note = 'الصورة كبيرة حتى بعد الضغط. جرّب صورة تانية.'; });
         return;
       }
@@ -769,11 +776,9 @@ class _ChatPageState extends State<ChatPage> {
                     onSubmitted: (_) => _sendText(),
                   ),
                 ),
-                CupertinoButton(
-                  padding: const EdgeInsets.all(6),
-                  onPressed: _sendVideo,
-                  child: const Icon(CupertinoIcons.videocam_fill, size: 26),
-                ),
+                // زر الفيديو مش موجود عن قصد: أي فيديو حقيقي أكبر من حد الحافة
+                // (٤.٥ ميجا) وبيترفض، وزر بيفشل دايمًا أسوأ من زر مش موجود.
+                // بيرجع مع مسار الرفع المباشر (Blob) في النص التاني من الشات الجديد.
                 CupertinoButton(
                   padding: const EdgeInsets.all(6),
                   onPressed: recording ? () => _stopRec() : _startRec,
