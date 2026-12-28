@@ -213,6 +213,12 @@ class Api {
     }
     dynamic body;
     try { body = r.body.isEmpty ? null : jsonDecode(r.body); } catch (_) { body = null; }
+    // رد ٢٠٠ مش JSON = مش سيرفرنا: صفحة «الباقة خلصت» من الشركة، أو صفحة دخول واي فاي.
+    // قبل كده كان بيرجع null ويعتبره نجاح، و`getCached` كان ممكن يكتب null فوق كاش سليم.
+    if (r.statusCode < 400 && r.body.isNotEmpty && body == null) {
+      throw ApiException(r.statusCode,
+          'الرد جاي من صفحة تانية مش من سيرفر التطبيق (صفحة واي فاي أو نفاد الباقة). افتح أي موقع وشوف الصفحة اللي بتظهرلك.');
+    }
     final msg = body is Map ? '${body['error'] ?? r.statusCode}' : '${r.statusCode}';
     if (r.statusCode >= 400) {
       if (token != null && (r.statusCode == 401 || (r.statusCode == 403 && msg == 'banned'))) onAuthFail?.call();
@@ -272,11 +278,19 @@ class Api {
         onProgress?.call(bytes.isEmpty ? 1 : sent / bytes.length);
         await Future<void>.delayed(Duration.zero);
       }
-      await req.sink.close();
-      final resp = await client.send(req).timeout(const Duration(minutes: 3));
+      // `close` مابيتنفّذش غير لما اللي بيقرا يبدأ يقرا، واللي بيقرا هو `send`.
+      // يعني `await close` قبل `send` كان بيعمل قفل متبادل: الطلب يوصل ١٠٠٪ ويقعد
+      // للأبد، والمهلة (٣ دقايق) ما كانتش بتوصل أصلاً لأنها على `send` اللي لسه ما اتنفّذش.
+      // الترتيب الصح: نبدأ الإرسال الأول (من غير await)، وبعدها نقفل الـ sink.
+      final sending = client.send(req);
+      unawaited(req.sink.close());
+      final resp = await sending.timeout(const Duration(minutes: 3));
       final body = await resp.stream.bytesToString();
       dynamic j;
       try { j = body.isEmpty ? null : jsonDecode(body); } catch (_) { j = null; }
+      if (resp.statusCode < 400 && body.isNotEmpty && j == null) {
+        throw ApiException(resp.statusCode, 'الرفع رجع رد مش من سيرفر التطبيق — يبان إنك على صفحة واي فاي أو نفدت الباقة.');
+      }
       if (resp.statusCode >= 400) {
         throw ApiException(resp.statusCode, j is Map ? '${j['error'] ?? resp.statusCode}' : '${resp.statusCode}');
       }
