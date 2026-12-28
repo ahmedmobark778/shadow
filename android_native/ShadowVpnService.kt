@@ -53,6 +53,8 @@ class ShadowVpnService : VpnService() {
         @Volatile var liveSince: Long = 0
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
+        // آخر تشخيص كامل قبل القطع (عدّادات الطلبات/مركون/زحمة) — بيتقرأ بعد وقوف الخدمة
+        @Volatile var lastDiag: String = ""
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -542,6 +544,9 @@ class ShadowVpnService : VpnService() {
         sup = null
         running = false
         starting = false
+        // آخر تشخيص بيفضل محفوظ قبل ما نفضي الحالي: التطبيق بيقراه وقت القطع
+        // فيكتب العدّادات في سطر «انقطع الاتصال».
+        lastDiag = diag
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         dropWake()
