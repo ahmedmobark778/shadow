@@ -150,7 +150,7 @@ class _SitePageState extends State<SitePage> {
       if (m is String) m = jsonDecode(m);
       if (m is! Map) return null;
       text = '${m['text'] ?? ''}';
-      values = (m['values'] as List?)?.join('\n') ?? '';
+      values = (m['values'] is List) ? (m['values'] as List).join('\n') : '';
       url = await _c.currentUrl() ?? '';
     } catch (_) {
       return null;
@@ -180,7 +180,7 @@ class _SitePageState extends State<SitePage> {
       if (m is String) m = jsonDecode(m);
       if (m is! Map) throw const FormatException('رد غير متوقع من الصفحة');
       text = '${m['text'] ?? ''}';
-      values = (m['values'] as List?)?.join('\n') ?? '';
+      values = (m['values'] is List) ? (m['values'] as List).join('\n') : '';
     } catch (e) {
       if (mounted) setState(() { _busy = false; _note = 'مقدرتش أقرا الصفحة: $e'; });
       return;

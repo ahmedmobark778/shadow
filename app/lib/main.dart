@@ -56,7 +56,12 @@ void main() async {
   // ومحدش يعرف إيه اللي حصل. دلوقتي بيقول للمستخدم حاجة مفهومة، وبيتسجل في
   // سجل الأخطاء عشان يبعته للإدارة ويتصلح.
   ErrorWidget.builder = (d) {
-    try { Logbook.add('error', 'ui', 'خطأ في بناء شاشة: ${d.exception}'); } catch (_) {}
+    // d.context بيقول اسم الويدجت اللي بيتعمل له بناء (زي building ConnectPage).
+    // من غيره السجل كان يقول «type 'int' is not a subtype…» من غير ما نعرف الشاشة،
+    // وده اللي خلّى ٢١٠ خطأ في سجله مش معروفين.
+    try {
+      Logbook.add('error', 'ui', 'خطأ في بناء شاشة [${d.context ?? '?'}]: ${d.exception}');
+    } catch (_) {}
     return Container(
       color: const Color(0xFF1C1C1E),
       padding: const EdgeInsets.all(22),
@@ -4739,7 +4744,7 @@ class _ScriptConsolePageState extends State<ScriptConsolePage> {
       if (t.isNotEmpty || fin) {
         setState(() {
           out += t; seq = (d['seq'] as num).toInt();
-          if (fin) { done = true; exitCode = d['exit']; report = (d['report'] as List?) ?? []; }
+          if (fin) { done = true; exitCode = d['exit']; report = (d['report'] is List) ? (d['report'] as List) : []; }
         });
         if (fin) { timer?.cancel(); _saveReport(); }
         WidgetsBinding.instance.addPostFrameCallback((_) { if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent); });

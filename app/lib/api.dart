@@ -42,7 +42,8 @@ class Api {
   static Future<_Cfg> _bundled() async {
     try {
       final j = jsonDecode(await rootBundle.loadString('assets/server.json')) as Map;
-      return _Cfg([for (final u in (j['servers'] as List? ?? [])) '$u'], '${j['remote'] ?? ''}');
+      final srv = j['servers'] is List ? (j['servers'] as List) : const [];
+      return _Cfg([for (final u in srv) '$u'], '${j['remote'] ?? ''}');
     } catch (_) {
       return _Cfg([base], '');
     }
@@ -126,7 +127,7 @@ class Api {
         final r = await http.get(Uri.parse(cfg.remote)).timeout(const Duration(seconds: 5));
         if (r.statusCode == 200) {
           final j = jsonDecode(r.body) as Map;
-          for (final u in (j['servers'] as List? ?? [])) { add(u); }
+          if (j['servers'] is List) { for (final u in (j['servers'] as List)) { add(u); } }
           if (j['api'] != null) add(j['api']);
         }
       } catch (_) {}
@@ -173,7 +174,8 @@ class Api {
       final r = await http
           .get(Uri.parse('https://1.1.1.1/dns-query?name=${u.host}&type=A'), headers: {'accept': 'application/dns-json'})
           .timeout(const Duration(seconds: 5));
-      final ans = (jsonDecode(r.body)['Answer'] as List?) ?? [];
+      final jd = jsonDecode(r.body);
+      final ans = (jd is Map && jd['Answer'] is List) ? (jd['Answer'] as List) : const [];
       for (final a in ans) {
         if (a['type'] == 1 && _ipRe.hasMatch('${a['data']}')) {
           return '${u.scheme}://${a['data']}${u.hasPort ? ':${u.port}' : ''}';
