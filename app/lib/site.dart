@@ -404,6 +404,10 @@ class _SitePageState extends State<SitePage> {
       kind: a.kind,
       section: a.section,
       hostHeader: a.hostHeader,
+      // تاريخ الإنشاء والانتهاء لازم يفضلوا مع الحساب بعد التعديل. قبل كده كانوا
+      // بيتحطوا null هنا، فالصف المحفوظ ما كانش يعرف يقول «ينتهي ...» أبداً.
+      createdAt: a.createdAt,
+      expiresAt: a.expiresAt,
     );
     host.dispose(); user.dispose(); pass.dispose(); port.dispose();
     if (ok == true && acc.host.isNotEmpty && acc.user.isNotEmpty && mounted) {

@@ -1887,7 +1887,12 @@ Future<String> cloudflareBlockReason(Map c) async {
                 onConnect: (a) async {
                 Navigator.of(context).pop();
                 final gen = ++connGen;
-                setState(() { busy = true; stage = 'الاتصال بـ ${a.host}...'; });
+                // الحساب المسحوب لازم يبقى هو السيرفر المختار: قبل كده كنا بنتصل بيه من
+                // غير ما نحطه في `cfg`، فالشاشة تفضل على السيرفر القديم، وإعادة الاتصال
+                // التلقائي ترجع للقديم، ولو مفيش سيرفر مختار أصلاً `cfg!` ترمي والاتصال
+                // مايبدأش — يعني يسحب سيرفر جديد ويضغط اتصل ويقعد على الميت.
+                Api.cacheSet('last_cfg', a.id);
+                setState(() { cfg = a.toCfg(); busy = true; stage = 'الاتصال بـ ${a.host}...'; });
                 final err = await _tryConnect(a.toCfg(), a.link, 'مسحوب • ${a.site}', gen);
                 if (!mounted || gen != connGen) return;
                 if (err == null || err == '__SIM__') { await _onConnected(); }
