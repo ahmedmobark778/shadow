@@ -18,8 +18,15 @@ class PyKeepAlive : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // مفيش سكريبت شغال = الخدمة تقفل نفسها. وSTART_NOT_STICKY عشان أندرويد ما
+        // يرجّعهاش لوحدها بعد ما تقتل العملية: كان بيرجّع الإشعار و«سكريبت شغال»
+        // بيتكتب ومفيش سكريبت أصلاً.
+        if (PyBridge.activeCount() <= 0) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         startFg()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startFg() {

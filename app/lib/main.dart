@@ -821,7 +821,12 @@ class _ConnectPageState extends State<ConnectPage> {
     // شبكة كان بيقفل الفحص يوم كامل. ده اللي خلّى بناء ٢٣٩ ينزل ومحدش يعرف بيه.
     if (!loud) {
       final at = int.tryParse(await Api.prefGet('update_at') ?? '') ?? 0;
-      if (at >= _dailyCheckAnchor().millisecondsSinceEpoch) return;
+      if (at >= _dailyCheckAnchor().millisecondsSinceEpoch) {
+        // فحص النهارده خلص: بنعرض اللي اتلقاه قبل كده بدل ما ننساه
+        final kept = int.tryParse(await Api.prefGet('update_build') ?? '') ?? 0;
+        if (mounted && kept > kBuild && kept != newBuild) setState(() => newBuild = kept);
+        return;
+      }
     }
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
@@ -841,6 +846,9 @@ class _ConnectPageState extends State<ConnectPage> {
         }
         final was = newBuild;
         setState(() { upFail = false; newBuild = b > kBuild ? b : 0; });
+        // الرقم بيتحفظ: الفحص اليومي بيخرج فوراً لبقية اليوم بعد أول فحص ناجح، فبعد أي
+        // إعادة تشغيل كان التطبيق ينسى إن فيه نسخة جديدة ويعرض «آخر نسخة» وهو مش كده.
+        try { await Api.prefSet('update_build', '${b > kBuild ? b : 0}'); } catch (_) {}
         // وقت آخر فحص ناجح بس — مش قبل الطلب
         try { await Api.prefSet('update_at', '${DateTime.now().millisecondsSinceEpoch}'); } catch (_) {}
         // إشعار نظام عادي لما تنزل نسخة جديدة، مرة واحدة لكل رقم بناء
