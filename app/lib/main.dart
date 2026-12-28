@@ -15,6 +15,7 @@ import 'linkparse.dart';
 import 'servers.dart';
 import 'logbook.dart';
 import 'site.dart';
+import 'pulled.dart';
 import 'chat.dart';
 import 'ai_review.dart';
 import 'repair.dart';
@@ -1123,6 +1124,12 @@ class _ConnectPageState extends State<ConnectPage> {
     final acc = await Navigator.push<SiteAccount>(context, CupertinoPageRoute(builder: (_) => SitePage(startUrl: url)));
     if (acc == null || !mounted) return;
     await _log('info', 'حساب من $label: ${acc.host} / ${acc.user}');
+    // بنحفظ الحساب على الجهاز: «امسح القديم وحط الجديد مكانه» مش ممكن يشتغل
+    // على حساب مش محفوظ. الاستبدال بنفس الهوست، فمفيش نسخ مكررة.
+    try {
+      await PulledStore.put(PulledStore.fromSite(acc, site: label));
+      if (mounted) toast(context, 'الحساب اتحفظ في «حساباتي المسحوبة»');
+    } catch (_) {}
     final gen = ++connGen;
     setState(() { busy = true; stage = 'الاتصال بالسيرفر من $label...'; });
     final err = await _tryConnect({'name': label, 'link': acc.link}, acc.link, label, gen);
@@ -1717,7 +1724,21 @@ Future<String> cloudflareBlockReason(Map c) async {
               },
             ),
             if (!kLite && Api.isAdmin) CupertinoListTile(
-              leading: const Icon(CupertinoIcons.bolt_fill, color: kAccent),
+              leading: const Icon(CupertinoIcons.tray_full, color: kAccent),
+              title: const Text('حساباتي المسحوبة (محفوظة على الجهاز)'),
+              subtitle: const Text('اللي سحبته من sshs8 وSSHMax — اتصل، امسح، أو اسحب نسخة جديدة مكان القديمة'),
+              onTap: () => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PulledPage(onConnect: (a) async {
+                Navigator.of(context).pop();
+                final gen = ++connGen;
+                setState(() { busy = true; stage = 'الاتصال بـ ${a.host}...'; });
+                final err = await _tryConnect(a.toCfg(), a.link, 'مسحوب • ${a.site}', gen);
+                if (!mounted || gen != connGen) return;
+                if (err == null || err == '__SIM__') { await _onConnected(); }
+                else if (err != '__CANCELLED__') { toast(context, err); }
+                if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
+              }))),
+            ),
+            CupertinoListTile(
               title: const Text('سيرفرات SSHMax — مزوّد تاني'),
               subtitle: const Text('بيفتح موقع SSHMax جوه التطبيق زي أي زيارة: اعمل الحساب بنفسك واضغط «سحب الحساب»'),
               trailing: const CupertinoListTileChevron(),
