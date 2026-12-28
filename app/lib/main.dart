@@ -1216,13 +1216,13 @@ class _ConnectPageState extends State<ConnectPage> {
         return 'في محاولة اتصال شغالة بالفعل. استنى تخلص أو الغيها الأول.';
       }
       await _log('error', 'فشل ($label) — $name: $m');
-      lastErrLine = m.split('\n').first;
+      lastErrLine = _whyLines(m);
       return m;
     } catch (e) {
       if (gen != connGen) return '__CANCELLED__';
       final m = errText(e);
       await _log('error', 'فشل ($label) — $name: $m');
-      lastErrLine = m.split('\n').first;
+      lastErrLine = _whyLines(m);
       return m;
     }
   }
@@ -1397,7 +1397,7 @@ Future<String> cloudflareBlockReason(Map c) async {
       }
     }
     final gen = ++connGen;
-    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
+    setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; if (!connected) lastErrLine = ''; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)
     stageTimer?.cancel();
     stageTimer = Timer.periodic(const Duration(milliseconds: 500), (_) async {
@@ -1495,6 +1495,15 @@ Future<String> cloudflareBlockReason(Map c) async {
   bool tunnelDead = false;
   // سبب آخر فشل اتصال — سطر واحد بسيط للمستخدم العادي (التشخيص الكامل يفضل للأدمن)
   String lastErrLine = '';
+
+  /// أول سطرين من رسالة الفشل: المرحلة اللي وقف عندها، وبعدها السبب نفسه.
+  /// `split('\n').first` كان بياخد «وقف عند مرحلة: «...»» بس — عنوان من غير حكاية.
+  String _whyLines(String m) => m
+      .split('\n')
+      .map((x) => x.trim())
+      .where((x) => x.isNotEmpty)
+      .take(2)
+      .join('\n');
   // نوع الوصلة الشغالة: في SSH كل ترافيك التطبيق بيعدّي من النفق، فالفحص بيقيس النفق فعلاً.
   // في Xray التطبيق مستثنى من النفق، فأي طلب من جوّه التطبيق بيقيس الشبكة مش النفق — منعملوش.
   String _activeLink = '';
@@ -1964,13 +1973,16 @@ Future<String> cloudflareBlockReason(Map c) async {
             Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0), child: Center(child: Text(diag, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
           if (fromCache && !connected && !busy)
             const Padding(padding: EdgeInsets.only(top: 6), child: Center(child: Text('وضع أوفلاين • الملفات المحفوظة على الجهاز', style: TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)))),
+          // سبب الفشل بيتعرض لما مش متصل. قبل كده كان جوه `if (connected)` ومعاه شرط
+          // `!connected` — الشرطين ما يتحققوش مع بعض أبداً، فالسطر كان كود ميت: المستخدم
+          // ما كانش يشوف غير توست بيعدّي، والشاشة ترجع «غير متصل» من غير أي سبب.
+          if (lastErrLine.isNotEmpty && !connected && !busy)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Text(lastErrLine, textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12, color: kRed)),
+            ),
           if (connected) ...[
-            if (lastErrLine.isNotEmpty && !connected)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                child: Text(lastErrLine, textAlign: TextAlign.center,
-                    style: const TextStyle(fontSize: 12, color: kRed)),
-              ),
             // النفق شغال بس مفيش ترافيك بيعدّي: بنقولها صريحة بدل ما نسيب الشاشة خضرا
             // وهو مش عارف ليه مفيش نت. الضغط بيعيد الاتصال.
             if (tunnelDead)
