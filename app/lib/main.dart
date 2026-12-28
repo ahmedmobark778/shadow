@@ -1314,12 +1314,67 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mounted) toast(context, err ?? 'فشل الاتصال');
   }
 
+// نطاقات Cloudflare الرسمية (IPv4). الهدف مش تشخيص كامل: لو العنوان اللي
+// السيرفر بيحل عليه جوه النطاقات دي، يبقى الاتصال رايح لـ Cloudflare نفسها،
+// ومش هيعدّي نفق SSH خام على 80 — بترد HTTP ومش بتمرر مصافحة SSH.
+static const List<String> _cfRanges = <String>[
+  '103.21.244.', '103.22.200.', '103.31.4.', '104.16.', '104.17.', '104.18.',
+  '104.19.', '104.20.', '104.21.', '104.22.', '104.23.', '104.24.', '104.25.',
+  '104.26.', '104.27.', '108.162.192.', '108.162.193.', '108.162.194', '108.162.195',
+  '131.0.72.', '141.101.64.', '141.101.65', '162.158.', '162.159.', '172.64.',
+  '172.65.', '172.66.', '172.67.', '173.245.48.', '188.114.96.', '190.93.240.',
+  '197.234.240.', '198.41.128.',
+];
+
+bool isCloudflareIp(String ip) {
+  final s = ip.trim();
+  for (final p in _cfRanges) {
+    if (s.startsWith(p)) return true;
+  }
+  return false;
+}
+
+/// بيرجّع نص السبب لو الوجهة Cloudflare على بورت HTTP خام، وإلا فاضي.
+Future<String> cloudflareBlockReason(Map c) async {
+  final host = '${c['host'] ?? c['address'] ?? ''}'.trim();
+  final port = int.tryParse('${c['port'] ?? 22}') ?? 22;
+  final mode = '${c['mode'] ?? ''}'.toLowerCase();
+  if (host.isEmpty) return '';
+  // الأنماط اللي بتمرر كـ TLS/WS حقيقي مش المشكلة دي
+  if (mode == 'tls' || mode == 'ws' || mode == 'wss' || port == 443) return '';
+  if (port != 80) return '';
+  try {
+    final ips = await InternetAddress.lookup(host).timeout(const Duration(seconds: 4));
+    for (final a in ips) {
+      if (a.type == InternetAddressType.IPv4 && isCloudflareIp(a.address)) {
+        return 'السيرفر ده ($host) راكب على Cloudflare (${a.address}). '
+            'Cloudflare بترد HTTP على بورت 80 ومش بتمرر نفق SSH خام — '
+            'الطلب بيموت عند مرحلة «إرسال الطلب» مهما جرّبت. '
+            'استخدم سيرفر SSL/TLS على 443 أو سيرفر مش على Cloudflare.';
+      }
+    }
+  } catch (_) {}
+  return '';
+}
+
   Future<void> toggle() async {
     // وضع WireGuard: الزرار بيفتح/بيقفل نفق WireGuard، ومش محتاج ملف SSH مختار
     if (wgMode && wgSel != null) return _wgToggle();
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
     // ضغط تاني وإحنا بنتصل = إلغاء بأمره (مش فشل اتصال)
     if (busy) { await _cancelConnect(); return; }
+    // قبل ما نبدأ: لو الوجهة Cloudflare على 80 خام، بنقول السبب على طول.
+    if (!connected) {
+      final why = await cloudflareBlockReason(cfg!);
+      if (why.isNotEmpty) {
+        if (mounted) {
+          setState(() { busy = false; stage = ''; lastErrLine = why; });
+          await _log('error', why);
+          toast(context, why);
+        }
+        return;
+      }
+    }
     final gen = ++connGen;
     setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)

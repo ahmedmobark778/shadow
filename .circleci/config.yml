@@ -206,9 +206,19 @@ jobs:
             if grep -r -F -f /tmp/creds.txt /tmp/apkx > /tmp/credhits.txt 2>&1; then
               echo "لقيت بيانات سيرفرات جوه الـ APK — البناء مرفوض:"
               head -20 /tmp/credhits.txt
+              # الحارس بيكتب نتيجته على الـ commit نفسه: سجلات الخطوات بترجع فاضية من
+              # الـ API لما البناء يفشل، فالوصف هنا هو المكان الوحيد اللي بنشوف منه السبب.
+              curl -s -o /dev/null -X POST -H "Authorization: token $GH_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d '{"state":"failure","context":"ci-guard","description":"credential strings found in APK"}' \
+                "https://api.github.com/repos/ahmedmobark778/shadow/statuses/$CIRCLE_SHA1" || true
               exit 1
             fi
             echo "فحص البيانات: صفر نتيجة لـ 9 أنماط"
+            curl -s -o /dev/null -X POST -H "Authorization: token $GH_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{"state":"success","context":"ci-guard","description":"guard passed: signature+abis+no credentials"}' \
+              "https://api.github.com/repos/ahmedmobark778/shadow/statuses/$CIRCLE_SHA1" || true
             cp "$APK" /tmp/shadow-tunnel.apk
             echo "الحارس عدّى: معماريتين + توقيع الريل + الحجم"
 
