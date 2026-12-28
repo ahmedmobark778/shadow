@@ -228,9 +228,12 @@ class Api {
   /// بيمسح الملفات والإشعارات والرسايل المحفوظة (مش بيمسح الدخول ولا اختيارات الألعاب ولا الرسايل المنتظرة للإرسال)
   static Future<void> clearCache() async {
     final p = await SharedPreferences.getInstance();
-    const keep = {'cache:chat_outbox', 'cache:game_apps', 'cache:game_cfg', 'cache:last_cfg'};
+    // الطابور بقى لكل مستخدم على حدة (cache:chat_outbox:<id>)، فبنحافظ على كل مفاتيحه
+    // مش المفتاح القديم بس — وإلا «امسح الكاش» يمسح رسايل مستنية تتبعت.
+    const keep = {'cache:game_apps', 'cache:game_cfg', 'cache:last_cfg'};
+    bool keepKey(String k) => keep.contains(k) || k.startsWith('cache:chat_outbox');
     for (final k in p.getKeys().toList()) {
-      if ((k.startsWith('cache:') && !keep.contains(k)) || k == 'last_sync') await p.remove(k);
+      if ((k.startsWith('cache:') && !keepKey(k)) || k == 'last_sync') await p.remove(k);
     }
   }
 

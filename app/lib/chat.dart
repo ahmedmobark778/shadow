@@ -84,8 +84,12 @@ class _ChatPageState extends State<ChatPage> {
     super.initState();
     _player.onPlayerComplete.listen((_) { if (mounted) setState(() => playingId = null); });
     _load();
-    _loadOutbox();
-    _poll = Timer.periodic(const Duration(seconds: 6), (_) { if (!recording) _load(silent: true); });
+    _loadOutbox().then((_) => _flushOutbox());
+    _poll = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (recording) return;
+      _load(silent: true);
+      if (outbox.isNotEmpty) _flushOutbox();   // اللي فشل وقت الأوفلاين بيتبعت لوحده لما النت يرجع
+    });
   }
 
   @override
@@ -127,20 +131,111 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// مفتاح الطابور مربوط بالمستخدم. قبل كده كان مفتاح ثابت واحد، فحساب يقدر يبعت
+  /// نص محفوظ بتاع حساب تاني — وده أسوأ غلط ممكن: التطبيق يتكلم باسم حد مش هو.
+  String get _outboxKey => 'cache:chat_outbox:${Api.user?['id'] ?? 'anon'}';
+
   Future<void> _loadOutbox() async {
     try {
       final p = await SharedPreferences.getInstance();
-      final raw = p.getString('cache:chat_outbox');
+      final raw = p.getString(_outboxKey);
       if (raw == null || raw.isEmpty) return;
       final list = (jsonDecodeList(raw)).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
       if (mounted) setState(() => outbox = list);
     } catch (_) {}
   }
 
+  bool _flushing = false;
+
+  /// بيحفظ اللي فشل إرساله (صورة/ملف/تسجيل) في الطابور عشان يتبعت لوحده لما النت يرجع.
+  /// البايتات بتتكتب في مجلد التطبيق مش في المؤقت: ملفات الاختيار والتسجيل بتتمسح
+  /// بعد شوية، فلو خزّنا المسار بس كان المرفق يضيع.
+  Future<void> _queueMedia(String kind, String name, String mime, Uint8List bytes, {String caption = ''}) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final f = File('${dir.path}/outbox_${DateTime.now().microsecondsSinceEpoch}');
+      await f.writeAsBytes(bytes, flush: true);
+      final item = {
+        'id': 'tmp-${DateTime.now().microsecondsSinceEpoch}',
+        'text': caption,
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'mine': true,
+        'name': '${Api.user?['displayName'] ?? Api.user?['name'] ?? ''}',
+        'pending': true,
+        'media': {'kind': kind, 'name': name, 'mime': mime, 'path': f.path},
+      };
+      outbox = [...outbox, item];
+      await _saveOutbox();
+      if (mounted) {
+        setState(() => note = 'النت مش موصل — المرفق اتحفظ وهيتابع لوحده لما يرجع.');
+      }
+    } catch (_) {}
+  }
+
+  /// بيبعت اللي في الطابور بالترتيب. قبل كده ما كانش فيه أي حاجة بتفضّي الطابور:
+  /// الرسالة كانت تتقال «هتتبعت لما ترجع» وتقعد هناك لحد ما المستخدم يدوس بإيده.
+  Future<void> _flushOutbox() async {
+    if (_flushing || outbox.isEmpty) return;
+    _flushing = true;
+    try {
+      for (final m in List<Map>.from(outbox)) {
+        if (!mounted) break;
+        final text = '${m['text'] ?? ''}';
+        final sticker = '${m['sticker'] ?? ''}';
+        if (text.isEmpty && sticker.isNotEmpty) {
+          try {
+            await Api.post('/chat', {'sticker': sticker}, const Duration(seconds: 15));
+          } catch (e) { break; }
+          outbox = outbox.where((x) => x['id'] != m['id']).toList();
+          await _saveOutbox();
+          continue;
+        }
+        if (text.isEmpty) {
+          outbox = outbox.where((x) => x['id'] != m['id']).toList();
+          await _saveOutbox();
+          continue;
+        }
+        final media = (m['media'] is Map) ? Map<String, dynamic>.from(m['media'] as Map) : null;
+        if (media != null) {
+          final f = File('${media['path'] ?? ''}');
+          if (!await f.exists()) {
+            // الملف ضاع (مسحه النظام أو المستخدم): منقدرش نبعته، بنشيله بدل ما يفضل عالق
+            outbox = outbox.where((x) => x['id'] != m['id']).toList();
+            await _saveOutbox();
+            continue;
+          }
+          try {
+            final bytes = await f.readAsBytes();
+            await Api.upload('${media['kind']}', '${media['name']}', '${media['mime']}', bytes, caption: text);
+          } catch (e) {
+            break;   // الشبكة لسه واقعة: نكمل بعدين
+          }
+          try { await f.delete(); } catch (_) {}
+          outbox = outbox.where((x) => x['id'] != m['id']).toList();
+          await _saveOutbox();
+          continue;
+        }
+        final rep = (m['reply'] is Map) ? '${(m['reply'] as Map)['id'] ?? ''}' : '';
+        try {
+          await Api.post('/chat', {'text': text, if (rep.isNotEmpty) 'replyTo': rep}, const Duration(seconds: 20));
+        } catch (e) {
+          // الشبكة واقعة أو السيرفر رفض: منحاولش الباقي دلوقتي، ونسيب اللي فاضل زي ما هو
+          if (Api.isNetworkError(e)) break;
+          break;
+        }
+        outbox = outbox.where((x) => x['id'] != m['id']).toList();
+        await _saveOutbox();
+      }
+      if (mounted) await _load(silent: true);
+    } finally {
+      _flushing = false;
+    }
+  }
+
   Future<void> _saveOutbox() async {
     try {
       final p = await SharedPreferences.getInstance();
-      await p.setString('cache:chat_outbox', jsonEncodeList(outbox));
+      await p.setString(_outboxKey, jsonEncodeList(outbox));
     } catch (_) {}
   }
 
@@ -173,15 +268,39 @@ class _ChatPageState extends State<ChatPage> {
       await Api.post('/chat', {'text': text, if (rep != null) 'replyTo': '${rep['id']}'}, const Duration(seconds: 20));
       await _load(silent: true);
     } catch (e) {
-      // مش بنمسحها: بتفضل في الشاشة وفي الطابور، والمستخدم بيعيد بضغطة.
+      // مش بنمسحها: بتفضل في الطابور، والمستخدم بيعيد بضغطة.
+      // الترتيب مهم: لو المستخدم ساب الشاشة، `setState` بترمي، و`_saveOutbox` اللي بعدها
+      // ما كانتش بتتنفّذ — فالرسالة تضيع: لا اتبعتت ولا اتسجلت. بنسجل الأول، وبعدها
+      // بنحدّث الشاشة لو لسه موجودة.
+      outbox = [...outbox, tmp];
+      await _saveOutbox();
+      if (!mounted) return;
       setState(() {
         msgs = msgs.where((m) => m['id'] != tmp['id']).toList();
-        outbox = [...outbox, tmp];
         note = Api.offline ? 'مفيش اتصال — الرسالة اتحفظت وهتتبعت لما ترجع.' : 'مقدرتش أبعت: $e';
       });
-      await _saveOutbox();
     }
     if (mounted) setState(() => sending = false);
+  }
+
+  /// مسح رسالة من الطابور المحلي (مش من السيرفر): دي رسالة ما وصلتش أصلاً، فمسحها
+  /// محلي بحت — ودي الحاجة اللي ما كانتش موجودة خالص قبل كده.
+  Future<void> _dropLocal(Map m) async {
+    final ok = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (d) => CupertinoAlertDialog(
+        title: const Text('مسح الرسالة؟'),
+        content: const Text('دي رسالة ما اتبعتتش. لو مسحتها مش هترجع.'),
+        actions: [
+          CupertinoDialogAction(onPressed: () => Navigator.pop(d, false), child: const Text('إلغاء')),
+          CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(d, true), child: const Text('امسح')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    outbox = outbox.where((x) => x['id'] != m['id']).toList();
+    await _saveOutbox();
+    if (mounted) setState(() {});
   }
 
   Future<void> _retry(Map m) async {
@@ -215,6 +334,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _sendPhoto() async {
+    Uint8List? queued;
+    String qName = '';
     try {
       final x = await _pickFile(const ['jpg', 'jpeg', 'png', 'webp', 'gif'], 'صور');
       if (x == null) return;
@@ -227,17 +348,25 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       setState(() { uploadPct = 0; note = ''; });
-      await Api.upload('image', 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg', 'image/jpeg', bytes,
+      qName = 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      queued = bytes;
+      await Api.upload('image', qName, 'image/jpeg', bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
       if (mounted) setState(() => uploadPct = null);
       await _load(silent: true);
       _jump();
     } catch (e) {
+      if (queued != null && Api.isNetworkError(e)) {
+        await _queueMedia('image', qName, 'image/jpeg', queued!);
+        return;
+      }
       if (mounted) setState(() { uploadPct = null; note = 'مقدرتش أبعت الصورة: $e'; });
     }
   }
 
   Future<void> _sendFile() async {
+    Uint8List? queued;
+    String qName = '', qMime = 'application/octet-stream';
     try {
       final x = await _pickFile(const ['pdf', 'zip', 'txt', 'doc', 'docx', 'apk'], 'ملفات');
       if (x == null) return;
@@ -247,12 +376,18 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       setState(() { uploadPct = 0; note = ''; });
-      await Api.upload('file', x.name.isEmpty ? 'file' : x.name, 'application/octet-stream', bytes,
+      qName = x.name.isEmpty ? 'file' : x.name;
+      queued = bytes;
+      await Api.upload('file', qName, qMime, bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
       if (mounted) setState(() => uploadPct = null);
       await _load(silent: true);
       _jump();
     } catch (e) {
+      if (queued != null && Api.isNetworkError(e)) {
+        await _queueMedia('file', qName, qMime, queued!);
+        return;
+      }
       if (mounted) setState(() { uploadPct = null; note = 'مقدرتش أبعت الملف: $e'; });
     }
   }
@@ -280,6 +415,8 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _stopRec({bool send = true}) async {
+    Uint8List? queued;
+    String qName = '';
     recTimer?.cancel();
     final r = rec;
     rec = null;
@@ -298,12 +435,18 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       setState(() { uploadPct = 0; note = ''; });
-      await Api.upload('audio', 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a', 'audio/mp4', bytes,
+      qName = 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      queued = bytes;
+      await Api.upload('audio', qName, 'audio/mp4', bytes,
           onProgress: (p) { if (mounted) setState(() => uploadPct = p); });
       if (mounted) setState(() => uploadPct = null);
       await _load(silent: true);
       _jump();
     } catch (e) {
+      if (queued != null && Api.isNetworkError(e)) {
+        await _queueMedia('audio', qName, 'audio/mp4', queued!);
+        return;
+      }
       if (mounted) setState(() { uploadPct = null; note = 'مقدرتش أبعت التسجيل: $e'; });
     }
   }
@@ -316,6 +459,19 @@ class _ChatPageState extends State<ChatPage> {
       await _load(silent: true);
       _jump();
     } catch (e) {
+      if (Api.isNetworkError(e)) {
+        // الملصق رسالة صغيرة: بيتحفظ في الطابور زي النص بالظبط
+        final item = {
+          'id': 'tmp-${DateTime.now().microsecondsSinceEpoch}',
+          'text': '', 'at': DateTime.now().millisecondsSinceEpoch, 'mine': true,
+          'name': '${Api.user?['displayName'] ?? Api.user?['name'] ?? ''}',
+          'pending': true, 'sticker': key,
+        };
+        outbox = [...outbox, item];
+        await _saveOutbox();
+        if (mounted) setState(() => note = 'النت مش موصل — الملصق اتحفظ وهيتابع لوحده.');
+        return;
+      }
       if (mounted) setState(() => note = 'مقدرتش أبعت الملصق: $e');
     }
   }
@@ -407,12 +563,14 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _bubble(Map m) {
+  Widget _bubble(Map m, {bool failed = false}) {
     final mine = m['mine'] == true || m['userId'] == Api.user?['id'];
     final att = m['att'] is Map ? Map<String, dynamic>.from(m['att'] as Map) : null;
     final sticker = '${m['sticker'] ?? ''}';
     final text = '${m['text'] ?? ''}';
-    final pending = m['pending'] == true;
+    // الرسالة اللي في الطابور بتبقى `pending: true` للأبد، وكانت بتتعرض «بيتبعت...»
+    // حتى بعد ما فشلت — يعني المستخدم يشوف رسالة بتتبعت من ساعات ومفيش طريقة يمسحها.
+    final pending = m['pending'] == true && !failed;
     final rep = m['reply'] is Map ? Map<String, dynamic>.from(m['reply'] as Map) : null;
     final bg = mine ? const Color(0xFF0B5C3B) : kCard;
     return Padding(
@@ -424,7 +582,7 @@ class _ChatPageState extends State<ChatPage> {
           if (!mine) Padding(padding: const EdgeInsets.only(left: 6), child: _avatarOf(m, 26)),
           Flexible(
             child: GestureDetector(
-              onLongPress: pending ? null : () => _sheet(m),
+              onLongPress: (pending || failed) ? null : () => _sheet(m),
               child: Container(
                 constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .76),
                 padding: EdgeInsets.all(att != null && att['kind'] == 'image' ? 4 : 10),
@@ -635,12 +793,19 @@ class _ChatPageState extends State<ChatPage> {
                         final failed = outbox.any((x) => x['id'] == m['id']);
                         if (!failed) return _bubble(m);
                         return Column(children: [
-                          _bubble(m),
-                          CupertinoButton(
-                            padding: EdgeInsets.zero,
-                            onPressed: () => _retry(m),
-                            child: const Text('فشلت — اضغط للإرسال تاني', style: TextStyle(fontSize: 12, color: kRedC)),
-                          ),
+                          _bubble(m, failed: true),
+                          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              onPressed: () => _retry(m),
+                              child: const Text('إرسال تاني', style: TextStyle(fontSize: 12, color: kAccentC)),
+                            ),
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              onPressed: () => _dropLocal(m),
+                              child: const Text('امسح', style: TextStyle(fontSize: 12, color: kRedC)),
+                            ),
+                          ]),
                         ]);
                       },
                     ),
