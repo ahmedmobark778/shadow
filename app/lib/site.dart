@@ -92,6 +92,8 @@ class _SitePageState extends State<SitePage> {
   bool _busy = false;
   String _note = 'اختار النوع والدولة، اعمل الحساب، وبعد ما البيانات تظهر اضغط «سحب الحساب».';
 
+  String _title = 'سحب سيرفر من الموقع';
+
   @override
   void initState() {
     super.initState();
@@ -100,7 +102,14 @@ class _SitePageState extends State<SitePage> {
       ..setBackgroundColor(const Color(0xFF0B0B0B))
       ..setNavigationDelegate(NavigationDelegate(
         onPageStarted: (_) => setState(() => _busy = true),
-        onPageFinished: (_) => setState(() => _busy = false),
+        onPageFinished: (_) async {
+          setState(() => _busy = false);
+          try {
+            final u = await _c.currentUrl() ?? '';
+            final host = Uri.tryParse(u)?.host ?? '';
+            if (mounted && host.isNotEmpty) setState(() => _title = host);
+          } catch (_) {}
+        },
       ));
     _freshLoad();
   }
@@ -378,7 +387,17 @@ class _SitePageState extends State<SitePage> {
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
       navigationBar: CupertinoNavigationBar(
-        middle: const Text('سحب سيرفر من الموقع'),
+        // شريط زي أي متصفح: رجوع + عنوان الصفحة الحالية. الموقع محتاج تنقّل
+        // حقيقي (تسجيل دخول ← سيرفراتي ← صفحة الحساب)، ومش صفحة واحدة ثابتة.
+        leading: CupertinoButton(
+          padding: EdgeInsets.zero,
+          child: const Icon(CupertinoIcons.back),
+          onPressed: () async {
+            try { if (await _c.canGoBack()) { await _c.goBack(); return; } } catch (_) {}
+            if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          },
+        ),
+        middle: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           CupertinoButton(
             padding: EdgeInsets.zero,
