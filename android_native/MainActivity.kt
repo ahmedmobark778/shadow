@@ -283,12 +283,19 @@ class MainActivity : FlutterActivity() {
             .putExtra(ShadowVpnService.EXTRA_LINK, link)
             .putExtra(ShadowVpnService.EXTRA_APPS, apps)
             .putExtra(ShadowVpnService.EXTRA_DNS, dns)
+        val seq = ShadowVpnService.startSeq   // رقم المحاولة اللي إحنا طالبينها
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         // SSH ممكن ياخد لحد ~50 ثانية للمحاولة الواحدة، ومعاه إعادة محاولة تلقائية لحد 3 مرات، فالمهلة 180 ثانية
         Thread {
             var t = 0
-            // استنى لحد ما الخدمة تبدأ المحاولة فعلاً (starting = true)
-            while (t < 30 && !ShadowVpnService.starting && !ShadowVpnService.running && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
+            // استنى لحد ما المحاولة الجديدة تبدأ فعلاً. قبل كده الشرط كان بيخرج على طول
+            // لو فيه نفق قديم شغال (`running`)، فمحاولة سحب حساب وإحنا متصلين كانت "تنجح"
+            // فوراً من غير ما تبدأ، وبعدها الاتصال يقع من غير سبب ظاهر.
+            while (t < 100 && ShadowVpnService.startSeq == seq && ShadowVpnService.lastError == null) { Thread.sleep(100); t++ }
+            if (ShadowVpnService.startSeq == seq && ShadowVpnService.lastError == null) {
+                runOnUiThread { result.error("VPN_FAIL", "الخدمة ما بدأتش. جرّب تاني.", null) }
+                return@Thread
+            }
             // بعدين استنى لحد ما المحاولة تخلص: نجحت (running) أو فشلت (lastError) أو اتلغت (starting رجعت false)
             t = 0
             while (t < 1800 && !ShadowVpnService.running && ShadowVpnService.lastError == null && ShadowVpnService.starting) { Thread.sleep(100); t++ }

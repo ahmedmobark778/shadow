@@ -55,6 +55,9 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastDrop: String = ""
         // آخر تشخيص كامل قبل القطع (عدّادات الطلبات/مركون/زحمة) — بيتقرأ بعد وقوف الخدمة
         @Volatile var lastDiag: String = ""
+        // عدّاد محاولات الاتصال: بيتزوّد مع كل ACTION_START، و`begin` بيستناه يتغيّر
+        // بدل ما يعتبر `running` بتاع نفق قديم نجاح للمحاولة الجديدة.
+        @Volatile var startSeq: Int = 0
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -100,6 +103,9 @@ class ShadowVpnService : VpnService() {
                     try { Thread.sleep(400) } catch (_: InterruptedException) {}
                 }
                 starting = true; lastError = null; stage = "جاري التحضير..."
+                // رقم لكل محاولة جديدة: اللي بينادي `begin` بيستناه يتغيّر عشان يعرف إن
+                // المحاولة اللي طلبها بدأت فعلاً، مش نفق قديم لسه شغال.
+                startSeq++
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
                 val mine = attempt
