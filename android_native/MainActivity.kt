@@ -1,4 +1,4 @@
-package com.shadow.shadow_terminal_plus
+package PKG
 
 import android.app.Activity
 import android.content.Intent
@@ -10,7 +10,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import com.v2ray.ang.service.TProxyService as TProxyService
+import com.v2ray.ang.service.TProxyService
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -68,8 +68,7 @@ class MainActivity : FlutterActivity() {
                         "error" to (if (wg) WgEngine.lastError else ShadowVpnService.lastError),
                         "stage" to (if (wg) WgEngine.stage else ShadowVpnService.stage),
                         "diag" to (if (wg) "WireGuard ${WgEngine.version()}".trim() else ShadowVpnService.diag),
-                        "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop),
-                        "lastDiag" to (if (wg) "" else ShadowVpnService.lastDiag)))
+                        "lastDrop" to (if (wg) "" else ShadowVpnService.lastDrop)))
                 }
                 // حالة الشبكة الحقيقية للشريط اللي فوق: مفيش تخمين، كلها من ConnectivityManager
                 "netInfo" -> result.success(netInfo())

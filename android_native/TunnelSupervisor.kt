@@ -1,4 +1,4 @@
-package com.shadow.shadow_terminal_plus
+package PKG
 
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,8 +42,6 @@ class TunnelSupervisor(
     private val onTick: () -> Unit = {},
     /** ملخص تشخيصي قصير يتضاف لسبب الانقطاع (اختياري). */
     private val reasonText: () -> String = { "" },
-    /** المحرك لسه عايش؟ لو الجلسة نفسها اتقفلت بنقولها فورًا بدل ما نستنى السكوت. */
-    private val isAlive: () -> Boolean = { true },
     /** سكوت قبل ما نبدأ نسأل «إنت عايش؟» */
     private val silenceMs: Long = DEFAULT_SILENCE_MS,
     /** ميزانية فحص الحياة: لازم تكون أكبر من زمن فتح القناة على أسوأ سيرفر. */
@@ -117,13 +115,6 @@ class TunnelSupervisor(
                     enterRecovery()
                     recoveries = 1
                     continue
-                }
-                // الجلسة اتقفلت من برّه (السيرفر قفلها أو الشبكة): ده مش «سكوت»،
-                // ولو استنينا مهلة السكوت كان السبب بيضيع ويبان كأن النفق مات لوحده.
-                if (!isAlive()) {
-                    val why = reasonText()
-                    note("جلسة SSH اتقفلت من برّه" + (if (why.isBlank()) "" else " • $why"))
-                    enterRecovery(); recoveries = 1; continue
                 }
                 if (idleMs() < silenceMs) { fails = 0; continue }
                 if (healthCheck(probeBudgetMs)) { fails = 0; continue }

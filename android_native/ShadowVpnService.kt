@@ -1,4 +1,4 @@
-package com.shadow.shadow_terminal_plus
+package PKG
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -15,7 +15,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
-import com.v2ray.ang.service.TProxyService as TProxyService
+import com.v2ray.ang.service.TProxyService
 import go.Seq
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
@@ -53,8 +53,6 @@ class ShadowVpnService : VpnService() {
         @Volatile var liveSince: Long = 0
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
-        // آخر تشخيص كامل قبل القطع (عدّادات الطلبات/مركون/زحمة) — بيتقرأ بعد وقوف الخدمة
-        @Volatile var lastDiag: String = ""
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -531,9 +529,7 @@ class ShadowVpnService : VpnService() {
             onTick = { diag = try { ssh?.diag() ?: diag } catch (_: Throwable) { diag } },
             reasonText = {
                 try { ssh?.diag()?.lineSequence()?.take(2)?.joinToString(" • ") ?: "" } catch (_: Throwable) { "" }
-            },
-            // المحرك بيرجّع false أول ما الجلسة تتقفل، وده أوضح دليل على مين أنهى الاتصال
-            isAlive = { try { ssh?.isAlive() == true } catch (_: Throwable) { true } }
+            }
         ).also { it.attach() }
     }
 
@@ -545,9 +541,6 @@ class ShadowVpnService : VpnService() {
         sup = null
         running = false
         starting = false
-        // آخر تشخيص بيفضل محفوظ: التطبيق بيقراه وقت القطع عشان يكتب العدّادات في السجل.
-        // قبل كده كان بيتفضى هنا فسطر «انقطع الاتصال» كان بيطلع من غير أي أرقام.
-        lastDiag = diag
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         dropWake()
