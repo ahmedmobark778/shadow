@@ -247,6 +247,13 @@ class ShadowVpnService : VpnService() {
             m.contains("socket closed") || m.contains("broken pipe")
     }
 
+    // فشل يستاهل إعادة على نفس الإعداد: قفل سريع من برّه، أو وقفة في مصادقة SSH.
+    // (فشل المصادقة الحقيقي «Auth fail» بيبقى fatalMsg، فمش بيتعاد أصلاً.)
+    private fun retryable(msg: String): Boolean {
+        if (quickDrop(msg)) return true
+        return msg.contains("مصادقة SSH") || msg.contains("مهلة: السيرفر")
+    }
+
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
@@ -254,12 +261,14 @@ class ShadowVpnService : VpnService() {
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
             var ok = trySsh(at.link)
-            // زي تطبيقات المرجع (NetMod: «Reconnect SSH on first failure»): لو السيرفر قفل
-            // الاتصال في أول لحظة — شبكة بتقطع، أو جبهة CDN بترمي أول اتصال — بنعيد نفس
-            // المحاولة مرة واحدة قبل ما نغيّر الخطة. مش تبديل وضع: نفس الوضع ونفس البايلود.
-            if (!ok && fatalMsg == null && quickDrop(lastAttempt)) {
-                stage = "السيرفر قفل في أول لحظة — بحاول تاني على نفس الإعداد..."
-                try { Thread.sleep(600) } catch (_: InterruptedException) {}
+            // زي تطبيقات المرجع: السيرفرات المجانية بترمي أول اتصال أو بتقف في نص المصادقة
+            // مرة وترد في اللي بعدها. بنعيد **نفس الإعداد بالحرف** (نفس البورت ونفس الوضع
+            // ونفس البايلود) لحد ٣ مرات قبل ما نغيّر حاجة. مفيش تحويل بورت ولا تبديل وضع.
+            var tries = 1
+            while (!ok && fatalMsg == null && tries < 3 && retryable(lastAttempt)) {
+                tries++
+                stage = "السيرفر ما خلّصش — بحاول تاني على نفس الإعداد ($tries من 3)..."
+                try { Thread.sleep(700) } catch (_: InterruptedException) {}
                 ok = trySsh(at.link)
             }
             if (ok) {
