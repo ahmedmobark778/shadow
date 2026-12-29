@@ -774,6 +774,23 @@ class _ConnectPageState extends State<ConnectPage> {
 
   List _normal(List l) => l;
 
+  /// وضع payload على بورت 80: دلوقتي مفيش سيرفر مجاني بيمرّره (وCloudflare مش بتمرّره
+  /// مهما نجرّب). التطبيق بيقوله للمستخدم في سطر، بس أول ما يفتح لازم ما يبدأش بالوضع
+  /// اللي مش شغال — كان بيختار أول كونفج في القايمة، وأول خمسة عندنا payload على 80.
+  bool _payload80(Map c) {
+    final link = '${c['link'] ?? ''}';
+    final port = int.tryParse('${c['port'] ?? ''}') ?? 0;
+    return link.contains('mode=payload') || port == 80;
+  }
+
+  Map? _defaultCfg() {
+    if (configs.isEmpty) return null;
+    for (final c in configs) {
+      if (c is Map && !_payload80(c)) return c;
+    }
+    return configs.first is Map ? configs.first as Map : null;
+  }
+
   String _fmtTime(int ms) {
     if (ms <= 0) return 'لسه';
     final d = DateTime.fromMillisecondsSinceEpoch(ms);
@@ -889,7 +906,10 @@ class _ConnectPageState extends State<ConnectPage> {
         configs = _normal(cc);
         if (ca is Map) ann = (ca['announcement'] ?? '').toString();
         if (cn is List) notices = cn;
-        cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: () => configs.isNotEmpty ? configs.first as Map : null);
+        // لو مفيش اختيار سابق (أول فتح أو الحساب ده جديد): نبدأ بسيرفر شغال مش
+        // بأول واحد في القايمة. الأول كان بيختار configs.first، وأول خمسة payload على 80 —
+        // يعني مستخدم جديد يدوس Connect وياخد «مفيش سيرفرات payload دلوقتي» كأول تجربة.
+        cfg = configs.cast<Map?>().firstWhere((x) => x!['id'] == prev, orElse: _defaultCfg);
       });
       _calcUnread();
     }
