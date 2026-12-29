@@ -263,6 +263,9 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState st) { if (st == AppLifecycleState.resumed) _check(); }
 
+  // فترة استطلاع التحقق بالثواني — بتزيد لو السيرفر رد 429 (بدل ما نزن عليه)
+  int pollSec = 2;
+
   void _stop() { timer?.cancel(); code = null; if (mounted) setState(() { busy = false; needCode = false; badCode = false; }); }
 
   Future<void> _check({bool submit = false}) async {
@@ -272,7 +275,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       final typed = _codeCtl.text.trim();
       final r = await Api.get('/auth/status/$code${typed.isEmpty ? '' : '?confirm=$typed'}');
       if (r is Map && r['verified'] == true && !done) {
-        done = true; timer?.cancel();
+        done = true; pollSec = 2; timer?.cancel();
         Api.token = r['token'];
         Api.user = Map<String, dynamic>.from(r['user'] as Map);
         await Api.save();
@@ -289,7 +292,13 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     } catch (e) {
       if (done) { checking = false; return; }
       final m = '$e';
-      if (m.contains('banned')) { _stop(); if (mounted) toast(context, 'حسابك محظور'); }
+      if (m.contains('too_many') || m.contains('429')) {
+        // السيرفر بيحد الطلبات: نضاعف الفترة (٢ ← ٤ ← ٨ ← ١٥ ثانية) بدل ما نفضل نضرب
+        pollSec = pollSec >= 15 ? 15 : pollSec * 2;
+        timer?.cancel();
+        timer = Timer.periodic(Duration(seconds: pollSec), (_) => _check());
+      }
+      else if (m.contains('banned')) { _stop(); if (mounted) toast(context, 'حسابك محظور'); }
       else if (m.contains('expired')) { _stop(); if (mounted) toast(context, 'انتهت المهلة، جرب تاني'); }
     }
     checking = false;
@@ -321,7 +330,8 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
         }
       }
       timer?.cancel();
-      timer = Timer.periodic(const Duration(seconds: 2), (_) => _check());
+      pollSec = 2;
+      timer = Timer.periodic(Duration(seconds: pollSec), (_) => _check());
     } catch (e) {
       setState(() => busy = false);
       await Logbook.add('error', 'login', 'فشل بدء تسجيل الدخول: $e');
