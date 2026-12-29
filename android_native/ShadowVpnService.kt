@@ -307,13 +307,30 @@ class ShadowVpnService : VpnService() {
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
+    // فشل سريع من نوع «الاتصال اتقفل من برّه» — يستاهل إعادة محاولة واحدة على نفس الإعداد
+    private fun quickDrop(msg: String): Boolean {
+        val m = msg.lowercase()
+        return m.contains("closed by foreign host") || m.contains("end of io stream") ||
+            m.contains("connection reset") || m.contains("قفل الاتصال قبل") ||
+            m.contains("socket closed") || m.contains("broken pipe")
+    }
+
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            if (trySsh(at.link)) {
+            var ok = trySsh(at.link)
+            // زي تطبيقات المرجع (NetMod: «Reconnect SSH on first failure»): لو السيرفر قفل
+            // الاتصال في أول لحظة — شبكة بتقطع، أو جبهة CDN بترمي أول اتصال — بنعيد نفس
+            // المحاولة مرة واحدة قبل ما نغيّر الخطة. مش تبديل وضع: نفس الوضع ونفس البايلود.
+            if (!ok && fatalMsg == null && quickDrop(lastAttempt)) {
+                stage = "السيرفر قفل في أول لحظة — بحاول تاني على نفس الإعداد..."
+                try { Thread.sleep(600) } catch (_: InterruptedException) {}
+                ok = trySsh(at.link)
+            }
+            if (ok) {
                 rememberGood(at.label)
                 connectedAt = System.currentTimeMillis()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
