@@ -46,7 +46,7 @@ class LivewirePull {
     required String proto,
     required String id,
     String? password,
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = const Duration(seconds: 55),   // المزوّد ساعات بيبطأ؛ ٣٠ كانت بتقطع مراجعة سليمة
   }) async {
     if (sub.isEmpty || proto.isEmpty || id.isEmpty) {
       return const LwResult.fail('بيانات السيرفر ناقصة.');

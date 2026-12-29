@@ -131,6 +131,12 @@ String errText(Object e) {
   const map = {
     'chat_closed': 'الدردشة مقفولة حالياً من الإدارة', 'unauthorized': 'انتهت الجلسة، سجّل دخول تاني',
     'banned': 'الحساب ده محظور', 'forbidden': 'مش مسموح لك بالعملية دي', 'empty': 'الحقل فاضي',
+    'ai_not_configured': 'المراجعة بالذكاء الاصطناعي مش متظبطة على السيرفر — محتاج مفتاح المزوّد.',
+    'ai_timeout': 'المراجعة أخدت وقت طويل — جرّب كود أقصر أو جرّب تاني.',
+    'review_slow': 'المراجعة مزنوقة دلوقتي — جرّب تاني بعد شوية.',
+    'ai_failed': 'المزوّد رفض المراجعة — جرّب تاني.',
+    'bad_name': 'الاسم لازم حرفين على الأقل.', 'bad_avatar': 'الصورة دي مش مقبولة.',
+    'weak_password': 'كلمة السر ٦ حروف على الأقل.', 'no_file': 'الملف مش موجود على السيرفر.',
   };
   if (map.containsKey(m)) return map[m]!;
   if (m == '404') return 'الميزة دي مش موجودة على السيرفر اللي التطبيق بيتكلم معاه. جرّب تحدّث التطبيق، ولو لسه، السيرفر محتاج آخر نسخة من الباك-إند.';
@@ -4570,6 +4576,18 @@ class _NoticesTabState extends State<NoticesTab> {
 // ---------- ملفات بايثون ----------
 
 class ScriptsPage extends StatefulWidget { const ScriptsPage({super.key}); @override State<ScriptsPage> createState() => _ScriptsPageState(); }
+
+/// قايمة السكريبتات بقت من غير الكود (عشان أي مستخدم ما يقدرش يقراه)، فالكود
+/// الكامل بيتجاب من /scripts/<id>/code وقت الحاجة بس — للأدمن. قبل كده الشاشة كانت
+/// بتقرا `code` من القايمة، والسيرفر مبقاش بيبعته، فالعرض والنسخ والتعديل بيطلعوا فاضيين.
+Future<Map> scriptWithCode(Map sc) async {
+  if ('${sc['code'] ?? ''}'.trim().isNotEmpty) return sc;
+  try {
+    final r = await Api.get('/scripts/${sc['id']}/code', timeout: const Duration(seconds: 15));
+    if (r is Map) return Map<String, dynamic>.from(r);
+  } catch (_) {}
+  return sc;
+}
 class _ScriptsPageState extends State<ScriptsPage> {
   static const ch = MethodChannel('shadow/vpn');
   List items = [];
@@ -4670,12 +4688,16 @@ class _ScriptsPageState extends State<ScriptsPage> {
       if (Api.isAdmin) const MapEntry('عرض الكود', 'view'),
       if (Api.isAdmin) const MapEntry('نسخ الكود', 'copy'),
     ]);
-    if (r == 'run') { await _run(sc); }
-    if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${sc['code']}')); if (mounted) toast(context, 'اتنسخ الكود'); }
+    if (r == 'run') { await _run(sc); return; }
+    if (r != 'view' && r != 'copy') return;
+    final full = await scriptWithCode(sc);
+    if (!mounted) return;
+    if ('${full['code'] ?? ''}'.trim().isEmpty) { toast(context, 'مقدرتش أحمّل الكود من السيرفر'); return; }
+    if (r == 'copy') { await Clipboard.setData(ClipboardData(text: '${full['code'] ?? ''}')); if (mounted) toast(context, 'اتنسخ الكود'); }
     else if (r == 'view' && mounted) {
       showCupertinoDialog(context: context, builder: (d) => CupertinoAlertDialog(
-        title: Text('${sc['name']}'),
-        content: SizedBox(height: 320, child: SingleChildScrollView(child: Padding(padding: const EdgeInsets.only(top: 8), child: Text('${sc['code']}', textAlign: TextAlign.left, style: const TextStyle(fontSize: 11, fontFamily: 'monospace'))))),
+        title: Text('${full['name'] ?? sc['name']}'),
+        content: SizedBox(height: 320, child: SingleChildScrollView(child: Padding(padding: const EdgeInsets.only(top: 8), child: Text('${full['code'] ?? ''}', textAlign: TextAlign.left, style: const TextStyle(fontSize: 11, fontFamily: 'monospace'))))),
         actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('إغلاق'))]));
     }
   }
@@ -5290,9 +5312,14 @@ class _ScriptsTabState extends State<ScriptsTab> {
                 Text('${sc['name']}', style: const TextStyle(fontWeight: FontWeight.w600)),
                 if (('${sc['desc'] ?? ''}').isNotEmpty) Text('${sc['desc']}', style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
               ])),
-              CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.pencil, color: kAccent), onPressed: () => setState(() {
-                editId = '${sc['id']}'; name.text = '${sc['name']}'; desc.text = '${sc['desc'] ?? ''}'; req.text = '${sc['req'] ?? ''}'; code.text = '${sc['code']}';
-              })),
+              CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.pencil, color: kAccent), onPressed: () async {
+                final full = await scriptWithCode(sc);
+                if (!mounted) return;
+                if ('${full['code'] ?? ''}'.trim().isEmpty) { toast(context, 'مقدرتش أحمّل الكود من السيرفر'); return; }
+                setState(() {
+                  editId = '${full['id']}'; name.text = '${full['name']}'; desc.text = '${full['desc'] ?? ''}'; req.text = '${full['req'] ?? ''}'; code.text = '${full['code'] ?? ''}';
+                });
+              }),
               CupertinoButton(padding: EdgeInsets.zero, child: const Icon(CupertinoIcons.delete, color: kRed), onPressed: () async {
                 try { await Api.del('/admin/scripts/${sc['id']}'); if (editId == '${sc['id']}') _clear(); await _load(); } catch (e) { if (mounted) toast(context, errText(e)); }
               }),
@@ -5621,21 +5648,37 @@ class _ServerRunPageState extends State<ServerRunPage> {
   String out = '';
   bool busy = true;
   String? err;
+  String? runId;
+  int seq = 0;
+  List report = [];
+  Timer? _timer;
+  bool _polling = false;
 
   @override
-  void initState() {
-    super.initState();
-    _go();
-  }
+  void initState() { super.initState(); _go(); }
+
+  @override
+  void dispose() { _timer?.cancel(); super.dispose(); }
 
   Future<void> _go() async {
-    setState(() { busy = true; err = null; out = ''; });
+    _timer?.cancel(); _timer = null;
+    setState(() { busy = true; err = null; out = ''; report = []; seq = 0; runId = null; });
     try {
       final r = await Api.post('/scripts/${widget.id}/run', {}, const Duration(seconds: 60));
       if (!mounted) return;
-      final o = (r is Map) ? '${r['out'] ?? ''}' : '$r';
-      final ex = (r is Map) ? r['exit'] : null;
-      final to = (r is Map) && r['timedOut'] == true;
+      final m = (r is Map) ? r : const {};
+      final id = '${m['id'] ?? ''}';
+      // السيرفر بيرجّع رقم تشغيل والخرج بيتبني على مراحل، أو بيرجّع الخرج جاهز.
+      // بنقبل الشكلين بدل ما نفترض واحد منهم ونقول «(مفيش خرج)» وهو شغال.
+      if (id.isNotEmpty && !m.containsKey('out')) {
+        runId = id;
+        _timer = Timer.periodic(const Duration(milliseconds: 600), (_) => _poll());
+        await _poll();
+        return;
+      }
+      final o = '${m['out'] ?? ''}';
+      final ex = m['exit'];
+      final to = m['timedOut'] == true;
       setState(() {
         out = o.isEmpty ? '(مفيش خرج)' : o;
         if (to) err = 'اتوقف بعد المهلة — السكريبت أخد وقت أطول من المسموح على السيرفر.';
@@ -5646,6 +5689,31 @@ class _ServerRunPageState extends State<ServerRunPage> {
       if (!mounted) return;
       setState(() { busy = false; err = Api.isNetworkError(e) ? 'مفيش اتصال.' : errText(e); });
     }
+  }
+
+  /// التشغيل لما يكون غير متزامن: بنسأل /scripts/run/<id>?since= لحد ما يخلص.
+  Future<void> _poll() async {
+    if (_polling || runId == null || !mounted) return;
+    _polling = true;
+    try {
+      final r = await Api.get('/scripts/run/$runId?since=$seq', timeout: const Duration(seconds: 20));
+      if (!mounted || r is! Map) return;
+      final t = '${r['text'] ?? ''}';
+      final fin = r['done'] == true;
+      setState(() {
+        if (t.isNotEmpty) out += t;
+        seq = (r['seq'] is num) ? (r['seq'] as num).toInt() : seq + t.length;
+        if (fin) {
+          busy = false;
+          report = r['report'] is List ? r['report'] as List : [];
+          final ex = r['exit'];
+          if (ex is int && ex != 0) err = 'السكريبت خرج بكود $ex.';
+        }
+      });
+      if (fin) { _timer?.cancel(); _timer = null; }
+    } catch (_) {
+      // الشبكة قطعت مؤقتاً: منلغيش التشغيل، الفحص الجاي بيكمّل
+    } finally { _polling = false; }
   }
 
   @override
@@ -5668,13 +5736,23 @@ class _ServerRunPageState extends State<ServerRunPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(err!, style: const TextStyle(fontSize: 13, color: CupertinoColors.systemRed)),
               ),
+            for (final e in report.whereType<Map>())
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text('• ${e['msg'] ?? ''}',
+                    style: TextStyle(fontSize: 12,
+                        color: e['t'] == 'error' ? kRed : (e['t'] == 'ok' ? kGreen : CupertinoColors.systemGrey))),
+              ),
             Expanded(
-              child: busy
+              child: busy && out.isEmpty
                   ? const Center(child: CupertinoActivityIndicator())
                   : SingleChildScrollView(
-                      child: Text(
-                        out,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      child: Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text(
+                          out.isEmpty ? (busy ? 'بيشتغل...' : '(مفيش خرج)') : out,
+                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                        ),
                       ),
                     ),
             ),

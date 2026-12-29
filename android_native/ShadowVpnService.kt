@@ -14,6 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.system.OsConstants
 import android.util.Log
 import com.v2ray.ang.service.TProxyService
 import go.Seq
@@ -352,6 +353,10 @@ class ShadowVpnService : VpnService() {
                 .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
                 .addDnsServer(dns)
             if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
+            // IPv6 مقفول على النفق: إعداد hev فيه ipv4 بس (مفيش ipv6)، فأي حزمة IPv6
+            // تدخل الـ tun تضيع جواه والموقع يبان «مش بيفتح». الإعلان إن النفق IPv4 فقط
+            // بيخلّي النظام يوجّه IPv6 بره النفق من الأول بدل ما يضيع جواه.
+            try { b.allowFamily(OsConstants.AF_INET) } catch (_: Throwable) {}
             // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
             // Xray: سوكتاته جوه النواة ومينفعش نحميها، فالتطبيق كله بره النفق لمنع الحلقة.
             val picked = allowedApps?.filter { it != packageName }.orEmpty()
@@ -409,6 +414,9 @@ class ShadowVpnService : VpnService() {
             }
             yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
+            // محرك من جلسة سابقة (التطبيق اتقفل من غير stop) بيمسك نفس البورت وبيرمي
+            // بدء المحرك الجديد من غير سبب واضح — بنوقفه الأول.
+            try { if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService() } catch (_: Throwable) {}
             engineStartOk = try { TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd) } catch (e: Throwable) {
                 lastError = "محرك النفق رفض يبدأ: ${e.javaClass.simpleName} ${e.message}"
                 false
