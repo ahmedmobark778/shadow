@@ -79,7 +79,7 @@ class ShadowVpnService : VpnService() {
      * ده أهم رقم في التشخيص: لو الـtun بيستقبل بايتات والرقم ده صفر، يبقى محدش بيقرا
      * الـtun — النفق قايم والجهاز مش جوّاه. ولو الرقم ده بيتحرك، القراية شغالة والمشكلة بعدها.
      */
-    fun hevStats(): LongArray = try { com.v2ray.ang.service.TProxyService.TProxyGetStats() ?: LongArray(0) } catch (_: Throwable) { LongArray(0) }
+    fun hevStats(): LongArray = try { TProxyService.TProxyGetStats() ?: LongArray(0) } catch (_: Throwable) { LongArray(0) }
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
