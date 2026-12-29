@@ -506,9 +506,15 @@ class ShadowVpnService : VpnService() {
             val m = e.message ?: ""
             // المرحلة + تفاصيل المحرك (الطلب اللي اتبعت، رد السيرفر، التوكنات المجهولة).
             // من غيرهم «البايلود مش بيتصل» بيفضل لغز؛ بيهم بنعرف هو وقع فين بالظبط.
-            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
+            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»" } ?: ""
             val det = try { eng.diag() } catch (_: Throwable) { "" }
-            lastAttempt = at + friendly(e) + (if (det.isBlank()) "" else "\n" + det.take(600))
+            // سبب الفشل في نفس السطر: القايمة اللي بتتعرض للمستخدم بتاخد أول سطر بس،
+            // فكانت بتقول «وقف عند مرحلة: مصادقة SSH» وتخبي السبب الحقيقي (Auth fail،
+            // مهلة، السيرفر قفل…) — وده اللي خلّى «ليه الدخول وقف» لغز.
+            val head = friendly(e).lineSequence().firstOrNull()?.take(140) ?: ""
+            lastAttempt = (if (at.isEmpty()) head else "$at — $head") +
+                (if (at.isEmpty()) "" else "\n" + friendly(e)) +
+                (if (det.isBlank()) "" else "\n" + det.take(600))
             // نهائي بس: مصادقة/باسورد غلط، أو إعداد غلط (بايلود ناقص، لينك ناقص).
             // رد الـ Payload المرفوض بقى PayloadRejected (مؤقت)، فإعادة الاتصال بتعيد المحاولة
             // بباك أوف بدل ما النفق يقفل ويستنى المستخدم يدوس Connect.
