@@ -244,15 +244,12 @@ class ShadowVpnService : VpnService() {
         // «نفس البورت بالوضع التاني» و«SSL على 443» — يعني الاتصال اللي بيبان payload كان
         // بيخلص على مسار تاني خالص، والمستخدم مش عارف. دلوقتي وضع البايلود بيفضل بايلود.
         if (mode.contains("payload")) {
-            // هوست ورا Cloudflare على بورت 80: SSH مش بيعدّي من وراهم، والمحاولة مضمونة
-            // الفشل وبتاكل وقت المستخدم. البايلود بيفضل بايلود (قاعدة صاحب التطبيق) — بنغيّر
-            // البورت لـ 443 بس، وهو الشغّال فعلاً على الهوستات دي.
-            if ((port == 80 || port == 8080) && isCloudflareHost(host)) {
-                out.clear()
-                out.add(Attempt("بايلود على 443 (الهوست ورا Cloudflare)", mkLink(u, mode, payload, 443)))
-                if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي على 443", mkLink(u, mode, reqs.last(), 443)))
-                return out
-            }
+            // البايلود بيفضل بايلود على نفس البورت اللي في اللينك — إعداد المستخدم ومش بنغيّره
+            // على تخمين. الهوست اللي عنوانه من مدى Cloudflare بنضيف له محاولة تانية بنفس
+            // البايلود على 443، وبتتعمل بس لو محاولة 80 فشلت. كده إعداد شغال على 80 ما
+            // بيتكسرش، ولو 80 مقفول بنلاقي 443 بدل ما نلفّ على سيرفر تاني.
+            if ((port == 80 || port == 8080) && isCloudflareHost(host))
+                out.add(Attempt("بايلود على 443", mkLink(u, mode, payload, 443)))
             if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
             return out
         }
