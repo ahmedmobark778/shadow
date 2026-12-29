@@ -12,6 +12,40 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.io.InputStream
+
+/**
+ * سجل JSch: المكتبة نفسها بتكتب سبب القطع (session is down، channel closed،
+ * connection reset…). من غير السجل ده إحنا بنشوف «الجلسة اتقفلت» بس ومش عارفين مين
+ * قفلها ولا ليه. بنحتفظ بآخر ٦ سطور ونعرضهم في التشخيص.
+ */
+object JschLog {
+    private val lines = ArrayDeque<String>()
+    @Volatile var installed = false
+    fun install() {
+        if (installed) return
+        installed = true
+        try {
+            com.jcraft.jsch.JSch.setLogger(object : com.jcraft.jsch.Logger {
+                override fun isEnabled(level: Int): Boolean = level >= com.jcraft.jsch.Logger.WARN
+                override fun log(level: Int, message: String) {
+                    val lvl = when (level) {
+                        com.jcraft.jsch.Logger.ERROR, com.jcraft.jsch.Logger.FATAL -> "ERR"
+                        com.jcraft.jsch.Logger.WARN -> "WARN"
+                        else -> "INFO"
+                    }
+                    add("$lvl $message")
+                }
+            })
+        } catch (_: Throwable) {}
+    }
+    @Synchronized fun add(m: String) {
+        if (lines.size > 6) lines.removeFirst()
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        lines.addLast("$t $m")
+    }
+    @Synchronized fun tail(n: Int = 3): String = lines.toList().takeLast(n).joinToString(" • ")
+    @Synchronized fun clear() = lines.clear()
+}
 import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.net.InetAddress
@@ -180,6 +214,8 @@ class SshEngine(
             // ده كان سبب الانقطاع المنتظم (كل 40 ثانية على 4، وكل ~4 دقايق على 8).
             // العدّاد بقى مفتوح: الجلسة الميتة بتتكشف من الفحص الحقيقي في supervisor،
             // مش من عدّاد رسايل محدش بيرد عليها.
+            JschLog.install()
+            JschLog.clear()
             s.setServerAliveInterval(if (usePayload) 10000 else 25000)
             s.setServerAliveCountMax(Int.MAX_VALUE)
             rawSock = sock
@@ -321,6 +357,7 @@ class SshEngine(
         "اختبار النفق: ${selfTest.ifEmpty { "..." }}\nطلبات: $reqCount • نجح: $okCount • فشل: $failCount • مركون: $parkedCount • زحمة: $busyCount" +
             // عدّاد رسايل الحياة عند JSch: لازم يبقى مفتوح (Int.MAX_VALUE) عشان ميقفلش جلسة سليمة
             "\nعدّاد حياة الجلسة: ${session?.getServerAliveCountMax()?.let { if (it >= Int.MAX_VALUE) "مفتوح (مقصود)" else "$it" } ?: "-"} • نبضة كل 20ث" +
+            "\nسجل SSH: ${JschLog.tail().ifBlank { "-" }}" +
             "\nقنوات معلّقة: ${pending.get()} • متوسط فتح القناة: ${if (openCount > 0) openMsTotal / openCount else 0} ms" +
             "\nداتا النفق: طالع ${bytesUp / 1024} كيلو • نازل ${bytesDown / 1024} كيلو" +
             // مقارنة عدّاد SSH بعدّاد واجهة الـ TUN: لو TUN أكبر بكتير يبقى في إعادة إرسال

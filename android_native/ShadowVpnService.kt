@@ -532,6 +532,9 @@ class ShadowVpnService : VpnService() {
             connectOnce = { connectWithPlan(sshLink) },
             healthCheck = { budget -> ssh?.probeAlive(budget.toInt()) ?: false },
             teardown = {
+                // نسجّل إن الإغلاق ده جاي من عندنا مش من السيرفر — من غير السطر ده
+                // «الجلسة اتقفلت» في التشخيص مش بتفرّق بين الاتنين.
+                JschLog.add("APP: إغلاق من التطبيق (supervisor teardown)")
                 try { ssh?.stop() } catch (_: Throwable) {}
                 ssh = null
                 connectedAt = 0L
