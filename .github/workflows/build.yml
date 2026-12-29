@@ -434,10 +434,16 @@ jobs:
               --target "${{ github.sha }}" || { echo "::warning::مقدرتش أعمل إصدار $TAG"; exit 0; }
           fi
           # نمسح إصدارات build-* التانية اللي في نفس اليوم (نحتفظ بالأحدث)
+          # بشرط واحد مهم: ما نمسحش إصدار أحدث مننا. قبل كده كانت بتمسح أي إصدار
+          # من النهاردة، فبناءان خلصوا في نفس الوقت كانوا بيمسحوا إصدارات بعض،
+          # وفي الآخر مفيش إصدار من النهاردة فضل — فأحدث إصدار متبقي بقى build-239
+          # القديم، و/api/app-version و/download رجعوا لنسخة عمرها يومين.
+          MINE=$(gh release view "$TAG" --json publishedAt -q .publishedAt 2>/dev/null || echo "")
           gh release list --limit 200 --json tagName,publishedAt \
             | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
             | while read -r t at; do
                 [ "$t" = "$TAG" ] && continue
+                if [ -n "$MINE" ] && [[ ! "$at" < "$MINE" ]]; then continue; fi
                 d1=$(echo "$at" | cut -c1-10); d2=$(date -u +%Y-%m-%d)
                 if [ "$d1" = "$d2" ]; then gh release delete "$t" --cleanup-tag --yes || true; fi
               done
