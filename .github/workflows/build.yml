@@ -189,9 +189,9 @@ jobs:
           SYMBOLS="$GITHUB_WORKSPACE/symbols"
           rm -rf "$SYMBOLS"; mkdir -p "$SYMBOLS"
           if ! flutter build apk --release --target-platform android-arm64,android-arm \
-               --build-name=3.0 --build-number=${{ github.run_number }} \
+               --build-name=3.0 --build-number=${{ 100000 + github.run_number }} \
                --obfuscate --split-debug-info="$SYMBOLS" \
-               --dart-define=BUILD=${{ github.run_number }} \
+               --dart-define=BUILD=${{ 100000 + github.run_number }} \
                --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \
                --dart-define=API_BASE=${{ vars.FRIEND_API_BASE }} 2>&1 | tee /tmp/build.log; then
             {
@@ -219,8 +219,8 @@ jobs:
             exit 1
           fi
           [ "$N" -ge 2 ] || echo "::warning::ملف رموز واحد بس — متوقع ملف لكل معمارية"
-          ( cd "$SYMBOLS" && zip -q -r "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip" . )
-          ls -l "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip"
+          ( cd "$SYMBOLS" && zip -q -r "$GITHUB_WORKSPACE/symbols-build-${{ 100000 + github.run_number }}.zip" . )
+          ls -l "$GITHUB_WORKSPACE/symbols-build-${{ 100000 + github.run_number }}.zip"
 
       # كوتة الـ artifacts على الريبو ده بتخلص (جرّبناها في بناء 96 وطلعت
       # "Artifact storage quota has been hit")، والـ release بيتعمل له re-create كل بناء
@@ -230,7 +230,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          RUN: ${{ github.run_number }}
+          RUN: ${{ 100000 + github.run_number }}
         run: |
           Z="symbols-build-${RUN}.zip"
           [ -f "$GITHUB_WORKSPACE/$Z" ] || { echo "::warning::مفيش $Z — مش هحفظ رموز"; exit 0; }
@@ -268,9 +268,9 @@ jobs:
             BADGING=$("$AAPT" dump badging "$APK" | head -1)
             VC=$(echo "$BADGING" | sed -E "s/.*versionCode='([^']*)'.*/\1/")
             VN=$(echo "$BADGING" | sed -E "s/.*versionName='([^']*)'.*/\1/")
-            echo "versionName=$VN versionCode=$VC (المتوقع ${{ github.run_number }})"
-            if [ "$VC" != "${{ github.run_number }}" ]; then
-              echo "::error::versionCode=$VC مش رقم الـ run (${{ github.run_number }}) — الـ APK ده مش من البناء ده"
+            echo "versionName=$VN versionCode=$VC (المتوقع ${{ 100000 + github.run_number }})"
+            if [ "$VC" != "${{ 100000 + github.run_number }}" ]; then
+              echo "::error::versionCode=$VC مش رقم الـ run (${{ 100000 + github.run_number }}) — الـ APK ده مش من البناء ده"
               exit 1
             fi
           else
@@ -401,11 +401,11 @@ jobs:
           TAG=latest
           case "${{ github.ref_name }}" in friend*) TAG=friend-latest ;; esac
           gh release delete "$TAG" --cleanup-tag --yes || true
-          gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ github.run_number }})" \
-            --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
+          gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build ${{ 100000 + github.run_number }})" \
+            --notes "Build ${{ 100000 + github.run_number }} - commit ${{ github.sha }}" --target "${{ github.sha }}"
           # نسخة تانية من ملفات الرموز جنب الـ APK: مساحة الـ artifacts ليها كوتة وبتخلص،
           # والـ release مش بيستهلكها. لو الرفع فشل ما نوقفش النشر.
-          SYMZIP="symbols-build-${{ github.run_number }}.zip"
+          SYMZIP="symbols-build-${{ 100000 + github.run_number }}.zip"
           [ -f "$SYMZIP" ] && gh release upload "$TAG" "$SYMZIP" --clobber || echo "::warning::مرفعتش ملفات الرموز على الـ release"
           {
             echo "## ✅ الـ APK جاهز"
@@ -425,12 +425,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          TAG="build-${{ github.run_number }}"
+          TAG="build-${{ 100000 + github.run_number }}"
           cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
           if gh release view "$TAG" >/dev/null 2>&1; then echo "الإصدار $TAG موجود بالفعل"; else
             gh release create "$TAG" shadow-tunnel.apk \
-              --title "Build ${{ github.run_number }}" \
-              --notes "Build ${{ github.run_number }} - commit ${{ github.sha }}" \
+              --title "Build ${{ 100000 + github.run_number }}" \
+              --notes "Build ${{ 100000 + github.run_number }} - commit ${{ github.sha }}" \
               --target "${{ github.sha }}" || { echo "::warning::مقدرتش أعمل إصدار $TAG"; exit 0; }
           fi
           # نمسح إصدارات build-* التانية اللي في نفس اليوم (نحتفظ بالأحدث)
@@ -443,6 +443,9 @@ jobs:
             | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
             | while read -r t at; do
                 [ "$t" = "$TAG" ] && continue
+                # ولا نمسح إصدار رقمه أكبر من رقمنا مهما كان تاريخه
+                n="${t#build-}"
+                if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "${{ 100000 + github.run_number }}" ]; then continue; fi
                 if [ -n "$MINE" ] && [[ ! "$at" < "$MINE" ]]; then continue; fi
                 d1=$(echo "$at" | cut -c1-10); d2=$(date -u +%Y-%m-%d)
                 if [ "$d1" = "$d2" ]; then gh release delete "$t" --cleanup-tag --yes || true; fi
@@ -453,6 +456,8 @@ jobs:
             | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
             | while read -r t at; do
                 [ "$t" = "$TAG" ] && continue
+                n="${t#build-}"
+                if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "${{ 100000 + github.run_number }}" ]; then continue; fi
                 if [[ "$at" < "$CUTOFF" ]]; then gh release delete "$t" --cleanup-tag --yes || true; fi
               done
           gh release list --limit 10 | head -10
@@ -490,7 +495,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
           MIRROR_REPO: ahmedmobark778/shadow-downloads
-          RUN: ${{ github.run_number }}
+          RUN: ${{ 100000 + github.run_number }}
         run: |
           set -u
           warn() {
@@ -530,7 +535,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         continue-on-error: true      # Artifact storage quota ممكن تخلص (النسخة موجودة في الـ release كمان)
         with:
-          name: dart-symbols-build-${{ github.run_number }}
+          name: dart-symbols-build-${{ 100000 + github.run_number }}
           path: symbols/
           if-no-files-found: warn
           retention-days: 90
@@ -569,7 +574,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          RUN: ${{ github.run_number }}
+          RUN: ${{ 100000 + github.run_number }}
         run: |
           mkdir -p /tmp/ci
           {
