@@ -107,7 +107,7 @@ jobs:
             echo "using keystore from repository secrets"
           else
             echo "::warning::KEYSTORE_BASE64 / KEYSTORE_PASSWORD مش مضبوطين. هستخدم المفتاح القديم المخزّن في Release (مش آمن لو الريبو Public). نفّذ tools/make_keystore.sh وحط الـ Secrets."
-            KS_PASS="${KS_PASS:-shadow-tunnel-release}"; echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            KS_PASS="${KS_PASS:?KEYSTORE_PASSWORD secret is required}"; echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
             if gh release download signing -R "$GITHUB_REPOSITORY" -p shadow-release.jks -D signing 2>/dev/null && [ -s signing/shadow-release.jks ]; then
               echo "using the existing signing key"
             else
@@ -142,7 +142,7 @@ jobs:
       - name: Build APK (embedded Python, no fallback)
         env:
           KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD || 'shadow-tunnel-release' }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x setup_android.sh
