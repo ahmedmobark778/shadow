@@ -811,7 +811,9 @@ class SshEngine(
     // بعد شوية. وكمان أي رد ليه body (صفحة من CDN) كان الـ body بتاعه بيدخل في SSH.
     // هنا: بنقرا بايت بايت لحد آخر الهيدر، وبنرجّع كل اللي اتقرا لو طلع مش HTTP،
     // وبنستهلك الـ body بالظبط (Content-Length أو chunked) قبل التسليم.
-    private fun readHttpReply(pin: PushbackInputStream, sock: Socket, tag: String, unknown: List<String>): Int {
+    // preRequest = طلب تحضيري: أي رد ليه body لازم يتاكل بالكامل ويتشال، و101 معناه إن النفق
+    // نفسه اتحوّل من الطلب التحضيري، فمينفعش نبعت اللي بعده.
+    private fun readHttpReply(pin: PushbackInputStream, sock: Socket, tag: String, unknown: List<String>, preRequest: Boolean = false): Int {
         sock.soTimeout = 8000
         val head = StringBuilder()
         try {
@@ -842,11 +844,13 @@ class SshEngine(
             if (i > 0) hdr[l.substring(0, i).trim().lowercase()] = l.substring(i + 1).trim()
         }
         payloadReply = if (payloadReply.isEmpty()) (tag + first).take(240) else payloadReply
-        if (status >= 300) throw PayloadRejected(httpFailMsg(status, first) + unknownNote(unknown))
+        // الطلب التحضيري بيرجّع 3xx عادي (تحويل لمكان تاني) وده مش رفض للـ payload،
+        // فبنعتبر الفشل من 400 وطالع بس. طلب النفق زي ما هو: أي 3xx عليه فشل.
+        if (status >= (if (preRequest) 400 else 300)) throw PayloadRejected(httpFailMsg(status, first) + unknownNote(unknown))
         val chunked = hdr["transfer-encoding"]?.contains("chunked", true) == true
         val len = hdr["content-length"]?.toLongOrNull() ?: -1L
         // 101 = الـ tunnel اتحوّل، و200 من غير body = CONNECT ناجح. الحالتين الـ stream فيهم SSH خام.
-        val tunnel = status == 101 || (status == 200 && !chunked && len <= 0L)
+        val tunnel = !preRequest && (status == 101 || (status == 200 && !chunked && len <= 0L))
         if (tunnel) return status
         if (chunked) skipChunkedBody(pin, sock)
         else if (len > 0L) {
@@ -857,6 +861,11 @@ class SshEngine(
                 if (r < 0) break
                 left -= r
             }
+        } else if (status != 101) {
+            // مفيش Content-Length ومفيش chunked: البودي بيتقفل بالسكوت. بنقراه لحد سكوت قصير
+            // وبنسيب أول "HTTP/" أو "SSH-" اللي بعده في الـ stream. من غير ده بودي الطلب
+            // التحضيري (زي /cdn-cgi/trace) كان بيدخل في مصافحة SSH ويبوّظها.
+            skipHttpBody(pin, sock, "")
         }
         return status
     }
@@ -932,8 +941,12 @@ class SshEngine(
                 if (!last) {
                     // لازم نقرا رد الطلب التحضيري كله ونرميه، وإلا بودي الرد (زي /cdn-cgi/trace)
                     // بيدخل في مصافحة SSH وبيبوّظها.
-                    val code = readHttpReply(pin, sock, "طلب ${i + 1}: ", unknown)
-                    if (code >= 300) throw PayloadRejected(httpFailMsg(code, payloadReply) + unknownNote(unknown))
+                    val code = readHttpReply(pin, sock, "طلب ${i + 1}: ", unknown, preRequest = true)
+                    if (code == 101) {
+                        // النفق اتحوّل من الطلب التحضيري نفسه — أي طلب تاني بعده بيروح جوه النفق
+                        sock.soTimeout = 0
+                        return pin
+                    }
                 }
             }
         } else {
