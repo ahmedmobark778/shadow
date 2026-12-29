@@ -48,6 +48,8 @@ class TunnelSupervisor(
     private val probeBudgetMs: Long = DEFAULT_PROBE_BUDGET_MS,
     /** فشل فحص ورا بعض قبل ما نقرر إن النفق مات. */
     private val failLimit: Int = DEFAULT_FAIL_LIMIT,
+    /** قراءات «مفيش شبكة» ورا بعض قبل ما نعتبر الشبكة راحت فعلًا. */
+    private val netFailLimit: Int = DEFAULT_NET_FAIL_LIMIT,
     /** أقصى محاولات استرجاع ورا بعض قبل ما نعلن DOWN. */
     private val maxRecovery: Int = DEFAULT_MAX_RECOVERY,
     /** المحرك لسه عايش؟ لو الجلسة نفسها اتقفلت بنقولها فورًا بدل ما نستنى السكوت. */
@@ -61,6 +63,10 @@ class TunnelSupervisor(
         const val DEFAULT_PROBE_BUDGET_MS = 25_000L
         const val DEFAULT_FAIL_LIMIT = 6
         const val DEFAULT_MAX_RECOVERY = 8
+        // قراءة واحدة «مفيش شبكة» مش دليل: أندرويد بيعمل false لحظة أثناء تبديل
+        // واي فاي/داتا أو فحص إنترنت مؤقت. ٣ قراءات (كل لفتين ثانية) = ~٦ ثواني
+        // قبل ما نقرر إن الشبكة راحت — بدل ما نقطع نفق سليم على رفّة واحدة.
+        const val DEFAULT_NET_FAIL_LIMIT = 3
     }
 
     @Volatile var state: State = State.IDLE
@@ -82,6 +88,7 @@ class TunnelSupervisor(
         worker = Thread {
             var recoveries = 0
             var fails = 0
+            var netFails = 0
             var backoff = 2_000L
             while (alive.get()) {
                 try { Thread.sleep(2_000) } catch (_: InterruptedException) { break }
@@ -113,11 +120,15 @@ class TunnelSupervisor(
 
                 // النفق شغال: الشبكة، وبعدها السكوت، وبعدها فحص حقيقي
                 if (!hasNetwork()) {
+                    // قراءة واحدة مش كفاية: بنستنى netFailLimit قراءات ورا بعض.
+                    if (++netFails < netFailLimit) { onStage("بستنى الشبكة..."); continue }
                     note("الشبكة قطعت — بستنى رجوعها")
                     enterRecovery()
                     recoveries = 1
+                    netFails = 0
                     continue
                 }
+                netFails = 0
                 // الجلسة اتقفلت من برّه (السيرفر قفلها أو الشبكة): ده مش «سكوت».
                 // لو استنينا مهلة السكوت كان السبب بيضيع والنفق بيبان كأنه معلّق.
                 if (!isAlive()) {
