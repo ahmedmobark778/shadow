@@ -40,11 +40,7 @@ class ShadowVpnService : VpnService() {
         @Volatile var lastError: String? = null
         @Volatile var stage: String = ""
         @Volatile var diag: String = ""
-        // الإصلاح الذاتي (Diagnose) بيشتغل بره الخدمة، لكنه محتاج نفس حماية السوكيت
-        // ونفس حل الأسماء الحقيقي، وإلا الفحص وهو متصل بيروح على عنوان وهمي ويفشل غلط.
-        @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
-        @Volatile var resolveHook: ((String) -> String?)? = null
-        // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من عنوان الـ tun
+        // اسم واجهة الـ TUN (tun0/tun1...) — بنلاقيه من العنوان 198.18.0.1
         // عشان نقرا عدّاد النظام للواجهة ونقارنه بعدّاد SSH (كشف إعادة الإرسال).
         @Volatile var tunIface: String? = null
         // وضع الاتصال الحالي ولحظة بدايته — بيتحطوا في سبب القطع عشان نعرف
@@ -53,33 +49,6 @@ class ShadowVpnService : VpnService() {
         @Volatile var liveSince: Long = 0
         // سبب آخر انقطاع (وقت ما كان شغال، وسكوت قد إيه) — بيتعرض في التشخيص وبيتبعت في السجل
         @Volatile var lastDrop: String = ""
-        // آخر تشخيص كامل قبل القطع (عدّادات الطلبات/مركون/زحمة) — بيتقرأ بعد وقوف الخدمة
-        @Volatile var lastDiag: String = ""
-        // عدّاد محاولات الاتصال: بيتزوّد مع كل ACTION_START، و`begin` بيستناه يتغيّر
-        // بدل ما يعتبر `running` بتاع نفق قديم نجاح للمحاولة الجديدة.
-        @Volatile var startSeq: Int = 0
-        // عناوين النفق. قبل كده كانت 198.18.0.1 والـ DNS 198.18.0.2 — الاتنين جوه مدى
-        // العناوين الوهمية اللي mapdns بيوزّع منها، فاسم ممكن ياخد عنوان الـ tun نفسه.
-        const val TUN_IP = "10.111.222.1"
-        const val TUN_DNS = "10.111.222.2"
-        // مدى mapdns لازم يكون مدى تاني غير مدى الـ tun نفسه.
-        // كان 10.111.222.0/24 والـ tun .1 والـ DNS .2 — يعني mapdns كان ممكن يوزّع
-        // عنوان الـ tun نفسه على اسم موقع، والاتصال بيه مايدخلش النفق أصلاً.
-        // المدى بقى 10.111.223.0/24، والعناوين دي بتعدّي من النفق لأن الراوت 0.0.0.0/0.
-        const val TUN_NET = "10.111.223.0"
-        // hev بياخد netmask كعدد بتات (زي 24)، مش شكل 255.255.255.0
-        const val TUN_MASK = "24"
-    // نتيجة آخر فحص حقيقي من جوّه النفق: null = مش معروف (وضع مش بيسمح بالفحص)،
-    // true = بايتات عدّت من النفق ورجعت، false = الخدمة شغالة والترافيك مش بيعدّي.
-    // الحالة اللي الشاشة بتعرضها لازم تيجي من هنا، مش من `running` لوحدها.
-    @Volatile var tunOk: Boolean? = null
-    @Volatile var tunProbe: String = ""
-    /**
-     * عدّاد محرك النفق نفسه (hev): اللي قاراه من الـtun فعلاً.
-     * ده أهم رقم في التشخيص: لو الـtun بيستقبل بايتات والرقم ده صفر، يبقى محدش بيقرا
-     * الـtun — النفق قايم والجهاز مش جوّاه. ولو الرقم ده بيتحرك، القراية شغالة والمشكلة بعدها.
-     */
-    fun hevStats(): LongArray = try { TProxyService.TProxyGetStats() ?: LongArray(0) } catch (_: Throwable) { LongArray(0) }
         // عدد مرات الانقطاع في الجلسة الحالية (بيتعرض في التشخيص)
         @Volatile var drops: Int = 0
         // إعادة الاتصال تلقائياً لو النفق وقع أو الشبكة اتقطعت (بيتغيّر من الزرار في التطبيق)
@@ -88,10 +57,19 @@ class ShadowVpnService : VpnService() {
         @Volatile var compress = true
         // حل الأسماء عند العميل من خلال النفق (زي NetMod)
         @Volatile var tunnelDns = true
+        // --- دي إضافات صغيرة عشان باقي الكود الحالي يكمبايل ---
+        // (MainActivity بيسأل عن رقم المحاولة وحالة الفحص، وSshEngine بيقرا عدّاد المحرك،
+        //  وDiagnose بياخد هوكس الحماية/حل الأسماء). مفيش أي حاجة منها في مسار الاتصال.
+        @Volatile var startSeq: Int = 0
+        @Volatile var lastDiag: String = ""
+        @Volatile var tunOk: Boolean? = null
+        @Volatile var tunProbe: String = ""
+        @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
+        @Volatile var resolveHook: ((String) -> String?)? = null
+        fun hevStats(): LongArray = try { TProxyService.TProxyGetStats() ?: LongArray(0) } catch (_: Throwable) { LongArray(0) }
     }
 
     private var tun: ParcelFileDescriptor? = null
-    private var bridge: TunBridge? = null
     private var core: CoreController? = null
     private var ssh: SshEngine? = null
     @Volatile private var sshLink = ""
@@ -112,8 +90,8 @@ class ShadowVpnService : VpnService() {
             ACTION_STOP -> { stopAll(); return START_NOT_STICKY }
             ACTION_START -> {
                 startFg()
+                startSeq++      // MainActivity بيستنى الرقم ده يتغيّر عشان يعرف إن المحاولة بدأت
                 lastDrop = ""   // محاولة جديدة = سطر انقطاع فاضي (كان بيفضل من المحاولة اللي قبلها)
-                lastDiag = ""   // ونفس الحاجة لآخر تشخيص: محاولة جديدة مش بتحمل عدّادات اللي قبلها
                 val link = intent.getStringExtra(EXTRA_LINK) ?: run { stopAll(); return START_NOT_STICKY }
                 if (starting) return START_NOT_STICKY   // محاولة شغالة بالفعل: منبدأش واحدة فوقها
                 if (running) {
@@ -126,20 +104,16 @@ class ShadowVpnService : VpnService() {
                     try { Thread.sleep(400) } catch (_: InterruptedException) {}
                 }
                 starting = true; lastError = null; stage = "جاري التحضير..."
-                // رقم لكل محاولة جديدة: اللي بينادي `begin` بيستناه يتغيّر عشان يعرف إن
-                // المحاولة اللي طلبها بدأت فعلاً، مش نفق قديم لسه شغال.
-                startSeq++
                 allowedApps = intent.getStringArrayExtra(EXTRA_APPS)
                 dnsPref = intent.getStringExtra(EXTRA_DNS)?.takeIf { it.isNotBlank() }
-                val mine = attempt
-                Thread { start(link, mine) }.start()
+                Thread { start(link) }.start()
             }
         }
         return START_NOT_STICKY
     }
 
     // عنوان السيرفر الحقيقي: بيتحل من الشبكة الحقيقية (مش من النفق) وبيتكاش.
-    // التطبيق نفسه جوه النفق، فمحلّل النظام بيرجّع عنوان وهمي من مدى mapdns،
+    // التطبيق نفسه جوه النفق، فمحلّل النظام بيرجّع عنوان وهمي من 198.18.0.0/15،
     // وأي إعادة اتصال كانت بتفشل على «عنوان السيرفر: 198.18.0.22» وتقعد ٩٠ ثانية على الفاضي.
     private val resolvedIps = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -285,24 +259,13 @@ class ShadowVpnService : VpnService() {
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
-    private fun connectWithPlan(link: String, mine: Int = attempt): Boolean {
+    private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
-            if (mine != attempt) return false   // اتلغت: مفيش محاولة جديدة
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            var ok = trySsh(at.link, mine)
-            if (!ok && mine == attempt && at.link.isNotEmpty() &&
-                (lastAttempt.contains("closed by foreign host", true) ||
-                 lastAttempt.contains("End of IO Stream", true) ||
-                 lastAttempt.contains("قفل الاتصال قبل", true))) {
-                // الجبهة قفلت قبل ما تبعت SSH: نفس السيرفر بيتجرّب تاني بدل ما يتحسب ميت
-                stage = "السيرفر قفل قبل الرد — بحاول تاني على نفس السيرفر..."
-                try { Thread.sleep(400) } catch (_: InterruptedException) {}
-                ok = trySsh(at.link, mine)
-            }
-            if (ok) {
+            if (trySsh(at.link)) {
                 rememberGood(at.label)
                 connectedAt = System.currentTimeMillis()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
@@ -326,20 +289,8 @@ class ShadowVpnService : VpnService() {
     @Volatile private var allowedApps: Array<String>? = null
     @Volatile private var dnsPref: String? = null
 
-    // رقم المحاولة الحالية. أي إلغاء بيزوّده، والمحاولة القديمة بتشوف الرقم اتغيّر فتخرج.
-    // قبل كده stopAll كانت بتقفل الـ tun والخدمة، والثريد اللي بيعمل connect بيكمّل شغله،
-    // يطلّع tun جديد ويحط running = true — يعني المستخدم داس إلغاء والتطبيق يقول «متصل».
-    @Volatile private var attempt = 0
-    @Volatile private var probeOn = false
-    @Volatile private var probeFails = 0
-    @Volatile private var pendingEng: SshEngine? = null
-
-    private fun start(link: String, mine: Int) {
+    private fun start(link: String) {
         try {
-            if (mine != attempt) return   // اتلغت قبل ما تبدأ
-            // الفحص بياخد نفس أدوات الخدمة: protect للسوكيت وحل الأسماء الحقيقي
-            protectHook = { sk -> protect(sk) }
-            resolveHook = ::resolveRealAddress
             val isSsh = link.startsWith("ssh://")
             sshLink = link
             fastOk = true
@@ -349,13 +300,11 @@ class ShadowVpnService : VpnService() {
                 // فيبقى شكله متصل ومفيش أي حاجة بتوصّل الترافيك = "متصل ومفيش نت".
                 // 90 ثانية + أطول خطة (75 ثانية) = أقل من مهلة MainActivity (180 ثانية)،
                 // فالمستخدم بيشوف سبب حقيقي بدل "انتهت المهلة".
-                // ٤٥ ثانية: السيرفر الميت بقى بيتعلّم في SshEngine (فشل مرتين ← مركون ٥ دقايق)،
-                // فمش لازم نقصّر المهلة على السيرفرات البطيئة الشغالة. الرسالة اللي تحت
-                // بتقول ٤٥، ولازم الرقم يطابقها.
+                // ٤٥ ثانية بدل ٩٠: سيرفر ميت كان بياكل الميزانية كلها في أوضاعه،
+                // والمستخدم يستنى دقيقة ونص على سيرفر واحد.
                 val deadline = System.currentTimeMillis() + 45_000L
                 var round = 0
                 while (true) {
-                    if (mine != attempt) return   // اتلغت وإحنا بنحاول
                     if (!hasUnderlyingNetwork()) {
                         stage = "مفيش شبكة، مستنّي رجوعها..."
                         if (!autoReconnect || System.currentTimeMillis() > deadline)
@@ -367,7 +316,7 @@ class ShadowVpnService : VpnService() {
                             "\n\nمقدرتش أفتح النفق في ٤٥ ثانية. جرّب سيرفر تاني أو شبكة تانية.")
                     round++
                     stage = if (round == 1) "جاري الاتصال بالسيرفر..." else "السيرفر ما ردّش، بحاول تاني ($round)..."
-                    if (connectWithPlan(link, mine)) break
+                    if (connectWithPlan(link)) break
                     if (fatalMsg != null) throw IllegalStateException(fatalMsg)
                     Thread.sleep(1500)
                 }
@@ -387,23 +336,21 @@ class ShadowVpnService : VpnService() {
 
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
-            val dns = if (isSsh) TUN_DNS else (dnsPref ?: "1.1.1.1")
-            // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
-            // بدل 127.0.0.1 عشان الأجهزة اللي على النقطة تقدر توصله. مقفولة افتراضياً.
-            val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-                .getString("flutter.pref:share", "0") == "1"
-            val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
-            val pickedApps = allowedApps?.filter { it != packageName }.orEmpty()
-            // كل حاجة بين الـ tun والمحرك بقت في TunBridge: العنوان، الراوت، الـ DNS،
-            // الـ fd، إعداد hev، والتحقق إن المحرك قام فعلاً.
-            val br = TunBridge(this)
-            bridge = br
-            tun = br.buildTun(
-                Builder(), TUN_IP, dns,
-                excludeSelf = !isSsh,
-                allowApps = pickedApps.toTypedArray().takeIf { it.isNotEmpty() },
-                extraDns = if (isSsh) null else (if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
-            )
+            val dns = if (isSsh) "198.18.0.2" else (dnsPref ?: "1.1.1.1")
+            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1300)
+                .addAddress("198.18.0.1", 32).addRoute("0.0.0.0", 0)
+                .addDnsServer(dns)
+            if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
+            // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
+            // Xray: سوكتاته جوه النواة ومينفعش نحميها، فالتطبيق كله بره النفق لمنع الحلقة.
+            val picked = allowedApps?.filter { it != packageName }.orEmpty()
+            if (picked.isNotEmpty()) {
+                // تسريع الألعاب: التطبيقات المختارة بس هي اللي بتعدّي من النفق، والباقي (والتطبيق نفسه) مباشر
+                var added = 0
+                for (a in picked) try { b.addAllowedApplication(a); added++ } catch (_: Exception) {}
+                if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
+            } else if (!isSsh) b.addDisallowedApplication(packageName)
+            tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
             liveSince = System.currentTimeMillis()
             liveMode = if (isSsh) {
                 val m = Regex("mode=([a-z_]+)").find(link)?.groupValues?.get(1).orEmpty()
@@ -411,27 +358,47 @@ class ShadowVpnService : VpnService() {
             } else "xray"
             tunIface = try {
                 java.net.NetworkInterface.getNetworkInterfaces().toList()
-                    .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == TUN_IP } }?.name
+                    .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == "198.18.0.1" } }?.name
             } catch (_: Throwable) { null }
 
-            if (mine != attempt) {   // اتلغت بعد ما النفق اتفتح: نقفل اللي فتحناه ونخرج
-                br.stop(); tun = null; bridge = null
-                return
+            val cfg = File(filesDir, "tun.yml")
+            // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
+            // بدل 127.0.0.1 عشان الأجهزة اللي على النقطة تقدر توصله. مقفولة افتراضياً.
+            val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+                .getString("flutter.pref:share", "0") == "1"
+            val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
+            val yml = StringBuilder("tunnel:\n  mtu: 1300\n  ipv4: 198.18.0.1\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
+            // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
+            // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
+            // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
+            if (isSsh) yml.append("mapdns:\n  address: 198.18.0.2\n  port: 53\n  network: 198.18.0.0\n  netmask: 255.255.0.0\n  cache-size: 10000\n")
+            else yml.append("  udp: 'udp'\n")
+            // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
+            // tcp-read-write-timeout كان 120 ثانية: أي اتصال ساكت دقيقتين (تاب مفتوح، websocket، لعبة) كان بيتقفل.
+            // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
+            // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
+            // ونزل من 1400 لـ 1300: جوه SSH فيه TLS وSSH وTCP فوق بعض، فالـ 1400 كان بيتقطّع
+            // على الشبكة والجزء الضايع بيتبعت تاني — وده بياكل داتا من غير ما يبان في السرعة.
+            // 1300 بيسيب هامش آمن، والفرق بيبان في سطر «داتا الـ TUN / SSH» في التشخيص.
+            // بافر أكبر بكتير: على شبكة بخطوة 300-600ms البافر الصغير هو اللي بيحدد السرعة، مش البروتوكول.
+            // البافر بيتحدد على حسب رام الجهاز: 128 ميجا على الأجهزة الكبيرة، وأقل على الصغيرة
+            // عشان مايحصلش OOM على موبايلات 32-بت برام 2 جيجا.
+            val ramGb = try {
+                val mi = android.app.ActivityManager.MemoryInfo()
+                (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+                mi.totalMem / (1024L * 1024L * 1024L)
+            } catch (_: Throwable) { 4L }
+            // البافر بيتحدد من رام الجهاز بس — مفيش مفتاح للمستخدم يغيّره.
+            // القيم دي هي نفسها اللي كانت بتدي السرعة الأحسن على SSH.
+            val tcpBuf = when {
+                ramGb >= 6L -> 134217728   // 128 MB
+                ramGb >= 4L -> 100663296   // 96 MB
+                ramGb >= 3L -> 67108864    // 64 MB
+                else -> 33554432           // 32 MB
             }
-            if (!br.startEngine(
-                    isSsh = isSsh,
-                    tunIp = TUN_IP,
-                    tunDns = TUN_DNS,
-                    socksPort = LinkParser.SOCKS_PORT,
-                    bindAddr = bindAddr,
-                    mapdnsNetwork = TUN_NET,
-                    mapdnsMask = TUN_MASK.toInt()
-                )) {
-                // المحرك ماقامش: المتصل لازم يفشل بسبب واضح، مش يعرض "متصل"
-                val why = br.lastError ?: "محرك النفق ماقامش"
-                br.stop(); tun = null; bridge = null
-                throw IllegalStateException(why)
-            }
+            yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
+            cfg.writeText(yml.toString())
+            TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
             // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
             // "متصل" وإحنا لسه في نص المصادقة
             running = true
@@ -439,12 +406,7 @@ class ShadowVpnService : VpnService() {
             holdWake()
             starting = false
             if (isSsh) startSupervisor()
-            // فحص الترافيك من جوّه النفق: من غير كده «متصل» معناها «الخدمة شغالة» بس.
-            if (!isSsh) tunProbe = "وضع Xray — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
-            else if (pickedApps.isNotEmpty()) tunProbe = "وضع تطبيقات مختارة — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
-            startTunProbe(isSsh && pickedApps.isEmpty())
         } catch (e: Throwable) {
-            if (mine != attempt) return   // اتلغت: مش خطأ نعرضه للمستخدم
             Log.e("ShadowVpn", "start failed", e)
             // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
             val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
@@ -454,10 +416,9 @@ class ShadowVpnService : VpnService() {
     }
 
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
-    private fun trySsh(link: String, mine: Int = attempt): Boolean {
+    private fun trySsh(link: String): Boolean {
         fatalMsg = null
         val eng = SshEngine(link, { stage = it }, { sk -> protect(sk) }, fastOk, compress && fastOk, dnsPref ?: "1.1.1.1", tunnelDns, ::resolveRealAddress)
-        pendingEng = eng   // عشان stopAll تقدر تقطع محاولة شغالة، مش تسيبها تكمّل لوحدها
         // مهلة صارمة للمحاولة الواحدة: سيرفر بيقبل TCP وبيسكت في نص المصادقة كان
         // بيسيب المحاولة معلّقة للأبد والواجهة على "جاري الاتصال" لحد ما يقفل التطبيق.
         // بنشغّل المحاولة في ثريد، ولو عدّت المهلة بنقفل السوكيت ونعتبرها فاشلة ونكمّل للي بعدها.
@@ -492,67 +453,14 @@ class ShadowVpnService : VpnService() {
             if (m.contains("Auth", true) || e is IllegalArgumentException || e is IllegalStateException) fatalMsg = lastAttempt
             return false
         }
-        if (mine != attempt) { try { eng.stop() } catch (_: Throwable) {}; pendingEng = null; return false }
         ssh = eng
         stage = "فحص النفق..."
-        if (eng.selfTestBlocking()) { pendingEng = null; return true }
+        if (eng.selfTestBlocking()) return true
         fastOk = false
         lastAttempt = "السيرفر اتصل بس مش بيمرّر الترافيك (${eng.selfTestText})"
         try { eng.stop() } catch (_: Throwable) {}
         ssh = null
-        pendingEng = null
         return false
-    }
-
-    /// فحص حقيقي للمسار كله: السوكيت هنا **مش محمي**، فبيعدّي من الـ tun ← hev ←
-    /// السوكس المحلي ← قناة SSH. نجاحه معناه إن بايتات خرجت ورجعت، مش إن قناة اتفتحت.
-    /**
-     * فحص النفق: مصافحة TLS كاملة على ٤٤٣ من جوّه الـ tun.
-     * قبل كده كان طلب HTTP على ٨٠ — وسيرفرات 09vpn بتحجب ٨٠، فكان بيقول
-     * «مفيش ترافيك» والمسار سليم. TLS كامل = بايتات رايحة وجاية فعلاً.
-     */
-    private fun probeOnce(): Boolean {
-        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 443, "www.google.com" to 443)) {
-            try {
-                val raw = java.net.Socket()
-                try {
-                    raw.connect(java.net.InetSocketAddress(h, p), 7000)
-                    raw.soTimeout = 7000
-                    val ss = javax.net.ssl.SSLContext.getDefault().socketFactory
-                        .createSocket(raw, h, p, true) as javax.net.ssl.SSLSocket
-                    ss.soTimeout = 7000
-                    ss.startHandshake()
-                    try { ss.close() } catch (_: Throwable) {}
-                    return true
-                } finally { try { raw.close() } catch (_: Throwable) {} }
-            } catch (_: Throwable) {}
-        }
-        return false
-    }
-
-    private fun startTunProbe(canProbe: Boolean) {
-        probeOn = false
-        tunOk = null
-        probeFails = 0
-        if (!canProbe) return
-        probeOn = true
-        Thread {
-            // مهلة صغيرة الأول: hev لسه بيقوم، والفشل في أول ثانية مش دليل على حاجة
-            try { Thread.sleep(2500) } catch (_: InterruptedException) {}
-            while (probeOn) {
-                val ok = probeOnce()
-                if (ok) {
-                    probeFails = 0
-                    tunOk = true
-                    tunProbe = "TLS كامل عدّى من النفق ورجع"
-                } else {
-                    probeFails++
-                    // فشلتين ورا بعض = مش رفرفة: النفق شغال والترافيك مش بيعدّي
-                    if (probeFails >= 2) { tunOk = false; tunProbe = "مفيش بيانات رجعت من النفق في آخر فحصين (TLS ٤٤٣)" }
-                }
-                try { Thread.sleep(if (tunOk == false) 10_000L else 25_000L) } catch (_: InterruptedException) {}
-            }
-        }.apply { isDaemon = true }.start()
     }
 
     // wake lock: من غير كده الأندرويد بينيم الجهاز والنفق بيموت في الخلفية (دوز/سكرين مقفول)
@@ -624,38 +532,20 @@ class ShadowVpnService : VpnService() {
             onTick = { diag = try { ssh?.diag() ?: diag } catch (_: Throwable) { diag } },
             reasonText = {
                 try { ssh?.diag()?.lineSequence()?.take(2)?.joinToString(" • ") ?: "" } catch (_: Throwable) { "" }
-            },
-            isAlive = { try { ssh?.isAlive() == true } catch (_: Throwable) { true } }
+            }
         ).also { it.attach() }
     }
 
     private fun stopAll(stopSelfToo: Boolean = true) {
-        protectHook = null
-        resolveHook = null
         tunIface = null
         try { sup?.stop() } catch (_: Throwable) {}
         sup = null
         running = false
         starting = false
-        // إلغاء حقيقي: رقم جديد بيخلّي أي ثريد محاولة قديم يخرج من نفسه، والمحرك المعلّق
-        // بيتقفل بدل ما يفضل بيحاول في الخلفية.
-        attempt++
-        try { pendingEng?.stop() } catch (_: Throwable) {}
-        pendingEng = null
-        probeOn = false
-        tunOk = null
-        tunProbe = ""
-        // آخر تشخيص بيفضل محفوظ قبل ما نفضي الحالي: التطبيق بيقراه وقت القطع
-        // فيكتب العدّادات في سطر «انقطع الاتصال».
-        // الشرط مهم: stopAll بتتنادى أكتر من مرة (onRevoke، onTaskRemoved، onDestroy)،
-        // والنداء التاني كان بيكتب سلسلة فاضية فوق آخر تشخيص حقيقي — فالعدّادات كانت
-        // بتضيع بالظبط في اللحظة اللي محتاجينها فيها.
-        if (diag.isNotEmpty()) lastDiag = diag
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         dropWake()
-        try { bridge?.stop() } catch (_: Throwable) {}
-        bridge = null
+        try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null
         unregisterNetCb()
