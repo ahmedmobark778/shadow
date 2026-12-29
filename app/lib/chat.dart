@@ -79,6 +79,9 @@ class _ChatPageState extends State<ChatPage> {
   Timer? _poll;
   bool _busyLoad = false;
 
+  // نفس قايمة السيرفر بالحرف (REACTS). لازم تتطابق وإلا السيرفر بيرد bad_emoji.
+  static const List<String> kChatReacts = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+
   @override
   void initState() {
     super.initState();
@@ -534,11 +537,65 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// تفاعل على رسالة: نفس المسار اللي السيرفر بيقبله، وبعدها بنعيد التحميل
+  /// عشان العدّاد يظهر فوراً. قبل كده الشاشة الجديدة ما كانتش بتنادي المسار ده
+  /// خالص — فالتفاعل كان موجود على السيرفر ومش موجود في التطبيق.
+  Future<void> _react(Map m, String emoji) async {
+    final id = '${m['id'] ?? ''}';
+    if (id.isEmpty || id.startsWith('tmp-')) return;   // رسالة لسه في الطابور
+    try {
+      await Api.post('/chat/$id/react', {'emoji': emoji}, const Duration(seconds: 15));
+      await _load(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => note = Api.offline ? 'مفيش اتصال — التفاعل ما اتبعتش.' : 'مقدرتش أتفاعل: $e');
+    }
+  }
+
+  /// الاقتباس في الرد: الاسم + الكلام. لو الرسالة صورة/تسجيل/ملصق فالنص فاضي،
+  /// والاقتباس كان بيطلع فاضي تماماً — يعني اللي بيرد عليه مش باين خالص.
+  String _replyLabel(Map rep) {
+    final who = '${rep['name'] ?? ''}'.trim();
+    var body = '${rep['text'] ?? ''}'.trim();
+    if (body.isEmpty) {
+      final id = '${rep['id'] ?? ''}';
+      Map orig = const {};
+      for (final x in msgs) { if ('${x['id'] ?? ''}' == id) { orig = x; break; } }
+      final a = orig['att'];
+      final st = '${orig['sticker'] ?? rep['sticker'] ?? ''}';
+      if (a is Map) {
+        final k = '${a['kind'] ?? ''}';
+        body = k == 'image' ? 'صورة' : (k == 'audio' ? 'تسجيل صوتي' : 'ملف');
+      } else if (st.isNotEmpty) {
+        body = kStickers[st] ?? 'ملصق';
+      } else {
+        body = 'رسالة';
+      }
+    }
+    return who.isEmpty ? body : '$who: $body';
+  }
+
   void _sheet(Map m) {
     final mine = m['mine'] == true || m['userId'] == Api.user?['id'];
     showCupertinoModalPopup<void>(
       context: context,
       builder: (c) => CupertinoActionSheet(
+        // صف الإيموجي فوق على طول: ضغطة واحدة، مش قايمة جوه قايمة
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            for (final e in kChatReacts)
+              GestureDetector(
+                onTap: () { Navigator.pop(c); _react(m, e); },
+                child: Container(
+                  width: 42, height: 42,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(color: Color(0x22FFFFFF), shape: BoxShape.circle),
+                  child: Text(e, style: const TextStyle(fontSize: 21)),
+                ),
+              ),
+          ],
+        ),
         actions: [
           CupertinoActionSheetAction(
             onPressed: () { Navigator.pop(c); setState(() => replyTo = m); },
@@ -647,7 +704,7 @@ class _ChatPageState extends State<ChatPage> {
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsets.all(6),
                       decoration: BoxDecoration(color: const Color(0x33000000), borderRadius: BorderRadius.circular(8)),
-                      child: Text('↩ ${rep['text'] ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis,
+                      child: Text('↩ ${_replyLabel(rep)}', maxLines: 2, overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 11, color: CupertinoColors.systemGrey)),
                     ),
                   if (att != null && att['kind'] == 'image')
@@ -695,6 +752,29 @@ class _ChatPageState extends State<ChatPage> {
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(text, style: const TextStyle(fontSize: 15)),
                     ),
+                  // عدّاد التفاعلات: السيرفر بيرجّع {إيموجي: عدد} و`mine` إيموجيي أنا.
+                  // الشاشة كانت بتستقبلهم وترميهم، فالمستخدم كان بيتفاعل ومش شايف حاجة.
+                  if (m['react'] is Map && (m['react'] as Map).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(spacing: 6, runSpacing: 4, children: [
+                        for (final e in (m['react'] as Map).entries)
+                          if ('${e.value}' != '0')
+                            GestureDetector(
+                              onTap: () => _react(m, '${e.key}'),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: '${m['mine'] ?? ''}' == '${e.key}'
+                                      ? kAccentC.withValues(alpha: 0.30)
+                                      : const Color(0x22FFFFFF),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text('${e.key} ${e.value}', style: const TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                      ]),
+                    ),
                   Padding(
                     padding: const EdgeInsets.only(top: 3),
                     child: Text(pending ? 'بيتبعت...' : _time(m['at']),
@@ -735,7 +815,7 @@ class _ChatPageState extends State<ChatPage> {
             Row(children: [
               const Icon(CupertinoIcons.reply, size: 16),
               const SizedBox(width: 6),
-              Expanded(child: Text('رد على: ${replyTo?['text'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
+              Expanded(child: Text('رد على: ${_replyLabel(replyTo ?? const {})}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))),
               CupertinoButton(padding: EdgeInsets.zero, onPressed: () => setState(() => replyTo = null),
                   child: const Icon(CupertinoIcons.xmark_circle_fill, size: 18)),
             ]),
