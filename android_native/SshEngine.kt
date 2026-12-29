@@ -13,6 +13,21 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.io.InputStream
 
+
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
 /**
  * سجل JSch: المكتبة نفسها بتكتب سبب القطع (session is down، channel closed،
  * connection reset…). من غير السجل ده إحنا بنشوف «الجلسة اتقفلت» بس ومش عارفين مين
@@ -46,19 +61,6 @@ object JschLog {
     @Synchronized fun tail(n: Int = 3): String = lines.toList().takeLast(n).joinToString(" • ")
     @Synchronized fun clear() = lines.clear()
 }
-import java.io.OutputStream
-import java.io.PushbackInputStream
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * نفق SSH: [TCP أو بروكسي] -> [TLS بـ SNI] -> [payload] -> SSH -> SOCKS5 محلي على 127.0.0.1:10808
