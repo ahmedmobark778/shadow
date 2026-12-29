@@ -332,8 +332,28 @@ class SshEngine(
             (if (payloadUnknown.isNotEmpty()) "\nتوكنات مش مدعومة: $payloadUnknown" else "") +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
+            hevLine() +
             (if (reqLog.isNotEmpty()) "\nآخر الطلبات: ${reqLog.joinToString(" • ")}" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
+
+    /**
+     * عدّاد محرك النفق (hev) جنب عدّاد SSH.
+     * السطر ده بيقول بالظبط مين اللي واقف: الجهاز مش بيبعت، ولا hev مش بيقرا،
+     * ولا القراية شغالة والقناة هي اللي مقفولة.
+     */
+    private fun hevLine(): String {
+        val st = ShadowVpnService.hevStats()
+        if (st.isEmpty()) return ""
+        // hev بيرجّع [tx, rx] بالترتيب
+        val tx = st.getOrElse(0) { 0L }
+        val rx = st.getOrElse(1) { 0L }
+        val verdict = when {
+            tx == 0L && rx == 0L && bytesUp + bytesDown > 0 -> " ← محرك النفق ماسكش ولا بايت"
+            tx == 0L && rx == 0L -> " ← لسه مفيش ترافيك من الجهاز"
+            else -> ""
+        }
+        return "\nمحرك النفق (hev): طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو$verdict"
+    }
 
     /// سطر مقارنة: اللي عدّى على واجهة الـ TUN مقابل اللي عدّى على SSH.
     /// النسبة ١.٠ = مفيش زيادة. ٢.٠ = التطبيق بيستهلك الضعف (إعادة إرسال).
