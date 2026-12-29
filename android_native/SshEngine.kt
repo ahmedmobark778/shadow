@@ -528,6 +528,10 @@ class SshEngine(
     /** النفق لسه شغال؟ (جلسة SSH متصلة وسوكيت الـ SOCKS المحلي مفتوح) */
     fun isAlive(): Boolean = running && (session?.isConnected == true) && (server?.isClosed == false)
 
+    /** تشريح isAlive: أي شرط من التلاتة اللي وقع — بيتسجل وقت القطع. */
+    fun aliveParts(): String =
+        "running=$running session=${session?.isConnected == true} serverOpen=${server?.isClosed == false}"
+
     /** كام مللي من آخر بايت عدّى من النفق */
     fun idleMs(): Long = System.currentTimeMillis() - lastData
 

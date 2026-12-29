@@ -145,6 +145,8 @@ class TunnelSupervisor(
     }
 
     private fun note(why: String) {
+        // نسجّل الفرع اللي قرر القطع — «انقطاع» لوحدها مش بتقول مين قرر ولا ليه.
+        JschLog.add("SUP: $why")
         drops++
         lastDrop = "انقطاع #$drops: $why"
         try { onDrop(lastDrop) } catch (_: Throwable) {}
