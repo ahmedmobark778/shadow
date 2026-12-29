@@ -436,23 +436,14 @@ class ShadowVpnService : VpnService() {
             // ونزل من 1400 لـ 1300: جوه SSH فيه TLS وSSH وTCP فوق بعض، فالـ 1400 كان بيتقطّع
             // على الشبكة والجزء الضايع بيتبعت تاني — وده بياكل داتا من غير ما يبان في السرعة.
             // 1300 بيسيب هامش آمن، والفرق بيبان في سطر «داتا الـ TUN / SSH» في التشخيص.
-            // بافر أكبر بكتير: على شبكة بخطوة 300-600ms البافر الصغير هو اللي بيحدد السرعة، مش البروتوكول.
-            // البافر بيتحدد على حسب رام الجهاز: 128 ميجا على الأجهزة الكبيرة، وأقل على الصغيرة
-            // عشان مايحصلش OOM على موبايلات 32-بت برام 2 جيجا.
-            val ramGb = try {
-                val mi = android.app.ActivityManager.MemoryInfo()
-                (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
-                mi.totalMem / (1024L * 1024L * 1024L)
-            } catch (_: Throwable) { 4L }
-            // البافر بيتحدد من رام الجهاز بس — مفيش مفتاح للمستخدم يغيّره.
-            // القيم دي هي نفسها اللي كانت بتدي السرعة الأحسن على SSH.
-            val tcpBuf = when {
-                ramGb >= 6L -> 134217728   // 128 MB
-                ramGb >= 4L -> 100663296   // 96 MB
-                ramGb >= 3L -> 67108864    // 64 MB
-                else -> 33554432           // 32 MB
-            }
-            yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
+            // بافر hev: ٦٤ كيلو، مش ١٢٨ ميجا.
+            // ده أخطر سطر كان في الملف: hev بيحجز البافر ده **لكل جلسة TCP**، والافتراضي
+            // اللي المكتبة نفسها بتستخدمه 64 كيلو. إحنا كنا حاطينه ٣٢–١٢٨ ميجا، يعني
+            // ٢٠ جلسة = أكتر من ٢ جيجا رام. الأندرويد بيفشل الحجز، الجلسة بتموت قبل ما
+            // تنقل بايت واحد — وده بالظبط شكل «متصل» و«داتا النفق ٠/٠» و«طلبات: ١».
+            // الرقم الكبير ما بيسرّعش حاجة: السرعة بتتحدد بنافذة TCP بتاعة lwIP ونافذة
+            // قناة SSH، مش بحجم البافر. ٦٤ كيلو = نفس افتراضي المكتبة.
+            yml.append("misc:\n  tcp-buffer-size: 65536\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
             if (mine != attempt) {   // اتلغت بعد ما النفق اتفتح: نقفل اللي فتحناه ونخرج
                 try { tun?.close() } catch (_: Throwable) {}

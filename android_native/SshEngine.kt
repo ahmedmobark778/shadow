@@ -575,7 +575,10 @@ class SshEngine(
     private fun tuneChannelWindow(ch: Any) {
         try {
             val cls = Class.forName("com.jcraft.jsch.Channel")
-            val pairs = listOf("setLocalWindowSizeMax" to 64 * 1024 * 1024, "setLocalWindowSize" to 64 * 1024 * 1024, "setLocalPacketSize" to 128 * 1024)
+            // ٢ ميجا مش ٦٤: JSch بيحجز بافر بحجم النافذة **لكل قناة**، و٦٤ ميجا × عشرات
+            // القنوات = انفجار رام بيقتل الجلسات قبل ما تنقل داتا. ٢ ميجا عند ١٠٠ مللي
+            // خطوة = ٢٠ ميجا/ثانية نظرياً، أكتر من أي خط موبايل.
+            val pairs = listOf("setLocalWindowSizeMax" to 2 * 1024 * 1024, "setLocalWindowSize" to 2 * 1024 * 1024, "setLocalPacketSize" to 32 * 1024)
             for ((name, value) in pairs) {
                 try {
                     val m = cls.getDeclaredMethod(name, Int::class.javaPrimitiveType)
