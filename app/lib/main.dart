@@ -4621,7 +4621,11 @@ class _ScriptsPageState extends State<ScriptsPage> {
   // بايثون بيشتغل جوه التطبيق بس. مفيش أي طريق تاني (تيرمكس اتشال خالص)،
   // فلو النسخة مفيهاش بايثون مدمج بنقولها صريحة ونوجّه للبناء الجديد.
   Future<void> _run(Map sc) async {
-    // المستخدم العادي بياخد القايمة من غير كود؛ بنجيب الكود وقت التشغيل بس.
+    // المستخدم العادي: السكريبت بيتشغّل على السيرفر والخرج بس هو اللي بيرجع.
+    // قبل كده كان التطبيق بينزّل الكود ويشغّله محلياً — وده كان بيدي أي مستخدم
+    // الكود كامل، عكس شرط صاحبه: «ميعرفش يشوف الكود». محلياً بقى للأدمن بس.
+    if (!Api.isAdmin) return _runOnServer(sc);
+    // الأدمن بياخد القايمة من غير كود؛ بنجيب الكود وقت التشغيل بس.
     var script = sc;
     if ('${sc['code'] ?? ''}'.isEmpty) {
       try {
@@ -4645,6 +4649,13 @@ class _ScriptsPageState extends State<ScriptsPage> {
       content: const Text('النسخة اللي متثبتة عندك اتبنت من غير بايثون مدمج، فمفيش طريقة تشغّل السكريبت على الجهاز.\n\n'
           'نزّل نسخة التطبيق الجديدة (من السيرفر أو من صفحة Releases) وسجّل دخولك، وبعدها السكريبت هيشتغل هنا على طول.'),
       actions: [CupertinoDialogAction(onPressed: () => Navigator.pop(d), child: const Text('تمام'))]));
+  }
+
+  /// تشغيل على السيرفر: بنبعت الـ id بس، والسيرفر بيشغّل الكود ويرجّع الخرج.
+  /// الكود نفسه مش بيوصل للتطبيق في أي لحظة.
+  Future<void> _runOnServer(Map sc) async {
+    if (mounted) Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => ServerRunPage(id: '${sc['id']}', name: '${sc['name'] ?? ''}')));
   }
 
   Future<void> _open(Map sc) async {
@@ -5590,5 +5601,82 @@ class _RepairHostImpl implements RepairHost {
     s._userDisconnected = false;
     await s._connectWithFailover(gen);
     if (s.mounted && gen == s.connGen) s.setState(() { s.busy = false; s.stage = ''; });
+  }
+}
+
+/// شاشة تشغيل سكريبت مشترك على السيرفر: بتطلب من السيرفر يشغّله وبتعرض الخرج بس.
+class ServerRunPage extends StatefulWidget {
+  const ServerRunPage({super.key, required this.id, required this.name});
+  final String id;
+  final String name;
+  @override
+  State<ServerRunPage> createState() => _ServerRunPageState();
+}
+
+class _ServerRunPageState extends State<ServerRunPage> {
+  String out = '';
+  bool busy = true;
+  String? err;
+
+  @override
+  void initState() {
+    super.initState();
+    _go();
+  }
+
+  Future<void> _go() async {
+    setState(() { busy = true; err = null; out = ''; });
+    try {
+      final r = await Api.post('/scripts/${widget.id}/run', {}, const Duration(seconds: 60));
+      if (!mounted) return;
+      final o = (r is Map) ? '${r['out'] ?? ''}' : '$r';
+      final ex = (r is Map) ? r['exit'] : null;
+      final to = (r is Map) && r['timedOut'] == true;
+      setState(() {
+        out = o.isEmpty ? '(مفيش خرج)' : o;
+        if (to) err = 'اتوقف بعد المهلة — السكريبت أخد وقت أطول من المسموح على السيرفر.';
+        else if (ex is int && ex != 0) err = 'السكريبت خرج بكود $ex.';
+        busy = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { busy = false; err = Api.isNetworkError(e) ? 'مفيش اتصال.' : errText(e); });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CupertinoPageScaffold(
+      navigationBar: CupertinoNavigationBar(
+        middle: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: busy ? null : _go,
+          child: const Text('تاني'),
+        ),
+      ),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (err != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(err!, style: const TextStyle(fontSize: 13, color: CupertinoColors.systemRed)),
+              ),
+            Expanded(
+              child: busy
+                  ? const Center(child: CupertinoActivityIndicator())
+                  : SingleChildScrollView(
+                      child: Text(
+                        out,
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      ),
+                    ),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 }
