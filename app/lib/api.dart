@@ -36,7 +36,12 @@ class Api {
   // العنوان الافتراضي كان سيرفر قديم مش شغال (de28.spaceify.eu بيرفض الاتصال)، وده بيأخّر
   // أول فتح وأول دخول لحد ما الحل التلقائي يلاقي عنوان شغال. بقى السيرفر الشغال على طول،
   // وserver.json فيه نفس العنوان فالحل التلقائي بيفضل شغال زي ما هو.
-  static String base = _fixedBase.isNotEmpty ? _fixedBase : 'https://shadow-backend-ten.vercel.app';
+  // الدومين بقى العنوان الافتراضي: https://shadowahmed.duckdns.org
+  // (مربوط على نفس مشروع فيرسل، والأربع فحوصات عدّوا عليه: الصحة، النسخة، طرق الدخول،
+  //  والتحميل بينزّل نفس حجم الـAPK بالبايت). عنوان فيرسل القديم فضل في قايمة
+  //  الاحتياط في server.json، فلو الدومين وقع التطبيق بيروح عليه لوحده بدل ما يقف.
+  static const String _defaultBase = 'https://shadowahmed.duckdns.org';
+  static String base = _fixedBase.isNotEmpty ? _fixedBase : _defaultBase;
   static String? token;
   static Map<String, dynamic>? user;
   static bool get isAdmin => user?['role'] == 'admin';
