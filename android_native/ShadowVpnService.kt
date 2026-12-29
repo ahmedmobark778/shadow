@@ -212,6 +212,13 @@ class ShadowVpnService : VpnService() {
         val reqs = payloadReqs(payload)
         val out = ArrayList<Attempt>()
         out.add(Attempt("الاتصال الأصلي", link))
+        // قاعدة صاحب التطبيق: البايلود مايتحوّلش لـ SSL ولا مباشر لوحده. قبل كده كنا بنجرّب
+        // «نفس البورت بالوضع التاني» و«SSL على 443» — يعني الاتصال اللي بيبان payload كان
+        // بيخلص على مسار تاني خالص، والمستخدم مش عارف. دلوقتي وضع البايلود بيفضل بايلود.
+        if (mode.contains("payload")) {
+            if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
+            return out
+        }
         val keep = payload.ifBlank { reqs.lastOrNull() ?: "" }
         val plainMode = if (keep.isBlank()) "direct" else "payload"
         val sslMode = if (keep.isBlank()) "ssl" else "ssl_payload"
@@ -406,7 +413,27 @@ class ShadowVpnService : VpnService() {
                 lastError = "محرك النفق رفض يبدأ: ${e.javaClass.simpleName} ${e.message}"
                 false
             }
-            engineRunningNow = try { TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
+            // TProxyStartService بيرجّع قبل ما يقرا الإعداد ويفتح الـ tun، فقيمته لوحدها
+            // مش دليل إن المحرك شغال. بنسأل TProxyIsRunning لحد ٨ ثواني، ولو ماقامش
+            // الاتصال بيفشل بسبب واضح بدل ما الشاشة تقول «متصل» والترافيك ضايع.
+            var up = false
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 8000) {
+                up = try { TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
+                if (up) break
+                try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+            }
+            engineRunningNow = up
+            if (engineStartOk != true || !up) {
+                val why = lastError ?: if (engineStartOk != true)
+                    "محرك النفق رفض الإعداد (tun.yml) — الملف: ${cfg.absolutePath}"
+                else "المحرك بدأ بس ماقامش في ٨ ثواني (TProxyIsRunning=false)"
+                // المحرك الأول، وبعدها الـ tun — الترتيب مهم عشان مفيش fd يتقفل تحت محرك شغال
+                try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
+                try { tun?.close() } catch (_: Throwable) {}
+                tun = null
+                throw IllegalStateException(why)
+            }
             // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
             // "متصل" وإحنا لسه في نص المصادقة
             running = true
@@ -529,6 +556,13 @@ class ShadowVpnService : VpnService() {
                 }
             },
             hasNetwork = { hasUnderlyingNetwork() },
+            // قبل كده ده مكانش بيتبعت، والافتراضي كان «عايش دايماً» — فجلسة ماتت
+            // والمشرف مش واخد باله والتطبيق بيفضل يقول «متصل».
+            isAlive = {
+                val a = ssh?.isAlive() ?: false
+                if (!a) JschLog.add("APP: isAlive=false " + (ssh?.aliveParts() ?: "ssh=null"))
+                a
+            },
             connectOnce = { connectWithPlan(sshLink) },
             healthCheck = { budget -> ssh?.probeAlive(budget.toInt()) ?: false },
             teardown = {

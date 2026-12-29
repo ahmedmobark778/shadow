@@ -1396,14 +1396,8 @@ class _ConnectPageState extends State<ConnectPage> {
     if (err == null) { await _onConnected(); return; }
     if (err == '__SIM__') { _set(true); return; }
 
-    // نفس السيرفر من غير بروكسي (لو اللينك فيه نفق بروكسي)
-    if ('${start['link']}'.contains('proxy=')) {
-      await _log('warn', 'تبديل تلقائي: ${start['name'] ?? start['address']} من غير بروكسي');
-      err = await _tryConnect(start, _withoutProxy('${start['link']}'), 'بدون بروكسي', gen);
-      if (gen != connGen || err == '__CANCELLED__') return;
-      if (err == null) { await _onConnected(); return; }
-      if (err == '__SIM__') { _set(true); return; }
-    }
+    // اتشال: إعادة المحاولة «من غير بروكسي» كانت بتعيد كتابة الوضع (payload ← ssl/direct)
+    // من غير علم المستخدم، وهو طلب صريح إن البايلود يفضل بايلود.
 
     if (!autoSwitch) {
       if (mounted) toast(context, err ?? 'فشل الاتصال');

@@ -51,7 +51,7 @@ class TunnelSupervisor(
     /** أقصى محاولات استرجاع ورا بعض قبل ما نعلن DOWN. */
     private val maxRecovery: Int = DEFAULT_MAX_RECOVERY,
     /** المحرك لسه عايش؟ لو الجلسة نفسها اتقفلت بنقولها فورًا بدل ما نستنى السكوت. */
-    private val isAlive: () -> Boolean = { true }
+    private val isAlive: () -> Boolean = { false }   // فاشل-مقفول: من غير فحص حقيقي منعتبرهاش عايشة
 ) {
 
     enum class State { IDLE, CONNECTING, UP, RECOVERING, DOWN, STOPPING }

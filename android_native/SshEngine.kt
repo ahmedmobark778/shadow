@@ -414,7 +414,8 @@ class SshEngine(
         val down = if (bytesDown > 0) rx.toDouble() / bytesDown.toDouble() else 0.0
         val up = if (bytesUp > 0) tx.toDouble() / bytesUp.toDouble() else 0.0
         fun f(x: Double) = if (x <= 0) "-" else String.format(java.util.Locale.US, "%.2f", x)
-        return "\nداتا الـ TUN: طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو • TUN/SSH نازل ${f(down)} • طالع ${f(up)}"
+        return "\nداتا الـ TUN: طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو • TUN/SSH نازل ${f(down)} • طالع ${f(up)}" +
+            "\n/proc/net/dev: ${procTun()}"
     }
 
     // بعد ما SSH يتصل: نفتح قناة direct-tcpip فعلية ونبعت طلب HTTP صغير. بيكشف لو السيرفر مانع التمرير أو مفيش نت خارجه.
@@ -531,6 +532,23 @@ class SshEngine(
     fun isAlive(): Boolean = running && (session?.isConnected == true) && (server?.isClosed == false)
 
     /** تشريح isAlive: أي شرط من التلاتة اللي وقع — بيتسجل وقت القطع. */
+    /** عدّاد واجهة الـ tun من /proc/net/dev — مصدر تاني غير TrafficStats.
+     *  لو الاتنين صفر يبقى مفيش حزمة دخلت الواجهة أصلاً؛ لو /proc بيتحرك
+     *  وعدّاد المحرك لأ، يبقى الحزم بتوصل والمحرك هو اللي مش قاري. */
+    fun procTun(): String {
+        val name = ShadowVpnService.tunIface ?: return "الواجهة مش معروفة"
+        return try {
+            java.io.File("/proc/net/dev").readLines().forEach { l ->
+                val i = l.indexOf(':')
+                if (i > 0 && l.substring(0, i).trim() == name) {
+                    val f = l.substring(i + 1).trim().split(Regex("\\s+"))
+                    if (f.size >= 9) return "${f[0].toLong() / 1024} كيلو نازل • ${f[8].toLong() / 1024} كيلو طالع"
+                }
+            }
+            "الواجهة $name مش في /proc/net/dev"
+        } catch (e: Throwable) { "مقدرتش أقرا /proc/net/dev: ${e.javaClass.simpleName}" }
+    }
+
     fun aliveParts(): String =
         "running=$running session=${session?.isConnected == true} serverOpen=${server?.isClosed == false}"
 
