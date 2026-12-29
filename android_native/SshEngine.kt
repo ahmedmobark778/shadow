@@ -89,7 +89,9 @@ class SshEngine(
         const val SOCKS_PORT = 10808
         // مهل ثابتة: من غيرها سيرفر بيفتح TCP وبيسكت كان بيخلّي المصافحة (TLS/SSH) معلّقة للأبد
         private const val CONNECT_TIMEOUT_MS = 12000
-        private const val HANDSHAKE_TIMEOUT_MS = 12000
+        // ١٢ ثانية كانت على الحد: سيرفر ألمانيا قاس ١١.٥ ثانية في اختبار conn_check،
+        // وأي رفّة بسيطة كانت بتخليه يفشل عند TLS. ١٨ بتسيب هامش من غير ما الاتصال الميت يطول.
+        private const val HANDSHAKE_TIMEOUT_MS = 18000
         // فشلين كانوا قليلين: أي تعتيم شبكة لحظي كان بيركن وجهة شغالة ٥ دقايق. بقى ٤ فشول
         // وباك-أوف (٢ ← ٤ ← ٨ ← ١٠ دقايق كحد أقصى) بدل حيطة ثابتة.
         private const val PARK_AFTER = 4
@@ -130,9 +132,10 @@ class SshEngine(
         val enc = u.encodedUserInfo ?: ""
         val user = Uri.decode(enc.substringBefore(':'))
         val pass = Uri.decode(enc.substringAfter(':', ""))
-        // الوضع الافتراضي حسب البورت، مش SSL دايماً: كونفج من غير mode على بورت 22
-        // كان بيعمل TLS على بورت SSH — يفشل من أول محاولة ومن محاولة الإعادة كمان.
-        val mode = u.getQueryParameter("mode") ?: if (port in setOf(443, 8443, 2053, 2083, 2087, 2096)) "ssl" else "direct"
+        // مفيش تخمين للوضع من البورت: الوضع بييجي من اللينك بالحرف. لو مش موجود،
+        // الافتراضي مباشر — مش SSL. (التخمين من البورت كان بيخلّي كونفج على ٤٤٣
+        // يتعامل كـ SSL من غير ما حد يقول كده.)
+        val mode = u.getQueryParameter("mode") ?: "direct"
         val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
         // بايلودات NetMod / HTTP Custom بتتكتب بـ + بدل المسافات (زي GET+/cdn-cgi/trace+HTTP/1.1).
         // لو بعتناها زي ما هي، أول سطر بيطلع مش طلب HTTP صحيح والسيرفر بيرد 400 غامض.
@@ -273,6 +276,9 @@ class SshEngine(
     @Volatile private var busyCount = 0
     private var ownIps: Set<String>? = null
     @Volatile private var lastFail = ""
+    // أسباب الفشل مجمّعة: «١١ نجح و٩ فشل» لوحدها مش بتقول السبب، والسبب هو اللي يفرق
+    // بين فشل مهم (السيرفر رافض وجهة) وفشل عادي (موقع مش موجود أو IPv6).
+    private val failWhy = java.util.concurrent.ConcurrentHashMap<String, Int>()
     // آخر كام طلب سوكس: الوجهة والبورت والنتيجة. الشاشة كانت بتقول «طلبات: ١ نجح ٠»
     // وسيبانها كده معناه إننا بنخمّن. بالقايمة دي الشاشة نفسها بتقول الترافيك بيوصل ولا لأ.
     private val reqLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
@@ -373,7 +379,8 @@ class SshEngine(
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             hevLine() +
             (if (reqLog.isNotEmpty()) "\nآخر الطلبات: ${reqLog.joinToString(" • ")}" else "") +
-            (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
+            (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "") +
+            (if (failWhy.isNotEmpty()) "\nأسباب الفشل: " + failWhy.entries.sortedByDescending { it.value }.take(3).joinToString(" • ") { "${it.key} ×${it.value}" } else "")
 
     /**
      * عدّاد محرك النفق (hev) جنب عدّاد SSH.
@@ -1264,7 +1271,9 @@ class SshEngine(
             try { ch.connect(12000) } catch (e: Throwable) {
                 pending.decrementAndGet()
                 val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
-                failCount++; lastFail = "$host:$port ← ${why(code)}"
+                val reason = why(code)
+                failCount++; lastFail = "$host:$port ← $reason"
+                failWhy[reason] = (failWhy[reason] ?: 0) + 1
                 logReq("$host:$port فشل")
                 val _n = (hostFails[parkKey] ?: 0) + 1
                 hostFails[parkKey] = _n

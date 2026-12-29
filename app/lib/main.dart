@@ -1363,48 +1363,8 @@ class _ConnectPageState extends State<ConnectPage> {
     Future.delayed(const Duration(seconds: 3), () { if (mounted && connected) load(silent: true); });
   }
 
-  /// وضع payload على بورت 80: مفيش مزوّد مجاني بيمرّره دلوقتي، واللي راكب Cloudflare
-  /// مش هيمرّره مهما جرّبنا. بنقوله في سطر واحد وبنمنع حلقة إعادة المحاولة.
-  /// الشرط بيتفحص من الشبكة كل مرة — فلو اتضاف سيرفر بيرد على 80 فعلاً، الرسالة تختفي
-  /// لوحدها من غير أي كود يتغيّر. والوضع نفسه بيفضل في الواجهة.
-  Future<String> _payload80Blocked(Map c) async {
-    final link = '${c['link'] ?? ''}';
-    final port = int.tryParse('${c['port'] ?? ''}') ?? 0;
-    if (!link.contains('mode=payload') && port != 80) return '';
-    final host = '${c['host'] ?? c['address'] ?? ''}'.trim();
-    if (host.isEmpty) return '';
-    try {
-      final ips = await InternetAddress.lookup(host).timeout(const Duration(seconds: 4));
-      for (final a in ips) {
-        if (a.type == InternetAddressType.IPv4 && isCloudflareIp(a.address)) {
-          return 'مفيش سيرفرات payload على بورت 80 دلوقتي — استخدم SSL/TLS على 443.';
-        }
-      }
-      // مش Cloudflare: نشوف البورت 80 بيرد أصلاً ولا لأ
-      try {
-        final sk = await Socket.connect(host, 80, timeout: const Duration(seconds: 5));
-        sk.destroy();
-        return '';   // بيرد على 80 — سيبه يجرّب عادي
-      } catch (_) {
-        return 'مفيش سيرفرات payload على بورت 80 دلوقتي — استخدم SSL/TLS على 443.';
-      }
-    } catch (_) {
-      return '';   // معرفناش نحل الاسم: نسيب المسار العادي يقول السبب الحقيقي
-    }
-  }
-
   /// اتصال بتبديل تلقائي: الملف المختار → نفسه من غير بروكسي → باقي الملفات (وكل واحد كمان من غير بروكسي).
   Future<void> _connectWithFailover(int gen) async {
-    // وضع payload على 80: مفيش حاجة تتبعت لها طلبات أصلاً
-    final pay = await _payload80Blocked(cfg!);
-    if (pay.isNotEmpty) {
-      if (mounted && gen == connGen) {
-        setState(() { lastErrLine = pay; busy = false; stage = ''; });
-        await _log('warn', pay);
-        toast(context, pay);
-      }
-      return;
-    }
     final autoSwitch = !kLite && (await Api.prefGet('autoswitch')) != '0';
     final start = cfg!;
     String? err = await _tryConnect(start, '${start['link']}', 'الاتصال الأصلي', gen);
@@ -1462,64 +1422,12 @@ static const List<String> _cfRanges = <String>[
   '197.234.240.', '198.41.128.',
 ];
 
-bool isCloudflareIp(String ip) {
-  final s = ip.trim();
-  for (final p in _cfRanges) {
-    if (s.startsWith(p)) return true;
-  }
-  return false;
-}
-
-/// بيرجّع نص السبب لو الوجهة Cloudflare على بورت HTTP خام، وإلا فاضي.
-Future<String> cloudflareBlockReason(Map c) async {
-  final host = '${c['host'] ?? c['address'] ?? ''}'.trim();
-  final port = int.tryParse('${c['port'] ?? 22}') ?? 22;
-  final mode = '${c['mode'] ?? ''}'.toLowerCase();
-  if (host.isEmpty) return '';
-  // الأنماط اللي بتمرر كـ TLS/WS حقيقي مش المشكلة دي
-  if (mode == 'tls' || mode == 'ws' || mode == 'wss' || port == 443) return '';
-  if (port != 80) return '';
-  try {
-    final ips = await InternetAddress.lookup(host).timeout(const Duration(seconds: 4));
-    for (final a in ips) {
-      if (a.type == InternetAddressType.IPv4 && isCloudflareIp(a.address)) {
-        return 'السيرفر ده ($host) راكب على Cloudflare (${a.address}). '
-            'Cloudflare بترد HTTP على بورت 80 ومش بتمرر نفق SSH خام — '
-            'الطلب بيموت عند مرحلة «إرسال الطلب» مهما جرّبت. '
-            'استخدم سيرفر SSL/TLS على 443 أو سيرفر مش على Cloudflare.';
-      }
-    }
-  } catch (_) {}
-  return '';
-}
-
   Future<void> toggle() async {
     // وضع WireGuard: الزرار بيفتح/بيقفل نفق WireGuard، ومش محتاج ملف SSH مختار
     if (wgMode && wgSel != null) return _wgToggle();
     if (cfg == null) return toast(context, configs.isEmpty ? 'مفيش ملفات. افتح النت مرة واحدة عشان تتحمّل.' : 'اختار ملف الأول');
     // ضغط تاني وإحنا بنتصل = إلغاء بأمره (مش فشل اتصال)
     if (busy) { await _cancelConnect(); return; }
-    // قبل ما نبدأ: لو الوجهة Cloudflare على 80 خام، بنقول السبب على طول.
-    if (!connected) {
-      final pay = await _payload80Blocked(cfg!);
-      if (pay.isNotEmpty) {
-        if (mounted) {
-          setState(() { busy = false; stage = ''; lastErrLine = pay; });
-          await _log('warn', pay);
-          toast(context, pay);
-        }
-        return;
-      }
-      final why = await cloudflareBlockReason(cfg!);
-      if (why.isNotEmpty) {
-        if (mounted) {
-          setState(() { busy = false; stage = ''; lastErrLine = why; });
-          await _log('error', why);
-          toast(context, why);
-        }
-        return;
-      }
-    }
     final gen = ++connGen;
     setState(() { busy = true; stage = connected ? '' : 'جاري الاتصال...'; if (!connected) lastErrLine = ''; });
     // أثناء الاتصال بنسأل الخدمة هي واصلة لأنهي مرحلة (TLS / Payload / SSH...)

@@ -207,51 +207,21 @@ class ShadowVpnService : VpnService() {
     private fun buildAttempts(link: String): List<Attempt> {
         val u = Uri.parse(link)
         val host = u.host ?: return listOf(Attempt("الاتصال الأصلي", link))
-        val mode = u.getQueryParameter("mode") ?: "ssl"
+        val mode = u.getQueryParameter("mode") ?: "direct"
         val payload = u.getQueryParameter("payload") ?: ""
         val port = if (u.port > 0) u.port else 22
         val reqs = payloadReqs(payload)
         val out = ArrayList<Attempt>()
+        // قاعدة صاحب التطبيق: البورت والوضع زي ما هما في اللينك بالحرف.
+        // ٤٤٣ = SSL/SNI، ٨٠ = بايلود. مفيش تحويل بورت، ولا تبديل وضع، ولا تخمين،
+        // ولا محاولة على بورت تاني — لا هنا ولا في أي حاجة تانية في مسار الاتصال.
         out.add(Attempt("الاتصال الأصلي", link))
-        // قاعدة صاحب التطبيق: البايلود مايتحوّلش لـ SSL ولا مباشر لوحده. قبل كده كنا بنجرّب
-        // «نفس البورت بالوضع التاني» و«SSL على 443» — يعني الاتصال اللي بيبان payload كان
-        // بيخلص على مسار تاني خالص، والمستخدم مش عارف. دلوقتي وضع البايلود بيفضل بايلود.
-        if (mode.contains("payload")) {
-            if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
-            return out
-        }
-        val keep = payload.ifBlank { reqs.lastOrNull() ?: "" }
-        val plainMode = if (keep.isBlank()) "direct" else "payload"
-        val sslMode = if (keep.isBlank()) "ssl" else "ssl_payload"
-        val isSsl = mode.contains("ssl")
         fun add(label: String, l: String) { if (out.none { it.link == l }) out.add(Attempt(label, l)) }
-        // 0) التبديل التلقائي من غير بروكسي: كتير من السيرفرات بتقبل اتصال مباشر على نفس البورت،
-        //    ونفق البروكسي ساعتها بيكون هو سبب البطء أو الفشل. بنجرّب المباشر الأول قبل أي بديل تاني.
-        val hasProxy = (u.getQueryParameter("proxy") ?: "").contains(":")
-        if (hasProxy) {
-            add("من غير بروكسي (مباشر على $port)", mkLink(u, if (isSsl) "ssl" else "direct", "", port, withProxy = false))
-            add("من غير بروكسي + بايلود", mkLink(u, if (isSsl) "ssl_payload" else "payload", keep, port, withProxy = false))
-        }
-        // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) — نفس البورت ونفس الوضع
-        if (reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
-        // 2) نفس البورت بالوضع التاني — بس لو البورت ينفع للوضع ده فعلاً
-        //    (SSL على بورت 80 محاولة مضمونة الفشل، والعكس صحيح)
-        val tlsPorts = setOf(443, 8443, 2053, 2083, 2087, 2096)
-        val plainPorts = setOf(80, 8080)
-        if (isSsl) {
-            if (port !in plainPorts) add("بدون SSL على $port", mkLink(u, plainMode, keep, port))
-        } else {
-            if (port in tlsPorts) add("SSL على $port", mkLink(u, sslMode, keep, port))
-        }
-        // 3) البورت التاني بالوضع المناسب له
-        if (isSsl) add("بدون SSL على 80", mkLink(u, plainMode, keep, 80))
-        else add("SSL على 443", mkLink(u, sslMode, keep, 443))
-        // 4) بايلود WebSocket على نفس البورت
-        if (!payload.contains("websocket", true)) {
-            val ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf][crlf]"
-            add("بايلود WebSocket", mkLink(u, if (isSsl) "ssl_payload" else "payload", ws, port))
-        }
-        // لو تركيبة نجحت قبل كده، نبدأ بيها المرة الجاية
+        // نفس البورت ونفس الوضع: لو البايلود فيه أكتر من طلب، جرّب طلب النفق لوحده.
+        if (mode.contains("payload") && reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
+        // نفق بروكسي في اللينك: نفس البورت ونفس الوضع، من غير البروكسي (ده طلب صاحب التطبيق).
+        if ((u.getQueryParameter("proxy") ?: "").contains(":")) add("من غير بروكسي", mkLink(u, mode, payload, port, withProxy = false))
+        // لو تركيبة نجحت قبل كده، نبدأ بيها المرة الجاية (ترتيب بس — مفيش تغيير للّينك)
         val good = try { getSharedPreferences("shadow", MODE_PRIVATE).getString("good_plan", "") ?: "" } catch (_: Throwable) { "" }
         val gi = out.indexOfFirst { it.label == good }
         if (gi > 0) {
@@ -259,8 +229,6 @@ class ShadowVpnService : VpnService() {
             // خطة وقعت بسرعة المرة اللي فاتت: بتتأخر لآخر القايمة بدل ما نبدأ بيها تاني
             if (good.isNotEmpty() && good == avoidPlan) out.add(g) else out.add(0, g)
         }
-        // وضعين لكل سيرفر، وبعدها التطبيق يروح لسيرفر تاني. قبل كده خمس أوضاع على نفس
-        // السيرفر الميت كانت تاكل ٩٠ ثانية (شوف سجله 16:24) والسيرفر اللي بعده ما يتجرّبش خالص.
         return out.take(2)
     }
 
@@ -271,13 +239,41 @@ class ShadowVpnService : VpnService() {
 
     // بيربط بـ SSH عن طريق خطة المحاولات. بيرجّع true لو النفق قام.
     // كل محاولة بتتسجّل بخطئها، فالرسالة النهائية بتوريك فين المشكلة بالظبط مش آخر خطأ بس.
+    // فشل سريع من نوع «الاتصال اتقفل من برّه» — يستاهل إعادة محاولة واحدة على نفس الإعداد
+    private fun quickDrop(msg: String): Boolean {
+        val m = msg.lowercase()
+        return m.contains("closed by foreign host") || m.contains("end of io stream") ||
+            m.contains("connection reset") || m.contains("قفل الاتصال قبل") ||
+            m.contains("socket closed") || m.contains("broken pipe")
+    }
+
+    // فشل يستاهل إعادة على نفس الإعداد: قفل سريع من برّه، أو وقفة في مصادقة SSH.
+    // (فشل المصادقة الحقيقي «Auth fail» بيبقى fatalMsg، فمش بيتعاد أصلاً.)
+    private fun retryable(msg: String): Boolean {
+        if (quickDrop(msg)) return true
+        // كمان مهلة TLS: conn_check قاس سيرفرات بتاخد ١١.٥ ثانية في المصافحة وتنجح في اللي بعدها.
+        return msg.contains("مصادقة SSH") || msg.contains("مهلة: السيرفر") ||
+            msg.contains("مصافحة TLS") || msg.contains("handshake")
+    }
+
     private fun connectWithPlan(link: String): Boolean {
         val plan = buildAttempts(link)
         val tried = ArrayList<String>()
         val started = System.currentTimeMillis()
         for ((i, at) in plan.withIndex()) {
             stage = if (i == 0) "جاري الاتصال بالسيرفر..." else "محاولة تانية: ${at.label}..."
-            if (trySsh(at.link)) {
+            var ok = trySsh(at.link)
+            // زي تطبيقات المرجع: السيرفرات المجانية بترمي أول اتصال أو بتقف في نص المصادقة
+            // مرة وترد في اللي بعدها. بنعيد **نفس الإعداد بالحرف** (نفس البورت ونفس الوضع
+            // ونفس البايلود) لحد ٣ مرات قبل ما نغيّر حاجة. مفيش تحويل بورت ولا تبديل وضع.
+            var tries = 1
+            while (!ok && fatalMsg == null && tries < 3 && retryable(lastAttempt)) {
+                tries++
+                stage = "السيرفر ما خلّصش — بحاول تاني على نفس الإعداد ($tries من 3)..."
+                try { Thread.sleep(700) } catch (_: InterruptedException) {}
+                ok = trySsh(at.link)
+            }
+            if (ok) {
                 rememberGood(at.label)
                 connectedAt = System.currentTimeMillis()
                 if (i > 0) { lastError = null; stage = "متصل (بعد: ${at.label})" }
@@ -449,6 +445,10 @@ class ShadowVpnService : VpnService() {
             holdWake()
             starting = false
             if (isSsh) startSupervisor()
+            // الحالة «متصل» لوحدها مش دليل إن الترافيك بيعدّي. بنقرا عدّاد المحرك
+            // (hev) كل ٣ ثواني، وأول ما البايتات تزيد فعلاً بنعلن tunOk = true فالشاشة
+            // تخضر لوحدها. السكوت مش فشل: لو مفيش زيادة بنسيب الحالة «مش متأكد» مش «مفيش ترافيك».
+            if (isSsh) startTunWatch()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
             // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
@@ -456,6 +456,36 @@ class ShadowVpnService : VpnService() {
             lastError = at + friendly(e)
             stopAll()
         }
+    }
+
+    @Volatile private var tunWatchOn = false
+
+    /// مراقب عدّاد المحرك: tunOk = true أول ما البايتات تزيد بين قراءتين.
+    private fun startTunWatch() {
+        tunWatchOn = true
+        tunOk = null
+        tunProbe = ""
+        Thread {
+            var lastTx = -1L
+            var lastRx = -1L
+            var reads = 0
+            while (tunWatchOn && running) {
+                val st = hevStats()
+                val tx = st.getOrElse(1) { -1L }   // tx_bytes
+                val rx = st.getOrElse(3) { -1L }   // rx_bytes
+                if (tx >= 0 && rx >= 0) {
+                    if (lastTx >= 0 && (tx > lastTx || rx > lastRx)) {
+                        tunOk = true
+                        tunProbe = "المحرك بيمرّر بايتات: طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو"
+                    } else if (tunOk == null && reads >= 4) {
+                        tunProbe = "المحرك شغال — لسه مفيش بايتات عدّت من الجهاز"
+                    }
+                    lastTx = tx; lastRx = rx
+                }
+                reads++
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
@@ -487,9 +517,15 @@ class ShadowVpnService : VpnService() {
             val m = e.message ?: ""
             // المرحلة + تفاصيل المحرك (الطلب اللي اتبعت، رد السيرفر، التوكنات المجهولة).
             // من غيرهم «البايلود مش بيتصل» بيفضل لغز؛ بيهم بنعرف هو وقع فين بالظبط.
-            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»\n" } ?: ""
+            val at = stage.takeIf { it.isNotBlank() && it != "متصل" }?.let { "وقف عند مرحلة: «$it»" } ?: ""
             val det = try { eng.diag() } catch (_: Throwable) { "" }
-            lastAttempt = at + friendly(e) + (if (det.isBlank()) "" else "\n" + det.take(600))
+            // سبب الفشل في نفس السطر: القايمة اللي بتتعرض للمستخدم بتاخد أول سطر بس،
+            // فكانت بتقول «وقف عند مرحلة: مصادقة SSH» وتخبي السبب الحقيقي (Auth fail،
+            // مهلة، السيرفر قفل…) — وده اللي خلّى «ليه الدخول وقف» لغز.
+            val head = friendly(e).lineSequence().firstOrNull()?.take(140) ?: ""
+            lastAttempt = (if (at.isEmpty()) head else "$at — $head") +
+                (if (at.isEmpty()) "" else "\n" + friendly(e)) +
+                (if (det.isBlank()) "" else "\n" + det.take(600))
             // نهائي بس: مصادقة/باسورد غلط، أو إعداد غلط (بايلود ناقص، لينك ناقص).
             // رد الـ Payload المرفوض بقى PayloadRejected (مؤقت)، فإعادة الاتصال بتعيد المحاولة
             // بباك أوف بدل ما النفق يقفل ويستنى المستخدم يدوس Connect.
@@ -591,6 +627,9 @@ class ShadowVpnService : VpnService() {
 
     private fun stopAll(stopSelfToo: Boolean = true) {
         tunIface = null
+        tunWatchOn = false
+        tunOk = null
+        tunProbe = ""
         try { sup?.stop() } catch (_: Throwable) {}
         sup = null
         running = false
