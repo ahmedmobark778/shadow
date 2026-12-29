@@ -191,6 +191,33 @@ class ShadowVpnService : VpnService() {
         p.split(Regex("(?i)\\[crlf\\]\\s*\\[crlf\\]")).map { it.trim() }.filter { it.isNotEmpty() }
 
     // [withProxy=false] = اتصال مباشر بالسيرفر من غير نفق البروكسي (التبديل التلقائي)
+    // مدى عناوين Cloudflare (IPv4). الهوست اللي بيرجع منها SSH على 80 مش بيشتغل.
+    private val cfNets: List<Pair<Long, Int>> by lazy {
+        listOf(
+            "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "104.16.0.0/13",
+            "104.24.0.0/14", "108.162.192.0/18", "131.0.72.0/22", "141.101.64.0/18",
+            "162.158.0.0/15", "172.64.0.0/13", "173.245.48.0/20", "188.114.96.0/20",
+            "190.93.240.0/20", "197.234.240.0/22", "198.41.128.0/17"
+        ).map { c ->
+            val (a, m) = c.split('/')
+            val o = a.split('.').map { it.toInt() }
+            val base = ((o[0].toLong() shl 24) or (o[1].toLong() shl 16) or (o[2].toLong() shl 8) or o[3].toLong())
+            base to m.toInt()
+        }
+    }
+
+    private fun isCloudflareHost(host: String): Boolean = try {
+        val ip = resolveRealAddress(host) ?: host
+        val o = ip.split('.').mapNotNull { it.toIntOrNull() }
+        if (o.size != 4) false else {
+            val n = (o[0].toLong() shl 24) or (o[1].toLong() shl 16) or (o[2].toLong() shl 8) or o[3].toLong()
+            cfNets.any { (base, bits) ->
+                val mask = if (bits == 0) 0L else (-1L shl (32 - bits))
+                (n and mask) == (base and mask)
+            }
+        }
+    } catch (_: Throwable) { false }
+
     private fun mkLink(u: Uri, mode: String, payload: String, port: Int, withProxy: Boolean = true): String {
         val sb = StringBuilder("ssh://")
         if (!u.encodedUserInfo.isNullOrEmpty()) sb.append(u.encodedUserInfo).append('@')
@@ -217,6 +244,15 @@ class ShadowVpnService : VpnService() {
         // «نفس البورت بالوضع التاني» و«SSL على 443» — يعني الاتصال اللي بيبان payload كان
         // بيخلص على مسار تاني خالص، والمستخدم مش عارف. دلوقتي وضع البايلود بيفضل بايلود.
         if (mode.contains("payload")) {
+            // هوست ورا Cloudflare على بورت 80: SSH مش بيعدّي من وراهم، والمحاولة مضمونة
+            // الفشل وبتاكل وقت المستخدم. البايلود بيفضل بايلود (قاعدة صاحب التطبيق) — بنغيّر
+            // البورت لـ 443 بس، وهو الشغّال فعلاً على الهوستات دي.
+            if ((port == 80 || port == 8080) && isCloudflareHost(host)) {
+                out.clear()
+                out.add(Attempt("بايلود على 443 (الهوست ورا Cloudflare)", mkLink(u, mode, payload, 443)))
+                if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي على 443", mkLink(u, mode, reqs.last(), 443)))
+                return out
+            }
             if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
             return out
         }
@@ -449,6 +485,10 @@ class ShadowVpnService : VpnService() {
             holdWake()
             starting = false
             if (isSsh) startSupervisor()
+            // الحالة «متصل» لوحدها مش دليل إن الترافيك بيعدّي. بنقرا عدّاد المحرك
+            // (hev) كل ٣ ثواني، وأول ما البايتات تزيد فعلاً بنعلن tunOk = true فالشاشة
+            // تخضر لوحدها. السكوت مش فشل: لو مفيش زيادة بنسيب الحالة «مش متأكد» مش «مفيش ترافيك».
+            if (isSsh) startTunWatch()
         } catch (e: Throwable) {
             Log.e("ShadowVpn", "start failed", e)
             // المرحلة اللي وقف عندها: أهم سطر في تشخيص البايلود
@@ -456,6 +496,36 @@ class ShadowVpnService : VpnService() {
             lastError = at + friendly(e)
             stopAll()
         }
+    }
+
+    @Volatile private var tunWatchOn = false
+
+    /// مراقب عدّاد المحرك: tunOk = true أول ما البايتات تزيد بين قراءتين.
+    private fun startTunWatch() {
+        tunWatchOn = true
+        tunOk = null
+        tunProbe = ""
+        Thread {
+            var lastTx = -1L
+            var lastRx = -1L
+            var reads = 0
+            while (tunWatchOn && running) {
+                val st = hevStats()
+                val tx = st.getOrElse(1) { -1L }   // tx_bytes
+                val rx = st.getOrElse(3) { -1L }   // rx_bytes
+                if (tx >= 0 && rx >= 0) {
+                    if (lastTx >= 0 && (tx > lastTx || rx > lastRx)) {
+                        tunOk = true
+                        tunProbe = "المحرك بيمرّر بايتات: طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو"
+                    } else if (tunOk == null && reads >= 4) {
+                        tunProbe = "المحرك شغال — لسه مفيش بايتات عدّت من الجهاز"
+                    }
+                    lastTx = tx; lastRx = rx
+                }
+                reads++
+                try { Thread.sleep(3000) } catch (_: InterruptedException) { break }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     // محاولة اتصال SSH كاملة (اتصال + مصادقة + فحص تمرير). بترجّع true لو النفق شغّال فعلاً.
@@ -591,6 +661,9 @@ class ShadowVpnService : VpnService() {
 
     private fun stopAll(stopSelfToo: Boolean = true) {
         tunIface = null
+        tunWatchOn = false
+        tunOk = null
+        tunProbe = ""
         try { sup?.stop() } catch (_: Throwable) {}
         sup = null
         running = false

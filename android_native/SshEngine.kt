@@ -273,6 +273,9 @@ class SshEngine(
     @Volatile private var busyCount = 0
     private var ownIps: Set<String>? = null
     @Volatile private var lastFail = ""
+    // أسباب الفشل مجمّعة: «١١ نجح و٩ فشل» لوحدها مش بتقول السبب، والسبب هو اللي يفرق
+    // بين فشل مهم (السيرفر رافض وجهة) وفشل عادي (موقع مش موجود أو IPv6).
+    private val failWhy = java.util.concurrent.ConcurrentHashMap<String, Int>()
     // آخر كام طلب سوكس: الوجهة والبورت والنتيجة. الشاشة كانت بتقول «طلبات: ١ نجح ٠»
     // وسيبانها كده معناه إننا بنخمّن. بالقايمة دي الشاشة نفسها بتقول الترافيك بيوصل ولا لأ.
     private val reqLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
@@ -373,7 +376,8 @@ class SshEngine(
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
             hevLine() +
             (if (reqLog.isNotEmpty()) "\nآخر الطلبات: ${reqLog.joinToString(" • ")}" else "") +
-            (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
+            (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "") +
+            (if (failWhy.isNotEmpty()) "\nأسباب الفشل: " + failWhy.entries.sortedByDescending { it.value }.take(3).joinToString(" • ") { "${it.key} ×${it.value}" } else "")
 
     /**
      * عدّاد محرك النفق (hev) جنب عدّاد SSH.
@@ -1264,7 +1268,9 @@ class SshEngine(
             try { ch.connect(12000) } catch (e: Throwable) {
                 pending.decrementAndGet()
                 val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
-                failCount++; lastFail = "$host:$port ← ${why(code)}"
+                val reason = why(code)
+                failCount++; lastFail = "$host:$port ← $reason"
+                failWhy[reason] = (failWhy[reason] ?: 0) + 1
                 logReq("$host:$port فشل")
                 val _n = (hostFails[parkKey] ?: 0) + 1
                 hostFails[parkKey] = _n
