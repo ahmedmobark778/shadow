@@ -91,6 +91,7 @@ class ShadowVpnService : VpnService() {
     }
 
     private var tun: ParcelFileDescriptor? = null
+    private var bridge: TunBridge? = null
     private var core: CoreController? = null
     private var ssh: SshEngine? = null
     @Volatile private var sshLink = ""
@@ -387,22 +388,22 @@ class ShadowVpnService : VpnService() {
             stage = "إنشاء النفق..."
             // SSH ما بيدعمش UDP، فالـ DNS بيتحوّل لأسماء عن طريق mapdns في hev
             val dns = if (isSsh) TUN_DNS else (dnsPref ?: "1.1.1.1")
-            val b = Builder().setSession("Shadow Tunnel Plus").setMtu(1300)
-                .addAddress(TUN_IP, 32).addRoute("0.0.0.0", 0)
-                .addDnsServer(dns)
-            if (!isSsh) b.addDnsServer(if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
-            // SSH: سوكيت النفق بس هو المحمي (protect)، فباقي ترافيك التطبيق (الدردشة والتحديثات) بيعدّي من النفق زي NetMod.
-            // Xray: سوكتاته جوه النواة ومينفعش نحميها، فالتطبيق كله بره النفق لمنع الحلقة.
-            val picked = allowedApps?.filter { it != packageName }.orEmpty()
-            if (picked.isNotEmpty()) {
-                // تسريع الألعاب: التطبيقات المختارة بس هي اللي بتعدّي من النفق، والباقي (والتطبيق نفسه) مباشر
-                var added = 0
-                for (a in picked) try { b.addAllowedApplication(a); added++ } catch (_: Exception) {}
-                if (added == 0) throw IllegalStateException("مفيش ولا لعبة من اللي اخترتها مثبّتة على الجهاز")
-            } else if (!isSsh) b.addDisallowedApplication(packageName)
-            // آخر لحظة ممكن الإلغاء يسبقها: قبل ما النفق يتفتح فعلياً
-            if (mine != attempt) return
-            tun = b.establish() ?: throw IllegalStateException("فشل إنشاء النفق (الإذن؟)")
+            // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
+            // بدل 127.0.0.1 عشان الأجهزة اللي على النقطة تقدر توصله. مقفولة افتراضياً.
+            val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+                .getString("flutter.pref:share", "0") == "1"
+            val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
+            val pickedApps = allowedApps?.filter { it != packageName }.orEmpty()
+            // كل حاجة بين الـ tun والمحرك بقت في TunBridge: العنوان، الراوت، الـ DNS،
+            // الـ fd، إعداد hev، والتحقق إن المحرك قام فعلاً.
+            val br = TunBridge(this)
+            bridge = br
+            tun = br.buildTun(
+                Builder(), TUN_IP, dns,
+                excludeSelf = !isSsh,
+                allowApps = pickedApps.toTypedArray().takeIf { it.isNotEmpty() },
+                extraDns = if (isSsh) null else (if (dns == "8.8.8.8") "1.1.1.1" else "8.8.8.8")
+            )
             liveSince = System.currentTimeMillis()
             liveMode = if (isSsh) {
                 val m = Regex("mode=([a-z_]+)").find(link)?.groupValues?.get(1).orEmpty()
@@ -413,44 +414,24 @@ class ShadowVpnService : VpnService() {
                     .firstOrNull { ni -> ni.inetAddresses.toList().any { it.hostAddress == TUN_IP } }?.name
             } catch (_: Throwable) { null }
 
-            val cfg = File(filesDir, "tun.yml")
-            // المشاركة على نقطة الاتصال: لما تكون مفتوحة، البروكسي بيسمع على كل الواجهات
-            // بدل 127.0.0.1 عشان الأجهزة اللي على النقطة تقدر توصله. مقفولة افتراضياً.
-            val shareOn = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-                .getString("flutter.pref:share", "0") == "1"
-            val bindAddr = if (shareOn) "0.0.0.0" else "127.0.0.1"
-            val yml = StringBuilder("tunnel:\n  mtu: 1300\n  ipv4: $TUN_IP\nsocks5:\n  port: ${LinkParser.SOCKS_PORT}\n  address: $bindAddr\n")
-            // mapdns بيرد على استعلامات DNS للعناوين اللي جوه الـ range اللي تحته بس.
-            // الـ range كان 100.64.0.0/10 والجهاز مأخد 198.18.0.2 كـ DNS، يعني الاستعلام كان بيعدّي
-            // من النفق ومحدش بيرد عليه (النت يفتح بالـ IP ويفشل بالأسماء).
-            // عنوان الـ tun والـ DNS كانوا جوه مدى العناوين الوهمية بتاع mapdns (198.18.0.0/15،
-            // وده كمان مدى الـ benchmark في RFC 2544 اللي بعض الشبكات بتتعامل معاه خصوصاً).
-            // يعني اسم ممكن ياخد عنوان الـ tun نفسه، والاتصال بيه مايدخلش النفق أصلاً —
-            // الشكل اللي بيقول «متصل» ومفيش حاجة بتعدّي. المدى كله بقى 10.111.222.0/24.
-            if (isSsh) yml.append("mapdns:\n  address: $TUN_DNS\n  port: 53\n  network: $TUN_NET\n  netmask: $TUN_MASK\n  cache-size: 10000\n")
-            else yml.append("  udp: 'udp'\n")
-            // ضبط hev: بافر TCP أكبر ومهل معقولة = سرعة تنزيل أعلى وثبات أحسن
-            // tcp-read-write-timeout كان 120 ثانية: أي اتصال ساكت دقيقتين (تاب مفتوح، websocket، لعبة) كان بيتقفل.
-            // بقى 10 دقايق، والبافر والكونكت تايموت اتوسّعوا عشان الشبكة البطيئة. الـ MTU بقى 1400 فوق وتحت
-            // لأن 1500 + هيدرات SSH/TCP بتعمل تجزئة، والشبكات المحمولة بترمي الأجزاء دي فيقف التحميل.
-            // ونزل من 1400 لـ 1300: جوه SSH فيه TLS وSSH وTCP فوق بعض، فالـ 1400 كان بيتقطّع
-            // على الشبكة والجزء الضايع بيتبعت تاني — وده بياكل داتا من غير ما يبان في السرعة.
-            // 1300 بيسيب هامش آمن، والفرق بيبان في سطر «داتا الـ TUN / SSH» في التشخيص.
-            // بافر hev: ٦٤ كيلو، مش ١٢٨ ميجا.
-            // ده أخطر سطر كان في الملف: hev بيحجز البافر ده **لكل جلسة TCP**، والافتراضي
-            // اللي المكتبة نفسها بتستخدمه 64 كيلو. إحنا كنا حاطينه ٣٢–١٢٨ ميجا، يعني
-            // ٢٠ جلسة = أكتر من ٢ جيجا رام. الأندرويد بيفشل الحجز، الجلسة بتموت قبل ما
-            // تنقل بايت واحد — وده بالظبط شكل «متصل» و«داتا النفق ٠/٠» و«طلبات: ١».
-            // الرقم الكبير ما بيسرّعش حاجة: السرعة بتتحدد بنافذة TCP بتاعة lwIP ونافذة
-            // قناة SSH، مش بحجم البافر. ٦٤ كيلو = نفس افتراضي المكتبة.
-            yml.append("misc:\n  tcp-buffer-size: 65536\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
-            cfg.writeText(yml.toString())
             if (mine != attempt) {   // اتلغت بعد ما النفق اتفتح: نقفل اللي فتحناه ونخرج
-                try { tun?.close() } catch (_: Throwable) {}
-                tun = null
+                br.stop(); tun = null; bridge = null
                 return
             }
-            TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
+            if (!br.startEngine(
+                    isSsh = isSsh,
+                    tunIp = TUN_IP,
+                    tunDns = TUN_DNS,
+                    socksPort = LinkParser.SOCKS_PORT,
+                    bindAddr = bindAddr,
+                    mapdnsNetwork = TUN_NET,
+                    mapdnsMask = TUN_MASK.toInt()
+                )) {
+                // المحرك ماقامش: المتصل لازم يفشل بسبب واضح، مش يعرض "متصل"
+                val why = br.lastError ?: "محرك النفق ماقامش"
+                br.stop(); tun = null; bridge = null
+                throw IllegalStateException(why)
+            }
             // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
             // "متصل" وإحنا لسه في نص المصادقة
             running = true
@@ -460,8 +441,8 @@ class ShadowVpnService : VpnService() {
             if (isSsh) startSupervisor()
             // فحص الترافيك من جوّه النفق: من غير كده «متصل» معناها «الخدمة شغالة» بس.
             if (!isSsh) tunProbe = "وضع Xray — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
-            else if (picked.isNotEmpty()) tunProbe = "وضع تطبيقات مختارة — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
-            startTunProbe(isSsh && picked.isEmpty())
+            else if (pickedApps.isNotEmpty()) tunProbe = "وضع تطبيقات مختارة — التطبيق نفسه بره النفق، فمفيش فحص من جوّه"
+            startTunProbe(isSsh && pickedApps.isEmpty())
         } catch (e: Throwable) {
             if (mine != attempt) return   // اتلغت: مش خطأ نعرضه للمستخدم
             Log.e("ShadowVpn", "start failed", e)
@@ -673,7 +654,8 @@ class ShadowVpnService : VpnService() {
         diag = ""
         if (lastError == null) stage = ""   // الخطأ بيفضل ظاهر للتطبيق لحد ما يقراه
         dropWake()
-        try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
+        try { bridge?.stop() } catch (_: Throwable) {}
+        bridge = null
         try { core?.stopLoop() } catch (_: Throwable) {}
         core = null
         unregisterNetCb()

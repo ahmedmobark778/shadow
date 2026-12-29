@@ -6,7 +6,7 @@ PKG="com.shadow.shadow_terminal_plus"
 [ -d android ] || flutter create . --org com.shadow --project-name shadow_terminal_plus --platforms android
 KDIR="android/app/src/main/kotlin/$(echo $PKG | tr . /)"
 mkdir -p "$KDIR" android/app/libs android/app/src/main/kotlin/com/v2ray/ang/service
-for f in MainActivity ShadowVpnService LinkParser SshEngine WgEngine HostResolver TunnelSupervisor WarpRegistrar PyKeepAlive Diagnose; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
+for f in MainActivity ShadowVpnService TunBridge LinkParser SshEngine WgEngine HostResolver TunnelSupervisor WarpRegistrar PyKeepAlive Diagnose; do sed "s/PKG/$PKG/g" "$ROOT/android_native/$f.kt" > "$KDIR/$f.kt"; done
 # بايثون مدمج (Chaquopy): مفيش نسخة من غير بايثون.
 # PyBridge الحقيقي بيتنسخ دايماً، و patch_python.py لو ما قدرش يظبط Chaquopy بيفشل،
 # و set -e بيوقف السكربت، فالبناء بيفشل بسببه بدل ما يطلع APK من غير بايثون.
@@ -53,7 +53,7 @@ JV
   fi
 done <<< "$TP_LIST"
 # باقي الكود بينادي TProxyService، فبنربطه بالكلاس المكتشف بـ import alias
-for f in MainActivity ShadowVpnService; do
+for f in MainActivity ShadowVpnService TunBridge; do
   sed -i "s#^import com.v2ray.ang.service.TProxyService\$#import $TP_FIRST as TProxyService#" "$KDIR/$f.kt"
 done
 if [ -f "$ROOT/native/libv2ray.aar" ]; then
