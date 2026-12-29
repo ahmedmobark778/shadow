@@ -9,7 +9,9 @@ on:
     # من غير ما تحتاج تدوس Run workflow من الموبايل
     branches: [main, 'fix/**']
     # تعديل الباك-إند مش محتاج يبني APK جديد ويحرق رقم إصدار
-    paths-ignore: ['backend/**', '**.md']
+    # installs.jsonl بيتكتب من نفس الـ workflow بعد كل بناء — وكل commit عليه كان
+    # بيعمل trigger لبناء جديد، فالبناءات كانت بتلف على الفاضي وتغطي على الـ release.
+    paths-ignore: ['backend/**', '**.md', 'installs.jsonl']
 permissions:
   contents: write   # لنشر الـ APK في Releases
 # تشغيلين على نفس الفرع ما يزحمش بعض على release اسمه latest
