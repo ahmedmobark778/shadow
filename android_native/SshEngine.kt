@@ -130,9 +130,10 @@ class SshEngine(
         val enc = u.encodedUserInfo ?: ""
         val user = Uri.decode(enc.substringBefore(':'))
         val pass = Uri.decode(enc.substringAfter(':', ""))
-        // الوضع الافتراضي حسب البورت، مش SSL دايماً: كونفج من غير mode على بورت 22
-        // كان بيعمل TLS على بورت SSH — يفشل من أول محاولة ومن محاولة الإعادة كمان.
-        val mode = u.getQueryParameter("mode") ?: if (port in setOf(443, 8443, 2053, 2083, 2087, 2096)) "ssl" else "direct"
+        // مفيش تخمين للوضع من البورت: الوضع بييجي من اللينك بالحرف. لو مش موجود،
+        // الافتراضي مباشر — مش SSL. (التخمين من البورت كان بيخلّي كونفج على ٤٤٣
+        // يتعامل كـ SSL من غير ما حد يقول كده.)
+        val mode = u.getQueryParameter("mode") ?: "direct"
         val sni = (u.getQueryParameter("sni") ?: "").ifBlank { host }
         // بايلودات NetMod / HTTP Custom بتتكتب بـ + بدل المسافات (زي GET+/cdn-cgi/trace+HTTP/1.1).
         // لو بعتناها زي ما هي، أول سطر بيطلع مش طلب HTTP صحيح والسيرفر بيرد 400 غامض.

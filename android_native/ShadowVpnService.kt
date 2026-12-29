@@ -191,33 +191,6 @@ class ShadowVpnService : VpnService() {
         p.split(Regex("(?i)\\[crlf\\]\\s*\\[crlf\\]")).map { it.trim() }.filter { it.isNotEmpty() }
 
     // [withProxy=false] = اتصال مباشر بالسيرفر من غير نفق البروكسي (التبديل التلقائي)
-    // مدى عناوين Cloudflare (IPv4). الهوست اللي بيرجع منها SSH على 80 مش بيشتغل.
-    private val cfNets: List<Pair<Long, Int>> by lazy {
-        listOf(
-            "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "104.16.0.0/13",
-            "104.24.0.0/14", "108.162.192.0/18", "131.0.72.0/22", "141.101.64.0/18",
-            "162.158.0.0/15", "172.64.0.0/13", "173.245.48.0/20", "188.114.96.0/20",
-            "190.93.240.0/20", "197.234.240.0/22", "198.41.128.0/17"
-        ).map { c ->
-            val (a, m) = c.split('/')
-            val o = a.split('.').map { it.toInt() }
-            val base = ((o[0].toLong() shl 24) or (o[1].toLong() shl 16) or (o[2].toLong() shl 8) or o[3].toLong())
-            base to m.toInt()
-        }
-    }
-
-    private fun isCloudflareHost(host: String): Boolean = try {
-        val ip = resolveRealAddress(host) ?: host
-        val o = ip.split('.').mapNotNull { it.toIntOrNull() }
-        if (o.size != 4) false else {
-            val n = (o[0].toLong() shl 24) or (o[1].toLong() shl 16) or (o[2].toLong() shl 8) or o[3].toLong()
-            cfNets.any { (base, bits) ->
-                val mask = if (bits == 0) 0L else (-1L shl (32 - bits))
-                (n and mask) == (base and mask)
-            }
-        }
-    } catch (_: Throwable) { false }
-
     private fun mkLink(u: Uri, mode: String, payload: String, port: Int, withProxy: Boolean = true): String {
         val sb = StringBuilder("ssh://")
         if (!u.encodedUserInfo.isNullOrEmpty()) sb.append(u.encodedUserInfo).append('@')
@@ -234,57 +207,21 @@ class ShadowVpnService : VpnService() {
     private fun buildAttempts(link: String): List<Attempt> {
         val u = Uri.parse(link)
         val host = u.host ?: return listOf(Attempt("الاتصال الأصلي", link))
-        val mode = u.getQueryParameter("mode") ?: "ssl"
+        val mode = u.getQueryParameter("mode") ?: "direct"
         val payload = u.getQueryParameter("payload") ?: ""
         val port = if (u.port > 0) u.port else 22
         val reqs = payloadReqs(payload)
         val out = ArrayList<Attempt>()
+        // قاعدة صاحب التطبيق: البورت والوضع زي ما هما في اللينك بالحرف.
+        // ٤٤٣ = SSL/SNI، ٨٠ = بايلود. مفيش تحويل بورت، ولا تبديل وضع، ولا تخمين،
+        // ولا محاولة على بورت تاني — لا هنا ولا في أي حاجة تانية في مسار الاتصال.
         out.add(Attempt("الاتصال الأصلي", link))
-        // قاعدة صاحب التطبيق: البايلود مايتحوّلش لـ SSL ولا مباشر لوحده. قبل كده كنا بنجرّب
-        // «نفس البورت بالوضع التاني» و«SSL على 443» — يعني الاتصال اللي بيبان payload كان
-        // بيخلص على مسار تاني خالص، والمستخدم مش عارف. دلوقتي وضع البايلود بيفضل بايلود.
-        if (mode.contains("payload")) {
-            // البايلود بيفضل بايلود على نفس البورت اللي في اللينك — إعداد المستخدم ومش بنغيّره
-            // على تخمين. الهوست اللي عنوانه من مدى Cloudflare بنضيف له محاولة تانية بنفس
-            // البايلود على 443، وبتتعمل بس لو محاولة 80 فشلت. كده إعداد شغال على 80 ما
-            // بيتكسرش، ولو 80 مقفول بنلاقي 443 بدل ما نلفّ على سيرفر تاني.
-            if ((port == 80 || port == 8080) && isCloudflareHost(host))
-                out.add(Attempt("بايلود على 443", mkLink(u, mode, payload, 443)))
-            if (reqs.size >= 2) out.add(Attempt("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port)))
-            return out
-        }
-        val keep = payload.ifBlank { reqs.lastOrNull() ?: "" }
-        val plainMode = if (keep.isBlank()) "direct" else "payload"
-        val sslMode = if (keep.isBlank()) "ssl" else "ssl_payload"
-        val isSsl = mode.contains("ssl")
         fun add(label: String, l: String) { if (out.none { it.link == l }) out.add(Attempt(label, l)) }
-        // 0) التبديل التلقائي من غير بروكسي: كتير من السيرفرات بتقبل اتصال مباشر على نفس البورت،
-        //    ونفق البروكسي ساعتها بيكون هو سبب البطء أو الفشل. بنجرّب المباشر الأول قبل أي بديل تاني.
-        val hasProxy = (u.getQueryParameter("proxy") ?: "").contains(":")
-        if (hasProxy) {
-            add("من غير بروكسي (مباشر على $port)", mkLink(u, if (isSsl) "ssl" else "direct", "", port, withProxy = false))
-            add("من غير بروكسي + بايلود", mkLink(u, if (isSsl) "ssl_payload" else "payload", keep, port, withProxy = false))
-        }
-        // 1) من غير الطلب التمهيدي: آخر طلب بس (طلب النفق) — نفس البورت ونفس الوضع
-        if (reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
-        // 2) نفس البورت بالوضع التاني — بس لو البورت ينفع للوضع ده فعلاً
-        //    (SSL على بورت 80 محاولة مضمونة الفشل، والعكس صحيح)
-        val tlsPorts = setOf(443, 8443, 2053, 2083, 2087, 2096)
-        val plainPorts = setOf(80, 8080)
-        if (isSsl) {
-            if (port !in plainPorts) add("بدون SSL على $port", mkLink(u, plainMode, keep, port))
-        } else {
-            if (port in tlsPorts) add("SSL على $port", mkLink(u, sslMode, keep, port))
-        }
-        // 3) البورت التاني بالوضع المناسب له
-        if (isSsl) add("بدون SSL على 80", mkLink(u, plainMode, keep, 80))
-        else add("SSL على 443", mkLink(u, sslMode, keep, 443))
-        // 4) بايلود WebSocket على نفس البورت
-        if (!payload.contains("websocket", true)) {
-            val ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf][crlf]"
-            add("بايلود WebSocket", mkLink(u, if (isSsl) "ssl_payload" else "payload", ws, port))
-        }
-        // لو تركيبة نجحت قبل كده، نبدأ بيها المرة الجاية
+        // نفس البورت ونفس الوضع: لو البايلود فيه أكتر من طلب، جرّب طلب النفق لوحده.
+        if (mode.contains("payload") && reqs.size >= 2) add("بدون الطلب التمهيدي", mkLink(u, mode, reqs.last(), port))
+        // نفق بروكسي في اللينك: نفس البورت ونفس الوضع، من غير البروكسي (ده طلب صاحب التطبيق).
+        if ((u.getQueryParameter("proxy") ?: "").contains(":")) add("من غير بروكسي", mkLink(u, mode, payload, port, withProxy = false))
+        // لو تركيبة نجحت قبل كده، نبدأ بيها المرة الجاية (ترتيب بس — مفيش تغيير للّينك)
         val good = try { getSharedPreferences("shadow", MODE_PRIVATE).getString("good_plan", "") ?: "" } catch (_: Throwable) { "" }
         val gi = out.indexOfFirst { it.label == good }
         if (gi > 0) {
@@ -292,8 +229,6 @@ class ShadowVpnService : VpnService() {
             // خطة وقعت بسرعة المرة اللي فاتت: بتتأخر لآخر القايمة بدل ما نبدأ بيها تاني
             if (good.isNotEmpty() && good == avoidPlan) out.add(g) else out.add(0, g)
         }
-        // وضعين لكل سيرفر، وبعدها التطبيق يروح لسيرفر تاني. قبل كده خمس أوضاع على نفس
-        // السيرفر الميت كانت تاكل ٩٠ ثانية (شوف سجله 16:24) والسيرفر اللي بعده ما يتجرّبش خالص.
         return out.take(2)
     }
 
