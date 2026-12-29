@@ -198,6 +198,16 @@ class _ChatPageState extends State<ChatPage> {
         final media = (m['media'] is Map) ? Map<String, dynamic>.from(m['media'] as Map) : null;
         if (media != null) {
           final f = File('${media['path'] ?? ''}');
+          // قبل أي رفع تاني: لو نفس اسم الملف موجود أصلاً في رسايل السيرفر، يبقى الرفع
+          // الأول نجح والرد هو اللي اتقطع — وإعادة الرفع كانت بتعمل رسالة صوتية مكررة
+          // تتبعت لوحدها. الاسم فريد لكل تسجيل/صورة، فالتطابق = نفس الملف بالظبط.
+          final nm = '${media['name'] ?? ''}';
+          if (nm.isNotEmpty && await _alreadySent(nm)) {
+            try { await f.delete(); } catch (_) {}
+            outbox = outbox.where((x) => x['id'] != m['id']).toList();
+            await _saveOutbox();
+            continue;
+          }
           if (!await f.exists()) {
             // الملف ضاع (مسحه النظام أو المستخدم): منقدرش نبعته، بنشيله بدل ما يفضل عالق
             outbox = outbox.where((x) => x['id'] != m['id']).toList();
@@ -216,6 +226,13 @@ class _ChatPageState extends State<ChatPage> {
           continue;
         }
         final rep = (m['reply'] is Map) ? '${(m['reply'] as Map)['id'] ?? ''}' : '';
+        // نفس الحكاية للنص: لو السيرفر حفظ الرسالة والرد هو اللي ضاع، الإعادة كانت
+        // بتبعت نفس الكلام مرتين لشخص تاني — أحرج غلط ممكن في الدردشة.
+        if (await _alreadySaid(text, (m['at'] is int) ? m['at'] as int : 0)) {
+          outbox = outbox.where((x) => x['id'] != m['id']).toList();
+          await _saveOutbox();
+          continue;
+        }
         try {
           await Api.post('/chat', {'text': text, if (rep.isNotEmpty) 'replyTo': rep}, const Duration(seconds: 20));
         } catch (e) {
@@ -230,6 +247,38 @@ class _ChatPageState extends State<ChatPage> {
     } finally {
       _flushing = false;
     }
+  }
+
+  /// الملف ده اترفع فعلاً؟ بنقارن الاسم في آخر رسايل السيرفر (من الشبكة، مش الكاش).
+  Future<bool> _alreadySent(String name) async {
+    try {
+      final r = await Api.get('/chat', timeout: const Duration(seconds: 15));
+      if (r is! List) return false;
+      for (final x in r) {
+        if (x is! Map) continue;
+        final a = x['att'];
+        if (a is Map && '${a['name'] ?? ''}' == name) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// النص ده اتبعت مني فعلاً بعد ما دخل الطابور؟ (نافذة ضيقة عشان ما نبلعش رسالة جديدة)
+  Future<bool> _alreadySaid(String text, int queuedAt) async {
+    if (text.isEmpty || queuedAt <= 0) return false;
+    try {
+      final r = await Api.get('/chat', timeout: const Duration(seconds: 15));
+      if (r is! List) return false;
+      final me = Api.user?['id'];
+      for (final x in r) {
+        if (x is! Map) continue;
+        if (me != null && x['userId'] != me) continue;
+        if ('${x['text'] ?? ''}' != text) continue;
+        final at = x['at'];
+        if (at is int && at >= queuedAt - 2000 && at <= queuedAt + 60000) return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   Future<void> _saveOutbox() async {

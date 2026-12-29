@@ -235,6 +235,12 @@ class SshEngine(
     @Volatile private var busyCount = 0
     private var ownIps: Set<String>? = null
     @Volatile private var lastFail = ""
+    // آخر كام طلب سوكس: الوجهة والبورت والنتيجة. الشاشة كانت بتقول «طلبات: ١ نجح ٠»
+    // وسيبانها كده معناه إننا بنخمّن. بالقايمة دي الشاشة نفسها بتقول الترافيك بيوصل ولا لأ.
+    private val reqLog = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private fun logReq(e: String) {
+        try { reqLog.addLast(e); while (reqLog.size > 4) reqLog.pollFirst() } catch (_: Throwable) {}
+    }
     // هوست فشل مرتين: بنركّنه ٥ دقايق بدل ما كل طلب جديد يستنى ١٢ ثانية على قناة مش هتفتح.
     private val parkedHosts = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val hostFails = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -326,6 +332,7 @@ class SshEngine(
             (if (payloadUnknown.isNotEmpty()) "\nتوكنات مش مدعومة: $payloadUnknown" else "") +
             (if (payloadReply.isNotEmpty()) "\nرد الـ Payload: $payloadReply" else "") +
             (if (payloadPeek.isNotEmpty()) "\nرد السيرفر: $payloadPeek" else "") +
+            (if (reqLog.isNotEmpty()) "\nآخر الطلبات: ${reqLog.joinToString(" • ")}" else "") +
             (if (lastFail.isNotEmpty()) "\nآخر خطأ: $lastFail" else "")
 
     /// سطر مقارنة: اللي عدّى على واجهة الـ TUN مقابل اللي عدّى على SSH.
@@ -391,16 +398,55 @@ class SshEngine(
      * والمهلة كذلك. يعني الفحص كان بيرجّع true مهما حصل، حتى للسيرفر اللي بيسلّم SSH ومش بيمرّر
      * ولا بايت. ده كان بيخلي التطبيق يقول «متصل» وهو مش موصّل حاجة. دلوقتي أي استثناء = فشل.
      */
-    fun selfTestBlocking(budgetMs: Int = 8000): Boolean {
+    /**
+     * سوكيت وهمي فوق قناة SSH، عشان TLS الحقيقي يشتغل جوه القناة.
+     * بدونه أقوى فحص عندنا كان «القناة اتفتحت» — وسيرفر بيقبل القناة ويرفض يمرّر
+     * (بورت محجوب أو payload مش شغال) كان بيطلع «ناجح» والترافيك صفر.
+     */
+    private class ChanSocket(private val ci: InputStream, private val co: OutputStream) : java.net.Socket() {
+        override fun getInputStream(): InputStream = ci
+        override fun getOutputStream(): OutputStream = co
+        override fun isConnected(): Boolean = true
+        override fun isClosed(): Boolean = false
+        override fun setSoTimeout(t: Int) {}
+        override fun setTcpNoDelay(b: Boolean) {}
+        override fun close() {
+            try { co.close() } catch (_: Throwable) {}
+            try { ci.close() } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * فحص حقيقي: مصافحة TLS كاملة على ٤٤٣ جوه قناة SSH.
+     * النجاح = بايتات رايحة وجاية، مش قناة اتفتحت وخلاص.
+     * و٤٤٣ الأول لأن سيرفرات 09vpn بتحجب ٨٠، فالفحص القديم كان بيقول «فشل» والمسار سليم.
+     */
+    fun selfTestBlocking(budgetMs: Int = 9000): Boolean {
         val s = session ?: return false
         var reason = "مفيش رد من السيرفر"
-        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 80, "www.google.com" to 443)) {
+        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 443, "www.google.com" to 443, "connectivitycheck.gstatic.com" to 80)) {
             var ch: ChannelDirectTCPIP? = null
             try {
                 ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
                 ch.setHost(h); ch.setPort(p)
+                val ci = ch.inputStream; val co = ch.outputStream
                 ch.connect(budgetMs)
-                selfTest = "ناجح (السيرفر بيمرّر الترافيك)"
+                if (p == 443) {
+                    val ss = javax.net.ssl.SSLContext.getDefault().socketFactory
+                        .createSocket(ChanSocket(ci, co), h, p, true) as javax.net.ssl.SSLSocket
+                    ss.soTimeout = 5000
+                    ss.startHandshake()
+                    try { ss.close() } catch (_: Throwable) {}
+                    selfTest = "ناجح (TLS كامل جوه النفق)"
+                } else {
+                    co.write("GET /generate_204 HTTP/1.0\r\nHost: $h\r\n\r\n".toByteArray()); co.flush()
+                    val got = java.util.concurrent.atomic.AtomicInteger(0)
+                    val t = Thread { try { val n = ci.read(ByteArray(32)); if (n > 0) got.set(n) } catch (_: Throwable) {} }
+                    t.isDaemon = true; t.start(); t.join(5000)
+                    if (got.get() <= 0) { reason = "القناة فتحت بس مفيش بيانات رجعت ($p)"; continue }
+                    selfTest = "ناجح (بيانات رجعت من السيرفر)"
+                }
+                lastData = System.currentTimeMillis()
                 return true
             } catch (e: Throwable) {
                 val code = try { ch?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
@@ -1088,6 +1134,7 @@ class SshEngine(
                         // ده مش فشل نفق: إحنا اللي رفضنا نحاول. عدّاده لوحده ومش بيرفع رقم الفشل.
                         parkedCount++
                         lastFail = "$parkKey ← مركون (مش فشل) — هيرجع لوحده"
+                        logReq("$parkKey مركون")
                         reply(co, 5); c.close(); return
                     }
                     parkedHosts.remove(parkKey); hostFails.remove(parkKey)
@@ -1105,12 +1152,14 @@ class SshEngine(
             if (!openGate.tryAcquire(20, TimeUnit.SECONDS)) {
                 pending.decrementAndGet()
                 busyCount++; lastFail = "$host:$port ← زحمة: طلبات كتير مستنية السيرفر (مش فشل)"
+                logReq("$host:$port زحمة")
                 reply(co, 5); c.close(); return
             }
             try { ch.connect(12000) } catch (e: Throwable) {
                 pending.decrementAndGet()
                 val code = try { ch.exitStatus } catch (_: Throwable) { -1 }
                 failCount++; lastFail = "$host:$port ← ${why(code)}"
+                logReq("$host:$port فشل")
                 val _n = (hostFails[parkKey] ?: 0) + 1
                 hostFails[parkKey] = _n
                 if (!ownTarget && _n >= PARK_AFTER) parkedHosts[parkKey] = System.currentTimeMillis()
@@ -1143,6 +1192,7 @@ class SshEngine(
             }
             t.start()
             // اتجاه السيرفر ← التطبيق
+            var gotDown = 0L
             try {
                 val buf = ByteArray(128 * 1024)
                 while (true) {
@@ -1151,8 +1201,13 @@ class SshEngine(
                     lastData = System.currentTimeMillis()
                     co.write(buf, 0, n); co.flush()
                     bytesDown += n.toLong()
+                    // أول بايت راجع = المسار بيمرّر فعلاً. بنسجله مرة واحدة للطلب.
+                    if (gotDown == 0L) logReq("$host:$port ✓")
+                    gotDown += n
                 }
             } catch (_: Throwable) {}
+            // القناة قفلت من غير أي بايت راجع: ده اللي الشاشة بتسميه «متصل بس مش بيعدّي»
+            if (gotDown == 0L) logReq("$host:$port اتصل/صفر بايت")
             try { c.close() } catch (_: Throwable) {}
             try { ch.disconnect() } catch (_: Throwable) {}
         } catch (_: Throwable) {

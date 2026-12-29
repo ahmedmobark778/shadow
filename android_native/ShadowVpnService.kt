@@ -523,21 +523,28 @@ class ShadowVpnService : VpnService() {
 
     /// فحص حقيقي للمسار كله: السوكيت هنا **مش محمي**، فبيعدّي من الـ tun ← hev ←
     /// السوكس المحلي ← قناة SSH. نجاحه معناه إن بايتات خرجت ورجعت، مش إن قناة اتفتحت.
+    /**
+     * فحص النفق: مصافحة TLS كاملة على ٤٤٣ من جوّه الـ tun.
+     * قبل كده كان طلب HTTP على ٨٠ — وسيرفرات 09vpn بتحجب ٨٠، فكان بيقول
+     * «مفيش ترافيك» والمسار سليم. TLS كامل = بايتات رايحة وجاية فعلاً.
+     */
     private fun probeOnce(): Boolean {
-        return try {
-            val ip = java.net.InetAddress.getByName("connectivitycheck.gstatic.com").hostAddress ?: return false
-            val s = java.net.Socket()
+        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 443, "www.google.com" to 443)) {
             try {
-                s.connect(java.net.InetSocketAddress(ip, 80), 6000)
-                s.soTimeout = 6000
-                val o = s.getOutputStream()
-                o.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray())
-                o.flush()
-                val buf = ByteArray(64)
-                val n = s.getInputStream().read(buf)
-                n > 0 && String(buf, 0, n, Charsets.ISO_8859_1).lineSequence().firstOrNull()?.contains("204") == true
-            } finally { try { s.close() } catch (_: Throwable) {} }
-        } catch (_: Throwable) { false }
+                val raw = java.net.Socket()
+                try {
+                    raw.connect(java.net.InetSocketAddress(h, p), 7000)
+                    raw.soTimeout = 7000
+                    val ss = javax.net.ssl.SSLContext.getDefault().socketFactory
+                        .createSocket(raw, h, p, true) as javax.net.ssl.SSLSocket
+                    ss.soTimeout = 7000
+                    ss.startHandshake()
+                    try { ss.close() } catch (_: Throwable) {}
+                    return true
+                } finally { try { raw.close() } catch (_: Throwable) {} }
+            } catch (_: Throwable) {}
+        }
+        return false
     }
 
     private fun startTunProbe(canProbe: Boolean) {
@@ -554,11 +561,11 @@ class ShadowVpnService : VpnService() {
                 if (ok) {
                     probeFails = 0
                     tunOk = true
-                    tunProbe = "بايتات عدّت من النفق ورجعت"
+                    tunProbe = "TLS كامل عدّى من النفق ورجع"
                 } else {
                     probeFails++
                     // فشلتين ورا بعض = مش رفرفة: النفق شغال والترافيك مش بيعدّي
-                    if (probeFails >= 2) { tunOk = false; tunProbe = "مفيش بايت عدّى من النفق في آخر فحصين" }
+                    if (probeFails >= 2) { tunOk = false; tunProbe = "مفيش بيانات رجعت من النفق في آخر فحصين (TLS ٤٤٣)" }
                 }
                 try { Thread.sleep(if (tunOk == false) 10_000L else 25_000L) } catch (_: InterruptedException) {}
             }
