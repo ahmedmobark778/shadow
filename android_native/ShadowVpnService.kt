@@ -67,6 +67,10 @@ class ShadowVpnService : VpnService() {
         @Volatile var protectHook: ((java.net.Socket) -> Boolean)? = null
         @Volatile var resolveHook: ((String) -> String?)? = null
         fun hevStats(): LongArray = try { TProxyService.TProxyGetStats() ?: LongArray(0) } catch (_: Throwable) { LongArray(0) }
+        // نتيجة تشغيل المحرك زي ما هو رجّعها، وحالته بعد لحظة. الاتنين بيظهروا في التشخيص
+        // عشان نعرف هل hev رفض الإعداد (بدأ=لأ) ولا قام ومش بيقرا (بدأ=نعم وشغال=نعم).
+        @Volatile var engineStartOk: Boolean? = null
+        @Volatile var engineRunningNow: Boolean = false
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -398,7 +402,11 @@ class ShadowVpnService : VpnService() {
             }
             yml.append("misc:\n  tcp-buffer-size: $tcpBuf\n  connect-timeout: 15000\n  tcp-read-write-timeout: 600000\n  log-level: warn\n")
             cfg.writeText(yml.toString())
-            TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd)
+            engineStartOk = try { TProxyService.TProxyStartService(cfg.absolutePath, tun!!.fd) } catch (e: Throwable) {
+                lastError = "محرك النفق رفض يبدأ: ${e.javaClass.simpleName} ${e.message}"
+                false
+            }
+            engineRunningNow = try { TProxyService.TProxyIsRunning() } catch (_: Throwable) { false }
             // الترتيب مهم: الحالة الأول، وبعدها كلمة "متصل" — عشان الواجهة ما تقولش
             // "متصل" وإحنا لسه في نص المصادقة
             running = true

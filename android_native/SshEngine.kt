@@ -344,15 +344,18 @@ class SshEngine(
     private fun hevLine(): String {
         val st = ShadowVpnService.hevStats()
         if (st.isEmpty()) return ""
-        // hev بيرجّع [tx, rx] بالترتيب
-        val tx = st.getOrElse(0) { 0L }
-        val rx = st.getOrElse(1) { 0L }
+        // hev بيرجّع [tx_packets, tx_bytes, rx_packets, rx_bytes] — قبل كده كنا بنقرا
+        // [0] و[1] ونسميهم «طالع/نازل»، يعني كنا بنعرض عدد الباكتات كأنه بايتات
+        // وبنعرض الطالع بس. ده اللي خلّى الرقم يبان صفر وهو مش صفر.
+        val tx = st.getOrElse(1) { 0L }
+        val rx = st.getOrElse(3) { 0L }
         val verdict = when {
             tx == 0L && rx == 0L && bytesUp + bytesDown > 0 -> " ← محرك النفق ماسكش ولا بايت"
             tx == 0L && rx == 0L -> " ← لسه مفيش ترافيك من الجهاز"
             else -> ""
         }
-        return "\nمحرك النفق (hev): طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو$verdict"
+        val eng = "\nالمحرك: بدأ=${if (ShadowVpnService.engineStartOk == true) "نعم" else "لأ"} • شغال=${if (ShadowVpnService.engineRunningNow) "نعم" else "لأ"}"
+        return "\nمحرك النفق (hev): طالع ${tx / 1024} كيلو • نازل ${rx / 1024} كيلو$verdict" + eng
     }
 
     /// سطر مقارنة: اللي عدّى على واجهة الـ TUN مقابل اللي عدّى على SSH.
@@ -382,13 +385,19 @@ class SshEngine(
             try {
                 val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
                 chRef = ch
-                ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
-                val rin = ch.inputStream; val rout = ch.outputStream
+                // ٤٤٣ + مصافحة TLS كاملة جوه القناة: ٨٠ محجوب على سيرفرات كتير (09vpn
+                // وغيرها) فكان بيدّي «فشل» والمسار سليم. المصافحة معناها بايتات رايحة
+                // وجاية فعلاً، مش قناة اتفتحت وخلاص.
+                val h = "www.google.com"; val p = 443
+                ch.setHost(h); ch.setPort(p)
+                val ci = ch.inputStream; val co = ch.outputStream
                 ch.connect(10000)
-                rout.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray()); rout.flush()
-                val buf = ByteArray(64); val n = rin.read(buf)
-                val line = if (n > 0) String(buf, 0, n, Charsets.ISO_8859_1).lineSequence().first().trim() else "لا رد"
-                selfTest = if (line.contains("204")) "ناجح (السيرفر بيمرّر الترافيك)" else "اتصل بس الرد: $line"
+                val ss = javax.net.ssl.SSLContext.getDefault().socketFactory
+                    .createSocket(ChanSocket(ci, co), h, p, true) as javax.net.ssl.SSLSocket
+                ss.soTimeout = 8000
+                ss.startHandshake()
+                try { ss.close() } catch (_: Throwable) {}
+                selfTest = "ناجح (TLS كامل عدّى من قناة SSH)"
                 try { ch.disconnect() } catch (_: Throwable) {}
             } catch (e: Throwable) {
                 val code = try { chRef?.exitStatus ?: -1 } catch (_: Throwable) { -1 }
@@ -444,7 +453,7 @@ class SshEngine(
     fun selfTestBlocking(budgetMs: Int = 9000): Boolean {
         val s = session ?: return false
         var reason = "مفيش رد من السيرفر"
-        for ((h, p) in listOf("connectivitycheck.gstatic.com" to 443, "www.google.com" to 443, "connectivitycheck.gstatic.com" to 80)) {
+        for ((h, p) in listOf("www.google.com" to 443, "connectivitycheck.gstatic.com" to 443)) {
             var ch: ChannelDirectTCPIP? = null
             try {
                 ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
@@ -497,7 +506,7 @@ class SshEngine(
         val t0 = System.currentTimeMillis()
         return try {
             ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
-            ch.setHost("connectivitycheck.gstatic.com"); ch.setPort(80)
+            ch.setHost("www.google.com"); ch.setPort(443)
             ch.connect(budgetMs)
             lastData = System.currentTimeMillis()
             true
