@@ -251,7 +251,9 @@ class ShadowVpnService : VpnService() {
     // (فشل المصادقة الحقيقي «Auth fail» بيبقى fatalMsg، فمش بيتعاد أصلاً.)
     private fun retryable(msg: String): Boolean {
         if (quickDrop(msg)) return true
-        return msg.contains("مصادقة SSH") || msg.contains("مهلة: السيرفر")
+        // كمان مهلة TLS: conn_check قاس سيرفرات بتاخد ١١.٥ ثانية في المصافحة وتنجح في اللي بعدها.
+        return msg.contains("مصادقة SSH") || msg.contains("مهلة: السيرفر") ||
+            msg.contains("مصافحة TLS") || msg.contains("handshake")
     }
 
     private fun connectWithPlan(link: String): Boolean {

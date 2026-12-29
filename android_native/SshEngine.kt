@@ -89,7 +89,9 @@ class SshEngine(
         const val SOCKS_PORT = 10808
         // مهل ثابتة: من غيرها سيرفر بيفتح TCP وبيسكت كان بيخلّي المصافحة (TLS/SSH) معلّقة للأبد
         private const val CONNECT_TIMEOUT_MS = 12000
-        private const val HANDSHAKE_TIMEOUT_MS = 12000
+        // ١٢ ثانية كانت على الحد: سيرفر ألمانيا قاس ١١.٥ ثانية في اختبار conn_check،
+        // وأي رفّة بسيطة كانت بتخليه يفشل عند TLS. ١٨ بتسيب هامش من غير ما الاتصال الميت يطول.
+        private const val HANDSHAKE_TIMEOUT_MS = 18000
         // فشلين كانوا قليلين: أي تعتيم شبكة لحظي كان بيركن وجهة شغالة ٥ دقايق. بقى ٤ فشول
         // وباك-أوف (٢ ← ٤ ← ٨ ← ١٠ دقايق كحد أقصى) بدل حيطة ثابتة.
         private const val PARK_AFTER = 4
