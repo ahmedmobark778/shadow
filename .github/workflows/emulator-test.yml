@@ -1,0 +1,45 @@
+name: emulator-test
+
+# هارنس بتاعنا: بيشغّل الإصدار الأخير على محاكي أندرويد حقيقي داخل GitHub Actions،
+# بيفتح التطبيق، بيصوّر الشاشة، وبيحفظ اللوج. مش بديل عن جهاز أحمد (المحاكي مفيهوش
+# شريحة ولا شبكة موبايل حقيقية)، بس بيثبت إن التطبيق بيفتح والشاشات مش بتكسر.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 'رقم البيلد (فاضي = آخر إصدار)'
+        required: false
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: نزّل الـ APK من آخر إصدار
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p apk
+          gh release download --repo "${{ github.repository }}" --pattern '*.apk' --dir apk --clobber
+          ls -la apk
+
+      - name: شغّل KVM (تسريع المحاكي)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 'المحاكي: تثبيت وتشغيل وصور ولوج'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/scripts/emulator-smoke.sh
+
+      # مفيش upload-artifact: حصة الـ artifacts في الريبو بتتملي من بيلدات الـ APK،
+      # فالصور بتتطبع base64 في اللوج نفسه وبنستخرجها من هناك.

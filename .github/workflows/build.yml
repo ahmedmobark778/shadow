@@ -1,0 +1,594 @@
+name: Build APK
+# ⚠️ الـ APK بيتنزّل دايمًا من: Releases ← latest ← shadow-tunnel.apk
+# الخطوات اللي بترفع artifacts تحت Actions حاجة إضافية بس — لو كوتة تخزين GitHub خلصت
+# بتفشل من غير ما تأثر على البناء ولا على الـ APK اللي في Releases.
+on:
+  workflow_dispatch:
+  push:
+    # main + أي فرع تحت fix/ — كده الـ push على فرع الإصلاح بيبني لوحده
+    # من غير ما تحتاج تدوس Run workflow من الموبايل
+    branches: [main, 'fix/**']
+    # تعديل الباك-إند مش محتاج يبني APK جديد ويحرق رقم إصدار
+    paths-ignore: ['backend/**', '**.md']
+permissions:
+  contents: write   # لنشر الـ APK في Releases
+# تشغيلين على نفس الفرع ما يزحمش بعض على release اسمه latest
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true   # آخر نسخة هي اللي تهم: أي push جديد يلغي اللي قبله بدل ما يستنوا في الطابور
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Build number (100000 + run_number)
+        run: echo "BUILD_NUM=$((100000 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true          # بيوفر دقايق في كل بناء
+      # Chaquopy بيعتمد على بايثون الماكينة وقت البناء (buildPython) ولازم تكون نفس نسخة التطبيق
+      # (3.11 — آخر نسخة عندها 32-بت). لو نسخة الـ runner اتغيّرت، البناء بيفشل برسالة
+      # «Couldn't find Python 3.11»، فبنثبّتها هنا.
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Download native libs (Xray AAR + hev tunnel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p native/jniLibs /tmp/v2
+          # بيدوّر في آخر 10 إصدارات على أول إصدار فيه الملف المطلوب
+          find_asset() {
+            for tag in $(gh release list -R "$1" --limit 10 --json tagName -q '.[].tagName'); do
+              name=$(gh release view "$tag" -R "$1" --json assets -q '.assets[].name' | grep -E "$2" | head -n1 || true)
+              if [ -n "$name" ]; then
+                echo "found: $1 $tag $name"
+                gh release download "$tag" -R "$1" --pattern "$name" --dir "$3" --clobber
+                return 0
+              fi
+            done
+            echo "NOT FOUND: $1 $2"; return 1
+          }
+          find_asset 2dust/AndroidLibXrayLite '\.aar$' native
+          [ -f native/libv2ray.aar ] || mv native/*.aar native/libv2ray.aar
+          find_asset 2dust/v2rayNG 'universal.*\.apk$' /tmp/v2 || find_asset 2dust/v2rayNG 'arm64.*\.apk$' /tmp/v2
+          unzip -o /tmp/v2/*.apk 'lib/*/libhev-socks5-tunnel.so' -d /tmp/v2/x
+          for d in /tmp/v2/x/lib/*; do
+            a=$(basename "$d"); mkdir -p "native/jniLibs/$a"; cp "$d/libhev-socks5-tunnel.so" "native/jniLibs/$a/"
+          done
+          find native -type f
+          echo "--- API of libv2ray.aar ---"
+          unzip -p native/libv2ray.aar classes.jar > /tmp/c.jar || true
+          javap -cp /tmp/c.jar libv2ray.Libv2ray libv2ray.CoreController libv2ray.CoreCallbackHandler || true
+      - name: Build hev-socks5-tunnel from source + generate matching JNI class
+        continue-on-error: true
+        run: |
+          set -ex
+          NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          [ -d "$NDK" ] || NDK="$(ls -d ${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/* | sort -V | tail -n1)"
+          echo "NDK: $NDK"
+          # نفس الهيكل الرسمي في README بتاع hev: jni/Android.mk + jni/Application.mk + السورس جوه jni/
+          mkdir -p /tmp/proj/jni && cd /tmp/proj
+          echo 'include $(call all-subdir-makefiles)' > jni/Android.mk
+          printf 'APP_ABI := arm64-v8a armeabi-v7a\nAPP_PLATFORM := android-24\nAPP_LDFLAGS += -Wl,-z,max-page-size=16384\n' > jni/Application.mk
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni/hev-socks5-tunnel
+          "$NDK/ndk-build" -j4
+          ls -la libs/*/
+          # كلاس Java مولَّد من جدول الدوال في السورس نفسه (يطابق المكتبة المبنية بالتعريف)
+          rm -rf "$GITHUB_WORKSPACE/native/tproxy_gen"
+          python3 "$GITHUB_WORKSPACE/tools/gen_tproxy.py" jni/hev-socks5-tunnel "$GITHUB_WORKSPACE/native/tproxy_gen" "$GITHUB_WORKSPACE/native/tproxy_class.txt"
+          for a in arm64-v8a armeabi-v7a; do
+            mkdir -p "$GITHUB_WORKSPACE/native/jniLibs/$a"
+            cp "libs/$a/libhev-socks5-tunnel.so" "$GITHUB_WORKSPACE/native/jniLibs/$a/"
+          done
+          echo "SOURCE BUILD OK"
+      - name: Detect JNI class of hev tunnel
+        run: |
+          if [ -d native/tproxy_gen ]; then echo "using class generated from source: $(cat native/tproxy_class.txt)"; exit 0; fi
+          SO=$(ls native/jniLibs/arm64-v8a/libhev-socks5-tunnel.so native/jniLibs/*/libhev-socks5-tunnel.so 2>/dev/null | head -n1)
+          echo "--- JNI-related strings in $SO ---"
+          strings -a "$SO" | grep -E 'TProxy|htproxy|v2ray|Tunnel|^\(.*\)' | sort -u || true
+          # كل مسارات الكلاسات اللي شبه TProxyService جوه الـ .so، والمطابق للافتراضي أول واحد
+          strings -a "$SO" | grep -E '^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z_][A-Za-z0-9_]*)+$' | grep -E '/TProxyService$' | sort -u > /tmp/cls.txt || true
+          : > native/tproxy_class.txt
+          grep -x 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
+          grep -vx 'com/v2ray/ang/service/TProxyService' /tmp/cls.txt >> native/tproxy_class.txt || true
+          echo "detected JNI classes:"; cat native/tproxy_class.txt
+      - name: Signing key (stable across builds)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -e
+          mkdir -p signing
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            # الطريقة الآمنة: المفتاح وكلمة السر في GitHub Secrets (شوف tools/make_keystore.sh)
+            echo "$KS_B64" | base64 -d > signing/shadow-release.jks
+            echo "using keystore from repository secrets"
+          else
+            echo "::warning::KEYSTORE_BASE64 / KEYSTORE_PASSWORD مش مضبوطين. هستخدم المفتاح القديم المخزّن في Release (مش آمن لو الريبو Public). نفّذ tools/make_keystore.sh وحط الـ Secrets."
+            KS_PASS="${KS_PASS:?KEYSTORE_PASSWORD secret is required}"; echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            if gh release download signing -R "$GITHUB_REPOSITORY" -p shadow-release.jks -D signing 2>/dev/null && [ -s signing/shadow-release.jks ]; then
+              echo "using the existing signing key"
+            else
+              keytool -genkeypair -v -keystore signing/shadow-release.jks -storepass "$KS_PASS" -keypass "$KS_PASS" \
+                -alias shadow -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Shadow Tunnel, O=ShadowExploit, C=EG"
+              gh release delete signing --cleanup-tag --yes 2>/dev/null || true
+              gh release create signing signing/shadow-release.jks --title "signing key (DO NOT DELETE)" \
+                --notes "Android release signing key. Keep this repository private." --prerelease
+            fi
+          fi
+      # فحص معلوماتي بس: بيقول بدري لو مكتبة في القائمة مالهاش نسخة أندرويد.
+      # مش بيمنع البناء ومش بيغيّر أي حاجة — مجرد تشخيص في الـ Summary.
+      - name: Python wheels pre-flight (android/cp311)
+        continue-on-error: true
+        run: |
+          set +e
+          : > /tmp/wheels_report.md
+          for pkg in $(grep -vE '^\s*#|^\s*$' android_native/python/requirements.txt); do
+            out=""
+            for plat in android_24_armeabi_v7a android_24_arm64_v8a; do
+              out="$out$(python3 -m pip download --no-deps --only-binary=:all: \
+                --platform "$plat" --python-version 3.11 --implementation cp --abi cp311 \
+                -d /tmp/wheels_probe "$pkg" 2>&1)"
+            done
+            if echo "$out" | grep -qiE "No matching distribution|Could not find a version"; then
+              echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI (ممكن يكون في مستودع Chaquopy)"
+              echo "- ⚠️ \`$pkg\` — مفيش wheel أندرويد على PyPI" >> /tmp/wheels_report.md
+            else
+              echo "- ✅ \`$pkg\`" >> /tmp/wheels_report.md
+            fi
+          done
+          { echo "### فحص مكتبات بايثون للأندرويد"; echo ""; cat /tmp/wheels_report.md; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      # مساحة القرص: APK بحجم ~90 ميجا + Chaquopy + NDK. لو القرص قرب يخلص، الملف بيتكتب ناقص
+      # وبيطلع bad CRC وأندرويد بيرفضه برسالة «الحزمة تبدو غير صالحة».
+      - name: Check free disk space
+        run: |
+          df -h / /tmp || true
+          AVAIL=$(df -Pk / | awk 'NR==2 {print int($4/1024)}')
+          echo "free MB on /: $AVAIL"
+          if [ "$AVAIL" -lt 5000 ]; then
+            echo "::error::مساحة القرص أقل من 5 جيجا ($AVAIL ميجا). البناء ممكن يطلع ملف تالف."
+            exit 1
+          fi
+
+      # فحص الشاشات قبل البناء: بيشتغل على الجهاز اللي بيبني (من غير محاكي ومن غير داتا)،
+      # وبيمسك الأعطال اللي كانت بتوصل للمستخدم زي «شاشة رمادية فاضية» أو استثناء وقت الرسم.
+      - name: Widget tests (screens render, no exceptions)
+        run: |
+          cd app
+          flutter test --reporter expanded
+
+      # بناء واحد، من غير أي fallback: يا بايثون المدمج جوه الـ APK، يا الـ run بيفشل بسبب واضح.
+      - name: Build APK (embedded Python, no fallback)
+        env:
+          KS_PATH: ${{ github.workspace }}/signing/shadow-release.jks
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x setup_android.sh
+          if ! ./setup_android.sh 2>&1 | tee /tmp/setup.log; then
+            {
+              echo "### ❌ فشل تجهيز المشروع (setup_android.sh)"
+              echo '```'
+              tail -n 30 /tmp/setup.log
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          echo "AGP: $(grep -m1 'com.android.application' app/android/settings.gradle.kts 2>/dev/null || true)"
+          echo "Chaquopy: $(grep -m1 'com.chaquo.python' app/android/settings.gradle.kts 2>/dev/null || true)"
+          cd app
+          # تشويش الأسماء (obfuscate) في نسخة الـ release بس — الـ debug مش بيتبني هنا أصلاً.
+          # --split-debug-info بيكتب ملفات الرموز اللي بتحوّل عناوين الـ crash stack traces لأسماء
+          # مقروءة، فبنحفظها كـ artifact (ومعاها في الـ release) عشان الأعطال تتقرا بعدين.
+          SYMBOLS="$GITHUB_WORKSPACE/symbols"
+          rm -rf "$SYMBOLS"; mkdir -p "$SYMBOLS"
+          if ! flutter build apk --release --target-platform android-arm64,android-arm \
+               --build-name=3.0 --build-number=$BUILD_NUM \
+               --obfuscate --split-debug-info="$SYMBOLS" \
+               --dart-define=BUILD=$BUILD_NUM \
+               --dart-define=LITE_BUILD=${{ startsWith(github.ref_name, 'friend') }} \
+               --dart-define=API_BASE=${{ vars.FRIEND_API_BASE }} 2>&1 | tee /tmp/build.log; then
+            {
+              echo "### ❌ فشل بناء الـ APK"
+              echo ""
+              echo '```'
+              grep -m1 -A14 "What went wrong" /tmp/build.log || tail -n 40 /tmp/build.log
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          echo "::notice::البناء نجح — الخطوة الجاية بتتأكد إن بايثون المدمج جوه الـ APK فعلاً"
+
+      # من غير ملفات الرموز دي، أي crash من النسخة المشوّشة بيطلع عناوين مش مفهومة.
+      # بنفشل لو مش موجودة، لأن معناها إن التشويش اتشغّل من غير ما نحفظ خرائط الأسماء.
+      - name: Check Dart symbol files exist
+        run: |
+          set -e
+          SYMBOLS="$GITHUB_WORKSPACE/symbols"
+          ls -la "$SYMBOLS"
+          N=$(find "$SYMBOLS" -name '*.symbols' | wc -l)
+          echo "symbol files: $N"
+          if [ "$N" -lt 1 ]; then
+            echo "::error::مفيش ملفات رموز Dart في $SYMBOLS — التشويش شغال من غير خرائط أسماء"
+            exit 1
+          fi
+          [ "$N" -ge 2 ] || echo "::warning::ملف رموز واحد بس — متوقع ملف لكل معمارية"
+          ( cd "$SYMBOLS" && zip -q -r "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip" . )
+          ls -l "$GITHUB_WORKSPACE/symbols-build-${{ github.run_number }}.zip"
+
+      # كوتة الـ artifacts على الريبو ده بتخلص (جرّبناها في بناء 96 وطلعت
+      # "Artifact storage quota has been hit")، والـ release بيتعمل له re-create كل بناء
+      # فبيمسح رموز اللي قبله. عشان كده بنحفظ نسخة دايمة في فرع symbols.
+      - name: Keep Dart symbols in the symbols branch
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
+        run: |
+          Z="symbols-build-${RUN}.zip"
+          [ -f "$GITHUB_WORKSPACE/$Z" ] || { echo "::warning::مفيش $Z — مش هحفظ رموز"; exit 0; }
+          rm -rf /tmp/symout
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${REPO}.git" /tmp/symout || exit 0
+          cd /tmp/symout
+          git checkout -q --orphan symbols 2>/dev/null || git checkout -q symbols
+          cp "$GITHUB_WORKSPACE/$Z" .
+          git add "$Z"
+          git -c user.name=ci -c user.email=ci@local commit -q -m "dart symbols for build ${RUN}" || exit 0
+          git push -q -f origin symbols || exit 0
+          echo "symbols saved on branch symbols as $Z"
+
+      # فشل صريح لو الـ APK مش موجود — قبل كده كان ممكن الـ run يطلع أخضر ومفيش أي ملف
+      - name: Check APK is real and from this run
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "::error::مفيش APK على المسار $APK"
+            ls -la app/build/app/outputs/flutter-apk/ 2>/dev/null || true
+            exit 1
+          fi
+          SZ=$(stat -c%s "$APK")
+          echo "APK size: $SZ bytes"
+          if [ "$SZ" -lt 1000000 ]; then echo "::error::حجم الـ APK مش منطقي ($SZ بايت)"; exit 1; fi
+          AGE=$(( $(date +%s) - $(stat -c%Y "$APK") ))
+          echo "APK age: ${AGE}s"
+          if [ "$AGE" -gt 3600 ]; then
+            echo "::error::الـ APK عمره ${AGE} ثانية — يعني مش ناتج من البناء الحالي"
+            exit 1
+          fi
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          if [ -n "$AAPT" ]; then
+            BADGING=$("$AAPT" dump badging "$APK" | head -1)
+            VC=$(echo "$BADGING" | sed -E "s/.*versionCode='([^']*)'.*/\1/")
+            VN=$(echo "$BADGING" | sed -E "s/.*versionName='([^']*)'.*/\1/")
+            echo "versionName=$VN versionCode=$VC (المتوقع $BUILD_NUM)"
+            if [ "$VC" != "$BUILD_NUM" ]; then
+              echo "::error::versionCode=$VC مش رقم الـ run ($BUILD_NUM) — الـ APK ده مش من البناء ده"
+              exit 1
+            fi
+          else
+            echo "::warning::aapt مش موجود — مش هقدر أتحقق من رقم النسخة جوه الـ APK"
+          fi
+          if [ ! -f signing/shadow-release.jks ]; then
+            echo "::warning::مفيش keystore — الـ APK اتوقّع بمفتاح debug، والتحديث الجاي مش هيتسطّب فوقه. ضيف KEYSTORE_BASE64 و KEYSTORE_PASSWORD في Secrets."
+          fi
+          echo "### ✅ APK جاهز: $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # الحاجز الحقيقي: يا libpython جوه الـ APK، يا الـ run بيفشل. مفيش APK من غير بايثون.
+      - name: Verify embedded Python is inside the APK
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          rm -rf /tmp/pycheck && mkdir -p /tmp/pycheck
+          unzip -q -o "$APK" 'lib/*' 'assets/chaquopy/*' -d /tmp/pycheck || true
+          PYLIBS=$(find /tmp/pycheck/lib -name 'libpython*' 2>/dev/null | sort || true)
+          CPYASSETS=$(find /tmp/pycheck/assets/chaquopy -type f 2>/dev/null | head -8 || true)
+          echo "--- libpython ---"; echo "${PYLIBS:-مفيش}"
+          echo "--- ملفات chaquopy ---"; echo "${CPYASSETS:-مفيش}"
+          MISSING=""
+          for abi in armeabi-v7a arm64-v8a; do
+            ls /tmp/pycheck/lib/$abi/libpython*.so >/dev/null 2>&1 || MISSING="$MISSING libpython:$abi"
+            ls /tmp/pycheck/lib/$abi/libflutter.so >/dev/null 2>&1 || MISSING="$MISSING libflutter:$abi"
+          done
+          if [ -n "$MISSING" ]; then
+            {
+              echo "### ❌ الـ APK مش داعم المعماريتين"
+              echo ""
+              echo "ناقص:$MISSING"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الـ APK ناقص مكتبات:$MISSING"
+            exit 1
+          fi
+          echo "### ✅ 32-بت و64-بت الاتنين جوه الـ APK" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ -z "$PYLIBS" ]; then
+            {
+              echo "### ❌ بايثون المدمج مش جوه الـ APK"
+              echo ""
+              echo "الـ APK اتبنى بس مافيهوش \`libpython\`. شوف لوج البناء فوق، وأول سطر فيه"
+              echo "\`Chaquopy\` أو \`Python\` هو السبب."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الـ APK مافيهوش libpython — بايثون المدمج مش جواه"
+            exit 1
+          fi
+          echo "### ✅ بايثون المدمج جوه الـ APK: $(basename "$(echo "$PYLIBS" | head -n1)")" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      - name: Show APK signature
+        continue-on-error: true
+        run: |
+          AS=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -n1)
+          "$AS" verify --print-certs app/build/app/outputs/flutter-apk/app-release.apk | head -4
+      - name: Verify TProxyService inside the APK
+        continue-on-error: true
+        run: |
+          rm -rf /tmp/apk && mkdir /tmp/apk && unzip -q -o app/build/app/outputs/flutter-apk/app-release.apk 'classes*.dex' 'lib/*' -d /tmp/apk
+          echo "--- classes in dex ---"
+          for f in /tmp/apk/classes*.dex; do strings -a "$f" | grep -E 'TProxyService' | sort -u; done
+          echo "--- native libs ---"; ls -la /tmp/apk/lib/*/ | grep -i hev || true
+      # وضع WireGuard: المكتبة الرسمية لازم تكون جوه الـ APK بمكتباتها الأصلية،
+      # وإلا الشاشة بتظهر والزرار بيفشل على الموبايل. الفحص ده بيمنع نشر نسخة ناقصة.
+      - name: Verify WireGuard library inside the APK
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          rm -rf /tmp/wgcheck && mkdir -p /tmp/wgcheck
+          unzip -q -o "$APK" 'lib/*' 'classes*.dex' -d /tmp/wgcheck
+          echo "--- libwg*.so ---"
+          find /tmp/wgcheck/lib -name 'libwg*.so' -printf '%p %s\n' 2>/dev/null | sort || true
+          MISS=""
+          for abi in arm64-v8a armeabi-v7a; do
+            [ -f "/tmp/wgcheck/lib/$abi/libwg-go.so" ] || MISS="$MISS libwg-go:$abi"
+          done
+          if [ -n "$MISS" ]; then
+            echo "::error::مكتبة WireGuard ناقصة من الـ APK:$MISS"
+            echo "### ❌ وضع WireGuard مش هيفتح — wireguard-go مش جوه الـ APK ($MISS)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 1
+          fi
+          if ! grep -qa 'GoBackend' /tmp/wgcheck/classes*.dex; then
+            echo "::error::كلاس GoBackend مش جوه الـ APK — مكتبة WireGuard مش متضمّنة"
+            exit 1
+          fi
+          SZ=$(stat -c%s "$APK")
+          echo "APK size: $SZ bytes ($((SZ/1048576)) MB)"
+          echo "### ✅ WireGuard جوه الـ APK: libwg-go.so للمعماريتين + GoBackend — حجم الـ APK $((SZ/1048576)) MB" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # حاجز: APK تالف بيتنشر في Releases وأندرويد بيرفضه برسالة «الحزمة تبدو غير صالحة».
+      # unzip -t بيقرا كل ملف جوه الـ APK ويتحقق من الـ CRC، فأي تلف بيوقف الـ run قبل النشر.
+      - name: Verify APK archive integrity (unzip -t)
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          if ! unzip -t "$APK" > /tmp/ziptest.log 2>&1; then
+            {
+              echo "### ❌ ملف الـ APK تالف — مش هينشر"
+              echo ""
+              echo '```'
+              grep -iE "bad CRC|error|At least one" /tmp/ziptest.log | head -10
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::unzip -t لقى خطأ في الـ APK. الملف التالف ده اللي بيطلع رسالة «الحزمة تبدو غير صالحة» على الموبايل."
+            exit 1
+          fi
+          echo "### ✅ الـ APK سليم — unzip -t ملقاش أخطاء" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      # حارس قبل النشر: البناء اللي بيطلع بمعمارية واحدة (أو بحجم شاذ) ميتنشرش.
+      # حصل مرة وطلع APK 93 ميجا فيه arm64 بس — المستخدم كان هيستلمه.
+      - name: تأكيد المعماريتين والحجم قبل النشر
+        run: |
+          set -e
+          APK=app/build/app/outputs/flutter-apk/app-release.apk
+          [ -f "$APK" ] || { echo "::error::مفيش APK"; exit 1; }
+          ABIS=$(unzip -l "$APK" | grep -oE 'lib/[a-z0-9_-]+/' | sort -u | tr '\n' ' ')
+          echo "ABIs: $ABIS"
+          echo "$ABIS" | grep -q 'lib/arm64-v8a/' || { echo "::error::مفيش arm64-v8a"; exit 1; }
+          echo "$ABIS" | grep -q 'lib/armeabi-v7a/' || { echo "::error::مفيش armeabi-v7a — البناء ناقص، مش هينشر"; exit 1; }
+          SIZE=$(stat -c%s "$APK")
+          echo "size=$SIZE"
+          if [ "$SIZE" -gt 85000000 ]; then echo "::error::حجم غير طبيعي ($SIZE) — مش هينشر"; exit 1; fi
+
+      # الـ APK بيتنشر في Releases (مش بيستهلك حصة الـ artifacts اللي امتلت) تحت تاج ثابت اسمه latest
+      - name: Publish APK to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e   # لو النشر فشل، الخطوة تفشل — الـ echo اللي تحت ما يغطّيش على الفشل
+          cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
+          # فرع friend بينشر على تاج لوحده عشان ما يستبدلش نسخة صاحب المشروع
+          TAG=latest
+          case "${{ github.ref_name }}" in friend*) TAG=friend-latest ;; esac
+          gh release delete "$TAG" --cleanup-tag --yes || true
+          gh release create "$TAG" shadow-tunnel.apk --title "Shadow Tunnel APK (build $BUILD_NUM)" \
+            --notes "Build $BUILD_NUM - commit ${{ github.sha }}" --target "${{ github.sha }}"
+          # نسخة تانية من ملفات الرموز جنب الـ APK: مساحة الـ artifacts ليها كوتة وبتخلص،
+          # والـ release مش بيستهلكها. لو الرفع فشل ما نوقفش النشر.
+          SYMZIP="symbols-build-${{ github.run_number }}.zip"
+          [ -f "$SYMZIP" ] && gh release upload "$TAG" "$SYMZIP" --clobber || echo "::warning::مرفعتش ملفات الرموز على الـ release"
+          {
+            echo "## ✅ الـ APK جاهز"
+            echo ""
+            echo "- تحميل مباشر: https://github.com/${{ github.repository }}/releases/download/$TAG/shadow-tunnel.apk"
+            echo "- أو من: Releases ← latest ← shadow-tunnel.apk"
+            echo ""
+            echo "لو اللينك المباشر مش شغال، استخدم صفحة Releases. الـ artifacts مش مضمونة لو الكوتة خلصت."
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      # إصدار لكل بناء جانب «latest» — عشان download_count يبقى قابل للقراءة.
+      # «latest» بيتمسح ويتعمل من جديد كل بناء، فعدّاد التحميل بتاعه بيرجع صفر.
+      # ده إصدار إضافي بس: زر التحميل فضل على latest زي ما هو.
+      # سياسة الاحتفاظ: إصدار واحد لكل يوم (آخر بناء في اليوم)، ومفيش حاجة أقدم من ٧ أيام.
+      - name: Publish per-build release (for download counts)
+        if: ${{ !startsWith(github.ref_name, 'friend') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="build-$BUILD_NUM"
+          cp app/build/app/outputs/flutter-apk/app-release.apk shadow-tunnel.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "الإصدار $TAG موجود بالفعل"; else
+            gh release create "$TAG" shadow-tunnel.apk \
+              --title "Build $BUILD_NUM" \
+              --notes "Build $BUILD_NUM - commit ${{ github.sha }}" \
+              --target "${{ github.sha }}" || { echo "::warning::مقدرتش أعمل إصدار $TAG"; exit 0; }
+          fi
+          # نمسح إصدارات build-* التانية اللي في نفس اليوم (نحتفظ بالأحدث)
+          # بشرط واحد مهم: ما نمسحش إصدار أحدث مننا. قبل كده كانت بتمسح أي إصدار
+          # من النهاردة، فبناءان خلصوا في نفس الوقت كانوا بيمسحوا إصدارات بعض،
+          # وفي الآخر مفيش إصدار من النهاردة فضل — فأحدث إصدار متبقي بقى build-239
+          # القديم، و/api/app-version و/download رجعوا لنسخة عمرها يومين.
+          MINE=$(gh release view "$TAG" --json publishedAt -q .publishedAt 2>/dev/null || echo "")
+          gh release list --limit 200 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
+            | while read -r t at; do
+                [ "$t" = "$TAG" ] && continue
+                # ولا نمسح إصدار رقمه أكبر من رقمنا مهما كان تاريخه
+                n="${t#build-}"
+                if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "$BUILD_NUM" ]; then continue; fi
+                if [ -n "$MINE" ] && [[ ! "$at" < "$MINE" ]]; then continue; fi
+                d1=$(echo "$at" | cut -c1-10); d2=$(date -u +%Y-%m-%d)
+                if [ "$d1" = "$d2" ]; then gh release delete "$t" --cleanup-tag --yes || true; fi
+              done
+          # ونمسح أي build-* أقدم من ٧ أيام
+          CUTOFF=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh release list --limit 200 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName|startswith("build-")) | "\(.tagName) \(.publishedAt)"' \
+            | while read -r t at; do
+                [ "$t" = "$TAG" ] && continue
+                n="${t#build-}"
+                if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt "$BUILD_NUM" ]; then continue; fi
+                if [[ "$at" < "$CUTOFF" ]]; then gh release delete "$t" --cleanup-tag --yes || true; fi
+              done
+          gh release list --limit 10 | head -10
+
+      # الفحص الحقيقي: ننزّل الملف اللي اتنشر فعلاً ونفحصه. لو الرفع قطّع الملف، هنا بنمسكه.
+      - name: Verify published release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          rm -rf /tmp/pubcheck && mkdir -p /tmp/pubcheck
+          gh release download latest -R "$GITHUB_REPOSITORY" -p shadow-tunnel.apk -D /tmp/pubcheck --clobber
+          SZ=$(stat -c%s /tmp/pubcheck/shadow-tunnel.apk)
+          echo "published asset size: $SZ bytes"
+          if ! unzip -t /tmp/pubcheck/shadow-tunnel.apk > /tmp/pubziptest.log 2>&1; then
+            {
+              echo "### ❌ الملف المنشور تالف"
+              echo ""
+              echo '```'
+              grep -iE "bad CRC|error|At least one" /tmp/pubziptest.log | head -10
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            echo "::error::الملف اللي اتنشر في Releases تالف — أندرويد هيرفضه. امسح الـ release وأعد النشر."
+            exit 1
+          fi
+          echo "### ✅ الملف المنشور سليم — اتنزّل واتفحص ($SZ بايت)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+      # المِرور العام: الـ APK بيتنسخ لريبو عام فيه الملف بس، و Vercel بيحوّل عليه،
+      # فمفيش 150 ميجا بتعدي على سيرفر التطبيق (كوتة Fast Origin Transfer كانت بتقفّل المشروع).
+      # الخطوة دي مقصود إنها ما تفشّلش البناء: لو جيت هاب اتلخبط، الـ release الخاص
+      # بينشر عادي والبناء يفضل أخضر، والفشل بيبان كتحذير في اللوج والـ summary.
+      # المِرور بيتأخر بناء واحد — أهون بكتير من بناء أحمر بسبب مشكلة شبكة.
+      - name: Publish APK to the public download mirror
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          MIRROR_REPO: ahmedmobark778/shadow-downloads
+          RUN: ${{ env.BUILD_NUM }}
+        run: |
+          set -u
+          warn() {
+            echo "::warning::المِرور العام مش اتحدّث: $1"
+            { echo "### ⚠️ المِرور العام مش اتحدّث"; echo; echo "$1"; echo; echo "الـ release الخاص اتنشر عادي، فالتطبيق هيشوف نسخة أقدم لحد البناء الجاي."; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+          # فرع friend ليه نسخته، ما يلمسش مِرور صاحب المشروع
+          case "${{ github.ref_name }}" in friend*) warn "بناء فرع friend — مش بيتبعت للمِرور"; exit 0 ;; esac
+          [ -n "${GH_TOKEN:-}" ] || { warn "سر MIRROR_TOKEN مش متظبط في الريبو"; exit 0; }
+          [ -f shadow-tunnel.apk ] || { warn "مفيش shadow-tunnel.apk في الـ workspace"; exit 0; }
+          T=latest
+          gh release view "$T" -R "$MIRROR_REPO" >/dev/null 2>&1 || \
+            gh release create "$T" -R "$MIRROR_REPO" --title "Shadow Tunnel APK (build $RUN)" \
+              --notes "Public download mirror for the Shadow Tunnel APK. Binary only: no source code here." >/dev/null 2>&1 || true
+          # قبل الاستبدال: نسجّل عدّاد تحميل النسخة اللي رايحة تتشال (تقريبي، بيتأخر دقايق)
+          MIRROR_REPO="$MIRROR_REPO" PRIVATE_REPO="${{ github.repository }}" TAG="$T" \
+            python3 .github/scripts/record-installs.py || echo "::warning::تسجيل العدّاد ما اشتغلش"
+          ok=""
+          for i in 1 2 3; do
+            if gh release upload "$T" shadow-tunnel.apk -R "$MIRROR_REPO" --clobber; then ok=1; break; fi
+            sleep 5
+          done
+          [ -n "$ok" ] || { warn "رفع الملف على المِرور فشل بعد 3 محاولات"; exit 0; }
+          # اسم الريلز على المِرور بيقول رقم البناء اللي شايله فعلاً —
+          # والتطبيق بيقرا الرقم ده من /api/app-version، فلازم يطابق الملف.
+          gh release edit "$T" -R "$MIRROR_REPO" --title "Shadow Tunnel APK (build $RUN)" >/dev/null 2>&1 || true
+          SZ=$(stat -c%s shadow-tunnel.apk)
+          {
+            echo "### ✅ المِرور العام شايل بناء $RUN"
+            echo ""
+            echo "- الحجم: $((SZ/1048576)) ميجا ($SZ بايت)"
+            echo "- https://github.com/$MIRROR_REPO/releases/download/$T/shadow-tunnel.apk"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo "mirror updated: build $RUN, $SZ bytes"
+
+      # ملفات رموز التشويش: بتحفظ 90 يوم، وبها بنقرا أي crash من النسخة دي.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true      # Artifact storage quota ممكن تخلص (النسخة موجودة في الـ release كمان)
+        with:
+          name: dart-symbols-build-${{ github.run_number }}
+          path: symbols/
+          if-no-files-found: warn
+          retention-days: 90
+
+      # نسخة إضافية من الـ APK كـ artifact. مش هي المصدر الرسمي (ده Releases)،
+      # فلو كوتة تخزين GitHub خلصت الخطوة دي بتفشل لوحدها والـ run بيفضل أخضر.
+      # الحاجز الحقيقي إن الـ APK موجود هو خطوة Check APK exists فوق.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true      # Artifact storage quota ممكن تخلص
+        with:
+          name: shadow-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 3          # 3 أيام لتخفيف استهلاك الكوتة
+
+      # لوج البناء والتجهيز: بيترفع مع كل run عشان أي فشل يبقى قابل للفحص بعدين
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true   # لو كوتة التخزين خلصت ما نضيّعش نتيجة البناء
+        with:
+          name: build-logs
+          path: |
+            /tmp/build.log
+            /tmp/setup.log
+            /tmp/wheels_report.md
+          if-no-files-found: ignore
+          retention-days: 1
+
+
+
+      # لو البناء وقع: اللوج بيتحفظ في فرع ci-logs عشان يبقى مقروء من غير فتح Actions.
+      # continue-on-error عشان الخطوة دي نفسها ما تفشّلش حاجة.
+      - name: Save failure log
+        if: failure()
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
+        run: |
+          mkdir -p /tmp/ci
+          {
+            echo "run=$RUN"; echo "sha=$GITHUB_SHA"; echo
+            echo "--- build.log (tail) ---"; tail -n 400 /tmp/build.log 2>/dev/null
+            echo; echo "--- setup.log (tail) ---"; tail -n 200 /tmp/setup.log 2>/dev/null
+          } > /tmp/ci/last-failure.txt
+          rm -rf /tmp/ciout
+          git clone -q "https://x-access-token:${TOKEN}@github.com/${REPO}.git" /tmp/ciout || exit 0
+          cd /tmp/ciout
+          git checkout -q --orphan ci-logs 2>/dev/null || git checkout -q ci-logs
+          cp /tmp/ci/last-failure.txt ./last-failure.txt
+          git add last-failure.txt
+          git -c user.name=ci -c user.email=ci@local commit -q -m "failure log run ${RUN}" || exit 0
+          git push -q -f origin ci-logs || exit 0

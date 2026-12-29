@@ -1,0 +1,18 @@
+# المكتبات اللي بتتحقن جوه الـ APK وقت البناء (تشتغل من غير نت).
+# أي مكتبة هنا لازم يكون ليها wheel متوافق مع أندرويد + بايثون 3.12 + arm64-v8a.
+# الـ pure-python بتتنزّل من PyPI عادي. اللي فيها كود native لازم تكون في مستودع Chaquopy
+# (https://chaquo.com/pypi-13.1/) — لو مش موجودة، البناء بيفشل وبنرجع لمجموعة core تلقائياً.
+requests
+urllib3
+certifi
+aiohttp
+beautifulsoup4
+lxml
+pillow
+pycryptodome
+rich
+colorama
+tqdm
+pyyaml
+telethon
+python-telegram-bot

@@ -1,0 +1,18 @@
+# المكتبات اللي بتتحقن جوه الـ APK وقت البناء (تشتغل من غير نت).
+# شرط واحد بس: كل مكتبة لازم يكون لها wheel على PyPI أو على مستودع Chaquopy
+# (https://chaquo.com/pypi-13.1). Chaquopy بيثبّت بـ --only-binary، يعني أي مكتبة
+# ليها sdist بس مش هتتثبت، وأي مكتبة بتعتمد على واحدة زي دي هتوقع البناء.
+requests
+urllib3
+certifi
+beautifulsoup4
+rich
+colorama
+tqdm
+python-telegram-bot
+
+# telethon مش هنا عن قصد: بيعتمد على pyaes، و pyaes على PyPI بـ sdist بس
+# (مفيش wheel) ومش موجود في مستودع Chaquopy، فـ pip بيرفض البناء كله برسالة:
+#   "ResolutionImpossible ... pyaes has no matching distributions available for your environment"
+# لو Chaquopy نشرت pyaes في مستودعها، ارجع ضيف السطر ده:
+# telethon
