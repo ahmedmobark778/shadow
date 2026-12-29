@@ -497,7 +497,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.MIRROR_TOKEN }}
           MIRROR_REPO: ahmedmobark778/shadow-downloads
-          RUN: ${{ github.run_number }}
+          RUN: ${{ env.BUILD_NUM }}
         run: |
           set -u
           warn() {
