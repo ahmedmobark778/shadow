@@ -1,9 +1,10 @@
 name: strix-pentest
 
 # Narrow source scan of the backend with Strix (github.com/usestrix/strix),
-# driven by GitHub Models through the repo's own token, using the OpenAI-compatible
-# route because litellm's github provider points at the retired azure endpoint.
-# Triggered by a push to this branch only, so main and fix/** APK builds are untouched.
+# driven by GitHub Models through the repo's own token over the OpenAI-compatible
+# route, with streaming disabled because the GitHub endpoint does not report usage
+# on streamed responses. Triggered by a push to this branch only, so main and
+# fix/** APK builds are untouched.
 on:
   push:
     branches: [strix-scan]
@@ -39,7 +40,7 @@ jobs:
         run: |
           set +e
           export PATH="$HOME/.local/bin:$PATH"
-          c1=$(curl -s -o /tmp/p1.json -w '%{http_code}' -X POST https://models.github.ai/inference/chat/completions -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' -d '{"model":"openai/gpt-4.1","messages":[{"role":"user","content":"say ok"}],"max_tokens":8}')
+          c1=$(curl -s -o /tmp/p1.json -w '%{http_code}' -X POST https://models.github.ai/inference/chat/completions -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' -d '{"model":"openai/gpt-4.1","messages":[{"role":"user","content":"say ok"}],"max_tokens":8,"stream":false}')
           echo "models.github.ai -> $c1"
           head -c 300 /tmp/p1.json || true
           echo
@@ -50,6 +51,7 @@ jobs:
           export LLM_API_BASE="https://models.github.ai/inference"
           export LLM_API_KEY="$GH_TOKEN"
           export STRIX_LLM="openai/openai/gpt-4.1"
+          export LLM_EXTRA_BODY='{"stream":false,"stream_options":null}'
           echo "using $STRIX_LLM at $LLM_API_BASE"
           attempt=1
           code=1
