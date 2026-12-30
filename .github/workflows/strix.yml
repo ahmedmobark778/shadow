@@ -1,7 +1,8 @@
 name: strix-pentest
 
-# Source security scan of this repo with Strix (github.com/usestrix/strix).
-# Triggered by a push to this branch only, so main and fix/** APK builds are untouched.
+# Narrow source scan of the backend with Strix (github.com/usestrix/strix),
+# driven by GitHub Models on the repo's own token. Triggered by a push to this
+# branch only, so main and fix/** APK builds are untouched.
 on:
   push:
     branches: [strix-scan]
@@ -9,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  models: read
 
 jobs:
   strix:
@@ -30,18 +32,36 @@ jobs:
           command -v strix || echo "strix missing from PATH"
           strix --version || true
 
-      - name: Run Strix (source only)
+      - name: Pick one model and scan the backend
         env:
-          STRIX_LLM: ${{ secrets.STRIX_LLM }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           export PATH="$HOME/.local/bin:$PATH"
+          cat=$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://models.github.ai/catalog/models)
+          pick=$(printf '%s' "$cat" | python3 -c "
+import sys,json
+try: ms=[m['id'] for m in json.load(sys.stdin)]
+except Exception: ms=[]
+pref=['gpt-4.1','gpt-4o','o4-mini','gpt-4o-mini']
+chosen=''
+for p in pref:
+    for m in ms:
+        if m==p or m.endswith('/'+p): chosen=m; break
+    if chosen: break
+print(len(ms), chosen)
+")
+          echo "catalog: $pick"
+          mid=$(printf '%s' "$pick" | awk '{print $2}')
+          if [ -z "$mid" ]; then mid="openai/gpt-4.1"; fi
+          export STRIX_LLM="github/$mid"
+          export LLM_API_KEY="$GH_TOKEN"
+          export LLM_API_BASE="https://models.github.ai/inference"
+          echo "using $STRIX_LLM"
           attempt=1
           code=1
-          while [ "$attempt" -le 4 ]; do
-            echo "== attempt $attempt =="
-            strix -n -t ./ --scan-mode quick --scope-mode full --max-budget 2 --max-turns 100 --instruction "Scope is this repository's own code only: the Flutter app in app/ and the Node backend in backend/. Do not send traffic to any external host, do not sign in to any third-party service, do not use credentials found in the code, and do not modify anything outside the sandbox. Findings must come from reading this code and from local runs inside the sandbox." > /tmp/strix.log 2>&1
+          while [ "$attempt" -le 2 ]; do
+            strix -n -t ./backend --scan-mode quick --scope-mode full --max-turns 15 --instruction "Scope is the Node backend in ./backend only. Focus on the auth flow (/api/auth/*), JWT handling and admin gating (/api/admin/*), and the configs/servers/chat endpoints. Do not test the Flutter app. Do not send traffic to any external host, do not sign in to any third-party service, do not use credentials found in the code. Findings must come from reading this code and from local runs inside the sandbox." > /tmp/strix.log 2>&1
             code=$?
             echo "attempt $attempt exit: $code, log lines: $(wc -l < /tmp/strix.log)"
             if [ "$code" -eq 0 ] || [ "$code" -eq 2 ]; then break; fi
@@ -51,7 +71,7 @@ jobs:
               echo "--- end ---"
             fi
             attempt=$((attempt + 1))
-            sleep 30
+            sleep 20
           done
           cp /tmp/strix.log ./strix.log 2>/dev/null
           exit 0
