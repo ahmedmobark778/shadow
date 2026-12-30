@@ -1877,7 +1877,7 @@ static const List<String> _cfRanges = <String>[
                 if (mounted && gen == connGen) setState(() { busy = false; stage = ''; });
               }))),
             ),
-            CupertinoListTile(
+            if (!kLite && Api.isAdmin) CupertinoListTile(
               title: const Text('سيرفرات SSHMax — مزوّد تاني'),
               subtitle: const Text('بيفتح SSHMax جوه التطبيق: اختار قسم STunnel (SSL/TLS على 443) — '
                   'قسم Websocket بيطلع طلب على 80 ومش بيعدي Cloudflare'),
@@ -1955,9 +1955,9 @@ static const List<String> _cfRanges = <String>[
               title: Text(wgMode ? (wgSel?.name ?? 'WireGuard') : '${cfg?['name'] ?? 'اختر'}'),
               subtitle: wgMode
                   ? Text('WireGuard • ${wgSel?.endpoint ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis)
-                  : (cfg == null ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  : (cfg == null || !Api.isAdmin ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis)),
               trailing: const CupertinoListTileChevron(),
-              onTap: connected ? null : () async {
+              onTap: (connected || !Api.isAdmin) ? null : () async {
                 if (configs.isEmpty && wg.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
                 await _loadWg();
                 if (!mounted) return;
@@ -2057,7 +2057,7 @@ static const List<String> _cfRanges = <String>[
             valueListenable: _secs,
             builder: (_, __, ___) => Center(
               child: Text(
-                busy ? (stage.isEmpty ? 'جاري الاتصال...' : stage)
+                busy ? (!Api.isAdmin || stage.isEmpty ? 'جاري الاتصال...' : stage)
                     : (connected ? '$_stateText  •  ${fmt(sw.elapsed)}' : 'غير متصل'),
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: busy ? (connected ? kGreen : CupertinoColors.systemGrey) : _stateColor),
@@ -2073,13 +2073,13 @@ static const List<String> _cfRanges = <String>[
           // `!connected` — الشرطين ما يتحققوش مع بعض أبداً، فالسطر كان كود ميت: المستخدم
           // ما كانش يشوف غير توست بيعدّي، والشاشة ترجع «غير متصل» من غير أي سبب.
           // سبب الحالة الثالثة: بيقول الوضع اللي منعنا نتأكد (تطبيقات مختارة / Xray)
-          if (connected && tunOk != true && tunProbe.isNotEmpty)
+          if (connected && Api.isAdmin && tunOk != true && tunProbe.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(tunProbe, textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12, color: tunOk == false ? kRed : kAmber)),
             ),
-          if (lastErrLine.isNotEmpty && !connected && !busy)
+          if (Api.isAdmin && lastErrLine.isNotEmpty && !connected && !busy)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: Text(lastErrLine, textAlign: TextAlign.center,
