@@ -178,12 +178,40 @@ class MainActivity : FlutterActivity() {
         return out
     }
 
+    // عنوان الشبكة اللي الجهاز متصل بيها فعلاً — مش عنوان الموبايل الداخلي.
+    // على الداتا بيبقى العنوان اللي المشغّل ماسكه (10.x عند فودافون)، وعلى الواي فاي
+    // عنوان الشبكة. قبل كده كنا بنستثني rmnet فالسطر كان بيطلع فاضي على الداتا.
+    // شبكة الـ VPN نفسها مستثناة، وعنوان النفق الداخلي (10.111.222.x) كمان.
     private fun localIp(): String {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            var best = ""
+            var bestScore = 0
+            for (n in cm.allNetworks) {
+                val c = cm.getNetworkCapabilities(n) ?: continue
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val score = when {
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 4
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 3
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
+                    else -> 1
+                }
+                val lp = cm.getLinkProperties(n) ?: continue
+                for (a in lp.linkAddresses) {
+                    val h = a.address?.hostAddress ?: continue
+                    if (!h.contains(".")) continue
+                    if (h.startsWith("198.18.") || h.startsWith("10.111.222.")) continue
+                    if (score > bestScore) { best = h; bestScore = score }
+                }
+            }
+            if (best.isNotEmpty()) return best
+        } catch (_: Throwable) {}
         try {
             for (n in java.net.NetworkInterface.getNetworkInterfaces()) {
                 if (!n.isUp || n.isLoopback) continue
                 val name = n.name ?: ""
-                if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue
+                if (name.startsWith("tun") || name.startsWith("ppp")) continue
                 for (a in n.inetAddresses) {
                     val h = a.hostAddress ?: ""
                     if (!a.isLoopbackAddress && h.contains(".") && !h.startsWith("198.18.") && !h.startsWith("10.111.222.")) return h
