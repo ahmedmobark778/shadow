@@ -23,15 +23,7 @@ jobs:
         run: |
           rid=""
           for i in $(seq 1 100); do
-            rid=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=20" | python3 -c "
-import sys,json
-rs=json.load(sys.stdin).get('workflow_runs',[])
-out=''
-for r in rs:
-    if r.get('name')=='strix-pentest' and r.get('created_at','')>'2026-12-30T16:05:00Z' and r.get('status')=='completed':
-        out=str(r['id']); break
-print(out)
-")
+            rid=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/runs?per_page=20" | jq -r '[.workflow_runs[] | select(.name == "strix-pentest" and .created_at > "2026-12-30T16:02:00Z" and .status == "completed")][0].id // empty')
             echo "candidate: $rid"
             if [ -n "$rid" ]; then break; fi
             sleep 20
