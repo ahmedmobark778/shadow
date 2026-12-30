@@ -32,23 +32,32 @@ jobs:
           command -v strix || echo "strix missing from PATH"
           strix --version || true
 
-      - name: Pick one model and scan the backend
+      - name: Probe GitHub Models, then scan the backend
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
           export PATH="$HOME/.local/bin:$PATH"
-          cat=$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://models.github.ai/catalog/models)
-          ids=$(printf '%s' "$cat" | jq -r '(.data // .) | .[]?.id' 2>/dev/null)
-          echo "catalog models: $(printf '%s\n' "$ids" | grep -c .)"
-          mid=$(printf '%s\n' "$ids" | grep -x -m1 'openai/gpt-4.1')
-          if [ -z "$mid" ]; then mid=$(printf '%s\n' "$ids" | grep -x -m1 'openai/gpt-4o'); fi
-          if [ -z "$mid" ]; then mid=$(printf '%s\n' "$ids" | grep -x -m1 'openai/gpt-4o-mini'); fi
-          if [ -z "$mid" ]; then mid="openai/gpt-4.1"; fi
-          export STRIX_LLM="github/$mid"
+          c1=$(curl -s -o /tmp/p1.json -w '%{http_code}' -X POST https://models.github.ai/inference/chat/completions -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' -d '{"model":"openai/gpt-4.1","messages":[{"role":"user","content":"say ok"}],"max_tokens":8}')
+          echo "models.github.ai -> $c1"
+          head -c 300 /tmp/p1.json
+          echo
+          c2=$(curl -s -o /tmp/p2.json -w '%{http_code}' -X POST https://models.inference.ai.azure.com/chat/completions -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' -d '{"model":"gpt-4.1","messages":[{"role":"user","content":"say ok"}],"max_tokens":8}')
+          echo "azure models endpoint -> $c2"
+          head -c 300 /tmp/p2.json
+          echo
+          if [ "$c1" = "200" ]; then
+            export LLM_API_BASE="https://models.github.ai/inference"
+            export STRIX_LLM="github/openai/gpt-4.1"
+          elif [ "$c2" = "200" ]; then
+            export LLM_API_BASE="https://models.inference.ai.azure.com"
+            export STRIX_LLM="github/gpt-4.1"
+          else
+            echo "no working GitHub Models endpoint"
+            exit 0
+          fi
           export LLM_API_KEY="$GH_TOKEN"
-          export LLM_API_BASE="https://models.github.ai/inference"
-          echo "using $STRIX_LLM"
+          echo "using $STRIX_LLM at $LLM_API_BASE"
           attempt=1
           code=1
           while [ "$attempt" -le 2 ]; do
