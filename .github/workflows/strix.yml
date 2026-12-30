@@ -28,6 +28,8 @@ jobs:
           fi
           export PATH="$HOME/.local/bin:$PATH"
           command -v strix || echo "strix missing from PATH"
+          strix --version || true
+          docker info --format 'docker server: {{.ServerVersion}}' || echo "docker not reachable"
 
       - name: Run Strix (source only)
         env:
@@ -37,15 +39,24 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           set +e
           strix -n -t ./ --scan-mode quick --scope-mode full --max-budget 2 --max-turns 100 --instruction "Scope is this repository's own code only: the Flutter app in app/ and the Node backend in backend/. Do not send traffic to any external host, do not sign in to any third-party service, do not use credentials found in the code, and do not modify anything outside the sandbox. Findings must come from reading this code and from local runs inside the sandbox." > /tmp/strix.log 2>&1
-          echo "strix exit: $?"
+          code=$?
+          echo "strix exit: $code"
           echo "log lines: $(wc -l < /tmp/strix.log)"
-          cp /tmp/strix.log ./strix.log || true
+          if [ "$code" -ne 0 ] && [ "$(wc -l < /tmp/strix.log)" -lt 60 ]; then
+            echo "--- strix.log (short error log) ---"
+            cat /tmp/strix.log
+            echo "--- end ---"
+          fi
+          cp /tmp/strix.log ./strix.log 2>/dev/null || true
 
       - name: Pack the report
         if: always()
         run: |
           ls -R strix_runs 2>/dev/null | head -40 || true
-          tar czf strix-report.tar.gz strix_runs strix.log 2>/dev/null || true
+          FILES=""
+          [ -d strix_runs ] && FILES="$FILES strix_runs"
+          [ -f strix.log ] && FILES="$FILES strix.log"
+          if [ -n "$FILES" ]; then tar czf strix-report.tar.gz $FILES; fi
           ls -l strix-report.tar.gz 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
