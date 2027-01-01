@@ -628,6 +628,10 @@ class SshEngine(
 
     // ---------- Payload ----------
     // ---------- مساعدات الـ Payload ----------
+    // [ua] بيرجع UA بتاع لابتوب/ديسكتوب: الطلب بيبان جاي من كمبيوتر ويندوز مش من
+    // موبايل أندرويد، وده اللي المستخدم طلبه (التطبيق يتصرف كإنه PC). [random-ua]
+    // لسه بياخد واحد عشوائي من البول عشان مسارات بتدور على تنويع.
+    private val UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
     private val UA_POOL = listOf(
         "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
@@ -922,7 +926,7 @@ class SshEngine(
             // لازم يكون نفس الدومين ده، وإلا الـ CDN بيرد 400.
             .replace("[sni]", sni)
             .replace("[protocol]", "HTTP/1.1").replace("[method]", "CONNECT")
-            .replace("[random-ua]", ua).replace("[ua]", ua)
+            .replace("[random-ua]", ua).replace("[ua]", UA_DESKTOP)
             .replace("[random]", randomToken(12)).replace("[rand]", randomToken(6))
             .replace("[timestamp]", (System.currentTimeMillis() / 1000).toString())
             // [split] = نبعت اللي قبله ونستنى نص ثانية، [delay_split] = ثانية ونص، [instant_split] = من غير انتظار (زي HTTP Custom / NetMod)

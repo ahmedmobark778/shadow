@@ -252,7 +252,14 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
       _nameCtl = TextEditingController(), _inviteCtl = TextEditingController();
 
   @override
-  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); _loadMethods(); }
+  void initState() {
+    super.initState(); WidgetsBinding.instance.addObserver(this); _loadMethods();
+    // اليوزر اللي دخل بيه آخر مرة بيتكتب لوحده: أقل كتابة على الموبايل، وأقل غلط
+    // في الحروف. الباسورد مش بيتخزن، وبيتقدر يتمسح بتعديل الخانة.
+    Api.prefGet('last_user').then((v) {
+      if (mounted && v != null && v.isNotEmpty && _userCtl.text.isEmpty) setState(() => _userCtl.text = v);
+    });
+  }
 
   // السيرفر بيقولنا هل كود الدعوة مطلوب ولا التسجيل عادي
   Future<void> _loadMethods() async {
@@ -348,6 +355,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   }
 
   Future<void> _loginOk(dynamic r, String note) async {
+    if (_userCtl.text.trim().isNotEmpty) await Api.prefSet('last_user', _userCtl.text.trim());
     Api.token = r['token'];
     Api.user = Map<String, dynamic>.from(r['user'] as Map);
     await Api.save();
@@ -1957,7 +1965,7 @@ static const List<String> _cfRanges = <String>[
                   ? Text('WireGuard • ${wgSel?.endpoint ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis)
                   : (cfg == null || !Api.isAdmin ? null : Text(_info(cfg!), maxLines: 1, overflow: TextOverflow.ellipsis)),
               trailing: const CupertinoListTileChevron(),
-              onTap: (connected || !Api.isAdmin) ? null : () async {
+              onTap: connected ? null : () async {
                 if (configs.isEmpty && wg.isEmpty) await load(silent: true); // من الكاش فوراً، بيتصل بس لو مفيش حاجة محفوظة
                 await _loadWg();
                 if (!mounted) return;
