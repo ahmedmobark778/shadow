@@ -3141,8 +3141,34 @@ class _StatsTabState extends State<StatsTab> {
   Map s = {};
   bool loading = true;
   String? err;
+  Map prune = {};
   @override
-  void initState() { super.initState(); _load(); }
+  void initState() { super.initState(); _load(); _loadPrune(); }
+
+  // الحسابات الخاملة: القطع والعدد قبل أي حذف. المسح التلقائي مقفول لحد ما يتفتح
+  // من هنا (زر واحد)، والمسح اليدوي بيتمسح بيه اللي عدّى ١٠ أيام فعلاً.
+  Future<void> _loadPrune() async {
+    try { final r = await Api.get('/admin/prune'); if (mounted) setState(() => prune = r is Map ? r : {}); } catch (_) {}
+  }
+
+  Future<void> _toggleAuto() async {
+    final on = prune['auto'] != true;
+    try {
+      await Api.post('/admin/prune/auto', {'on': on});
+      await _loadPrune();
+      if (mounted) toast(context, on ? 'المسح التلقائي اتفعّل' : 'المسح التلقائي اتوقف');
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
+
+  Future<void> _pruneNow() async {
+    final n = prune['count'] ?? 0;
+    if (n is! int || n <= 0) { if (mounted) toast(context, 'مفيش حسابات خاملة تتحذف'); return; }
+    try {
+      final r = await Api.post('/admin/prune', {});
+      await _loadPrune(); await _load();
+      if (mounted) toast(context, 'اتمسح ${r is Map ? r['deleted'] : n} حساب');
+    } catch (e) { if (mounted) toast(context, errText(e)); }
+  }
 
   /// قبل كده كانت بتقرا مرة واحدة وتسيب «-» للأبد لو فشلت — الأدمن يفتكر مفيش بيانات.
   Future<void> _load() async {
@@ -3195,6 +3221,35 @@ class _StatsTabState extends State<StatsTab> {
             ]),
           ),
       ]),
+      const SizedBox(height: 16),
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(CupertinoIcons.person_crop_circle_badge_minus, color: kAccent),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('حسابات خاملة', style: TextStyle(fontWeight: FontWeight.w700))),
+            Text('${prune['count'] ?? '-'} / ${prune['total'] ?? '-'}',
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: kAccent)),
+          ]),
+          const SizedBox(height: 6),
+          Text('القاعدة: أي حساب آخر ظهور له أقدم من ${prune['days'] ?? 10} يوم بيتشال — المالك والأدمنية مستثنين دايماً. المسح التلقائي: ${prune['auto'] == true ? 'شغال' : 'متوقف'}',
+              style: const TextStyle(fontSize: 12, color: CupertinoColors.systemGrey)),
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: CupertinoButton(
+              padding: const EdgeInsets.symmetric(vertical: 6), color: kAccent,
+              onPressed: _pruneNow, child: const Text('امسح الخاملين دلوقتي', style: TextStyle(fontSize: 13)))),
+            const SizedBox(width: 10),
+            Expanded(child: CupertinoButton(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              color: prune['auto'] == true ? kRed.withOpacity(.8) : CupertinoColors.systemGrey.withOpacity(.35),
+              onPressed: _toggleAuto,
+              child: Text(prune['auto'] == true ? 'وقف التلقائي' : 'شغّل التلقائي', style: const TextStyle(fontSize: 13)))),
+          ]),
+        ]),
+      ),
       const SizedBox(height: 16),
       const ApkCard(),
     ]);
