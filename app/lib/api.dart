@@ -40,7 +40,7 @@ class Api {
   // (مربوط على نفس مشروع فيرسل، والأربع فحوصات عدّوا عليه: الصحة، النسخة، طرق الدخول،
   //  والتحميل بينزّل نفس حجم الـAPK بالبايت). عنوان فيرسل القديم فضل في قايمة
   //  الاحتياط في server.json، فلو الدومين وقع التطبيق بيروح عليه لوحده بدل ما يقف.
-  static const String _defaultBase = 'https://shadowahmed.duckdns.org';
+  static const String _defaultBase = 'https://shadow-tunnel-api.netlify.app';
   static String base = _fixedBase.isNotEmpty ? _fixedBase : _defaultBase;
   static String? token;
   static Map<String, dynamic>? user;
