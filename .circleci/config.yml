@@ -1,0 +1,264 @@
+# بناء APK على CircleCI — نفس إعدادات .github/workflows/build.yml بالحرف.
+#
+# ليه: ماكينة لينكس فيها Android SDK وNDK جاهزين، من غير GitHub Actions
+# (اللي واقف على الفوترة) ومن غير أي كارت.
+#
+# الحد المجاني: 6,000 credit شهرياً، والماكينة medium = 10 credits/دقيقة
+# → ~600 دقيقة = ~60 بناء في الشهر ≈ بناءين في اليوم.
+#
+# رقم البناء: 100000 + CIRCLE_BUILD_NUM — مستحيل يتصادم مع أرقام GitHub.
+#
+# المطلوب في إعدادات المشروع على CircleCI: متغير GH_TOKEN (توكن GitHub بصلاحية repo).
+version: 2.1
+
+jobs:
+  build-apk:
+    docker:
+      - image: cimg/android:2024.11   # فيه Android SDK + NDK + JDK 17
+    resource_class: large             # 4 vCPU / 8 GB — Chaquopy بيحتاج أكتر من 4GB
+    steps:
+      - checkout
+
+      - run:
+          name: أدوات (Flutter 3.50.4 + Python 3.11)
+          command: |
+            set -e
+            # Flutter بنفس النسخة اللي CI بيبني بيها
+            if [ ! -d "$HOME/flutter" ]; then
+              curl -sL -o /tmp/f.tar.xz "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.4-stable.tar.xz"
+              tar xf /tmp/f.tar.xz -C "$HOME"
+            fi
+            git config --global --add safe.directory "$HOME/flutter"
+            export PATH="$HOME/flutter/bin:$PATH"
+            flutter --version
+            # بايثون 3.11 لـ Chaquopy (النسخة الجاهزة، من غير ترجمة)
+            if [ ! -x /opt/py311/bin/python3.11 ]; then
+              U=$(curl -s https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest | jq -r '[.assets[].browser_download_url|select(test("cpython-3\\.11\\..*x86_64-unknown-linux-gnu-install_only\\.tar\\.gz$"))][0]')
+              curl -sL -o /tmp/py.tgz "$U" && mkdir -p /tmp/pyx && tar xzf /tmp/py.tgz -C /tmp/pyx && sudo mv /tmp/pyx/python /opt/py311
+            fi
+            /opt/py311/bin/python3.11 --version
+
+      - run:
+          name: Ninja (لازم لـ CMake بتاع :jni)
+          command: |
+            set -e
+            if ! command -v ninja >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq ninja-build
+            fi
+            ninja --version
+
+      - run:
+          name: المكتبات الأصلية (Xray AAR + hev)
+          command: |
+            set -e
+            mkdir -p native/jniLibs /tmp/v2
+            AAR=$(curl -s "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases?per_page=5" | jq -r '[.[].assets[]|select(.name|test("\\.aar$"))][0].browser_download_url')
+            [ -n "$AAR" ] || { echo "مفيش AAR"; exit 1; }
+            curl -sL -o native/libv2ray.aar "$AAR"
+            # مكتبة hev مش بناخدها من APK بتاع v2rayNG: النسخة الجاهزة هناك بتطلب
+            # com/v2ray/ang/service/TProxyService وده مش عندنا، فـ JNI_OnLoad بيرجع JNI_ERR.
+            # الملفين الموجودين في الريبو هما بالظبط اللي شحنوا في 239 وبيطلّبوا hev/htproxy/TProxyService.
+            for a in arm64-v8a armeabi-v7a; do
+              [ -s "native/jniLibs/$a/libhev-socks5-tunnel.so" ] || { echo "مكتبة hev ناقصة لـ $a"; exit 1; }
+            done
+            ls -la native/libv2ray.aar native/jniLibs/*/libhev-socks5-tunnel.so
+
+      - run:
+          name: توليد كلاس JNI من سورس hev (مطابق لجدول الدوال)
+          command: |
+            set -eo pipefail
+            # الكلاس لازم يكون فيه كل الدوال اللي المكتبة بتسجّلها (٤) وبنفس التوقيع.
+            # البديل اليدوي كان فيه ٣ واتنين بتوقيع غلط، فـ RegisterNatives فشل
+            # وJNI_OnLoad رجّع JNI_ERR. بنولّد من السورس نفسه، ومش محتاجين NDK لكده.
+            rm -rf /tmp/hevsrc && git clone --depth 1 https://github.com/heiher/hev-socks5-tunnel /tmp/hevsrc
+            rm -rf native/tproxy_gen
+            python3 tools/gen_tproxy.py /tmp/hevsrc native/tproxy_gen native/tproxy_class.txt
+            echo "الكلاس المولَّد: $(cat native/tproxy_class.txt)"
+            F=$(find native/tproxy_gen -name '*.java' | head -n1)
+            for m in TProxyStartService TProxyStopService TProxyIsRunning TProxyGetStats; do
+              grep -q "$m" "$F" || { echo "الكلاس المولَّد ناقص $m"; exit 1; }
+            done
+            grep -q 'boolean TProxyIsRunning' "$F" || { echo "توقيع TProxyIsRunning غلط"; exit 1; }
+            echo "الكلاس فيه الدوال الأربعة بتوقيعاتها"
+
+      - run:
+          name: حارس مكتبة hev (الكلاس المطلوب = الكلاس اللي هنولّده)
+          command: |
+            set -eo pipefail
+            WANT=$(head -n1 native/tproxy_class.txt)
+            [ -n "$WANT" ] || { echo "native/tproxy_class.txt فاضي"; exit 1; }
+            for a in arm64-v8a armeabi-v7a; do
+              SO="native/jniLibs/$a/libhev-socks5-tunnel.so"
+              # ملاحظة: خطوات CircleCI بتشتغل بـ pipefail، وgrep -q بيقفل الأنبوب فياخد
+              # strings إشارة SIGPIPE (141) والخطوة تفشل غلط. فبنكتب المخرجات في ملف الأول.
+              strings -a "$SO" > "/tmp/strings-$a.txt"
+              if ! grep -qx "$WANT" "/tmp/strings-$a.txt"; then
+                echo "مكتبة $a مش بتطلب الكلاس $WANT"; exit 1
+              fi
+              echo "$a: $(stat -c%s "$SO") بايت — بيطلب $WANT"
+            done
+            echo "مكتبة hev مطابقة للكلاس اللي setup_android.sh هيولّده"
+
+      - run:
+          name: مفتاح التوقيع من الـ release الخاص
+          command: |
+            set -e
+            mkdir -p signing
+            A=$(curl -s -H "Authorization: token $GH_TOKEN" \
+              "https://api.github.com/repos/ahmedmobark778/shadow/releases/tags/signing" | jq -r '.assets[0].url // empty')
+            [ -n "$A" ] || { echo "مفيش مفتاح توقيع"; exit 1; }
+            curl -sL -H "Authorization: token $GH_TOKEN" -H "Accept: application/octet-stream" -o signing/shadow-release.jks "$A"
+            test -s signing/shadow-release.jks
+
+      - run:
+          name: مشروع أندرويد + كود الكوتلن
+          command: |
+            set -e
+            export PATH="$HOME/flutter/bin:/opt/py311/bin:$PATH"
+            bash setup_android.sh
+
+      - run:
+          name: اختبارات (flutter test)
+          command: |
+            set -eo pipefail
+            # نفس البوابة اللي بنشغّلها محلياً. من غيرها، استثناء في بناء شاشة بيوصل
+            # للمستخدم ومحدش بيلاحظه غير لما يفتح الشاشة (زي شاشة البروفايل في 247).
+            export PATH="$HOME/flutter/bin:$PATH"
+            cd app
+            # setup_android.sh بيعمل flutter create لو مجلد android مش موجود،
+            # وده بيرجّع قالب test/widget_test.dart الافتراضي اللي بيعمل import لـ MyApp
+            # مش موجود عندنا — فالاختبار بيفشل على حاجة مش بتاعتنا.
+            rm -f test/widget_test.dart
+            flutter test --reporter expanded
+
+      - run:
+          name: flutter build apk (release، المعماريتين)
+          command: |
+            set -e
+            export PATH="$HOME/flutter/bin:/opt/py311/bin:$PATH"
+            BUILD_NUM=$((100000 + CIRCLE_BUILD_NUM))
+            echo "export BUILD_NUM=$BUILD_NUM" >> "$BASH_ENV"
+            cd app
+            rm -rf "$CIRCLE_WORKING_DIRECTORY/symbols" && mkdir -p "$CIRCLE_WORKING_DIRECTORY/symbols"
+            # الـ box بتاع CircleCI 4GB، والـ Gradle daemon كان بيقوم بـ 8GB فيتقتل.
+            # بنثبّت الذاكرة هنا صراحةً (user-level + project-level) قبل أي build.
+            JVMARGS="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+            mkdir -p "$HOME/.gradle"
+            printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" > "$HOME/.gradle/gradle.properties"
+            printf 'org.gradle.jvmargs=%s\norg.gradle.workers.max=1\norg.gradle.daemon=false\nkotlin.compiler.execution.strategy=in-process\n' "$JVMARGS" >> android/gradle.properties
+            export GRADLE_OPTS="-Dorg.gradle.jvmargs=$JVMARGS"
+            # التوقيع بمفتاح الريل: setup_android.sh بيوصّل signingConfigs بس لو KS_PATH موجود.
+            # من غير السطرين دول Gradle بيوقّع بمفتاح debug من غير ما يقول، وده بيكسر كل تحديث.
+            export KS_PATH="$CIRCLE_WORKING_DIRECTORY/signing/shadow-release.jks"
+            [ -s "$KS_PATH" ] || { echo "مفتاح التوقيع مش موجود في $KS_PATH"; exit 1; }
+            [ -n "$KS_PASS" ] || { echo "KS_PASS مش مضبوط في إعدادات المشروع"; exit 1; }
+            flutter pub get
+            flutter build apk --release --target-platform android-arm64,android-arm \
+              --build-name=3.0 --build-number="$BUILD_NUM" \
+              --obfuscate --split-debug-info="$CIRCLE_WORKING_DIRECTORY/symbols" \
+              --dart-define=BUILD="$BUILD_NUM" \
+              --dart-define=DISPLAY_BUILD="$BUILD_NUM" \
+              --dart-define=LITE_BUILD=false \
+              --dart-define=API_BASE=
+
+      - run:
+          name: حارس (المعماريتين + التوقيع + الحجم)
+          command: |
+            set -eo pipefail
+            source "$BASH_ENV"
+            APK=app/build/app/outputs/flutter-apk/app-release.apk
+            KS_PATH="$CIRCLE_WORKING_DIRECTORY/signing/shadow-release.jks"
+            SZ=$(stat -c%s "$APK"); echo "الحجم: $SZ بايت"
+            unzip -l "$APK" > /tmp/apklist.txt || { echo "unzip فشل على الـ APK"; exit 1; }
+            A64=$(grep -c 'lib/arm64-v8a/' /tmp/apklist.txt || true)
+            V7=$(grep -c 'lib/armeabi-v7a/' /tmp/apklist.txt || true)
+            echo "ملفات arm64: ${A64:-0} / ملفات v7a: ${V7:-0}"
+            [ "${A64:-0}" -gt 0 ] || { echo "arm64 مش موجود"; exit 1; }
+            [ "${V7:-0}" -gt 0 ] || { echo "armeabi-v7a مش موجود"; exit 1; }
+            GOT=$(python3 tools/apk_cert_sha256.py "$APK" 2>&1 | tr 'A-F' 'a-f') || { echo "البارسر فشل: $GOT"; exit 1; }
+            echo "توقيع الـ APK: $GOT"
+            if ! keytool -list -v -keystore "$KS_PATH" -storepass "$KS_PASS" > /tmp/ks.txt 2>&1; then
+              echo "keytool فشل على $KS_PATH"; head -5 /tmp/ks.txt; exit 1
+            fi
+            WANT=$(grep -m1 'SHA256:' /tmp/ks.txt | awk '{print $NF}' | tr 'A-F' 'a-f' || true)
+            echo "مفتاح الريل:   $WANT"
+            [ -n "$WANT" ] || { echo "مفيش بصمة في مخرجات keytool"; head -10 /tmp/ks.txt; exit 1; }
+            [ "$GOT" = "$WANT" ] || { echo "الـ APK مش موقّع بمفتاح الريل"; exit 1; }
+            [ "$SZ" -le 85000000 ] || { echo "كبر عن الحد"; exit 1; }
+            # بايثون المدمج جزء من التطبيق مش رفاهية: من غيره مفيش تشغيل سكربتات.
+            PY=$(grep -c 'assets/chaquopy/' /tmp/apklist.txt || true)
+            echo "ملفات chaquopy: ${PY:-0}"
+            [ "${PY:-0}" -gt 0 ] || { echo "بايثون المدمج مش جوه الـ APK (assets/chaquopy فاضي)"; exit 1; }
+            for a in arm64-v8a armeabi-v7a; do
+              grep -q "lib/$a/libpython3.11.so" /tmp/apklist.txt || { echo "libpython3.11.so مش موجود في $a"; exit 1; }
+            done
+            # ملف APK مقطوع بيدّي «الحزمة تبدو غير صالحة» على التليفون بعد التحميل
+            unzip -t "$APK" > /tmp/ziptest.txt 2>&1 || { echo "الـ APK تالف (unzip -t فشل)"; tail -5 /tmp/ziptest.txt; exit 1; }
+            tail -1 /tmp/ziptest.txt
+            # مفيش سيرفرات مجانية ولا أي يوزر/باسورد جوه الـ APK: أي حساب مكتوب في الكود
+            # بيتقرا من الملف التنفيذي بـ strings، والـ APK على مِرور عام. البناء اللي
+            # يرجّع أي واحد منهم لازم يفشل قبل الرفع، مش يتنشر وبعدين نتدارك.
+            rm -rf /tmp/apkx && mkdir -p /tmp/apkx
+            unzip -q "$APK" -d /tmp/apkx || { echo "فك الـ APK فشل"; exit 1; }
+            printf '%s\n' 09vpn.com u5007787846 pHWN5CB02bG6IR u2843280978 Shfaai8hqmw6 \
+              u1007856502 Shhf8sm8h15z u5091195117 Shiml1q5hiko > /tmp/creds.txt
+            if grep -r -F -f /tmp/creds.txt /tmp/apkx > /tmp/credhits.txt 2>&1; then
+              echo "لقيت بيانات سيرفرات جوه الـ APK — البناء مرفوض:"
+              head -20 /tmp/credhits.txt
+              # الحارس بيكتب نتيجته على الـ commit نفسه: سجلات الخطوات بترجع فاضية من
+              # الـ API لما البناء يفشل، فالوصف هنا هو المكان الوحيد اللي بنشوف منه السبب.
+              curl -s -o /dev/null -X POST -H "Authorization: token $GH_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d '{"state":"failure","context":"ci-guard","description":"credential strings found in APK"}' \
+                "https://api.github.com/repos/ahmedmobark778/shadow/statuses/$CIRCLE_SHA1" || true
+              exit 1
+            fi
+            echo "فحص البيانات: صفر نتيجة لـ 9 أنماط"
+            curl -s -o /dev/null -X POST -H "Authorization: token $GH_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{"state":"success","context":"ci-guard","description":"guard passed: signature+abis+no credentials"}' \
+              "https://api.github.com/repos/ahmedmobark778/shadow/statuses/$CIRCLE_SHA1" || true
+            cp "$APK" /tmp/shadow-tunnel.apk
+            echo "الحارس عدّى: معماريتين + توقيع الريل + الحجم"
+
+      - store_artifacts:
+          path: /tmp/shadow-tunnel.apk
+          destination: shadow-tunnel.apk
+
+      # الرفع بتوكن GitHub بتاعنا — مش حساب CircleCI
+      - run:
+          name: أرشيف build-<N> + استبدال latest على المِرور + عدّاد التحميل
+          command: |
+            set -e
+            source "$BASH_ENV"
+            APK=/tmp/shadow-tunnel.apk
+            H="Authorization: token $GH_TOKEN"
+            A="https://api.github.com/repos/ahmedmobark778/shadow"
+            # أرشيف داخلي
+            curl -s -X POST -H "$H" -H "Accept: application/vnd.github+json" "$A/releases" \
+              -d "{\"tag_name\":\"build-$BUILD_NUM\",\"name\":\"Build $BUILD_NUM\",\"prerelease\":true}" >/dev/null || true
+            UP=$(curl -s -H "$H" "$A/releases/tags/build-$BUILD_NUM" | jq -r '.upload_url // empty' | cut -d'{' -f1)
+            curl -s -X POST -H "$H" -H "Content-Type: application/vnd.android.package-archive" --data-binary "@$APK" "$UP?name=shadow-tunnel.apk" >/dev/null
+            # المِرور العام — ده اللي التطبيق بيقرأ منه التحديث
+            M="https://api.github.com/repos/ahmedmobark778/shadow-downloads"
+            curl -s -H "$H" "$M/releases/tags/latest" | jq -e '.id' >/dev/null 2>&1 || \
+              curl -s -X POST -H "$H" -H "Accept: application/vnd.github+json" "$M/releases" -d '{"tag_name":"latest","name":"Shadow Tunnel APK"}' >/dev/null
+            MIRROR_REPO=ahmedmobark778/shadow-downloads PRIVATE_REPO=ahmedmobark778/shadow TAG=latest \
+              python3 .github/scripts/record-installs.py || echo "تحذير: العدّاد ما اتسجلش"
+            AID=$(curl -s -H "$H" "$M/releases/tags/latest" | jq -r '.assets[0].id // empty')
+            [ -n "$AID" ] && curl -s -X DELETE -H "$H" "$M/releases/assets/$AID" >/dev/null || true
+            UP=$(curl -s -H "$H" "$M/releases/tags/latest" | jq -r '.upload_url // empty' | cut -d'{' -f1)
+            curl -s -X POST -H "$H" -H "Content-Type: application/vnd.android.package-archive" --data-binary "@$APK" "$UP?name=shadow-tunnel.apk" >/dev/null
+            RID=$(curl -s -H "$H" "$M/releases/tags/latest" | jq -r '.id')
+            curl -s -X PATCH -H "$H" -H "Accept: application/vnd.github+json" "$M/releases/$RID" \
+              -d "{\"name\":\"Shadow Tunnel APK (build $BUILD_NUM)\"}" >/dev/null
+            echo "المِرور شايل بناء $BUILD_NUM"
+
+workflows:
+  build:
+    jobs:
+      - build-apk:
+          filters:
+            branches:
+              only: fix/site

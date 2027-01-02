@@ -1,0 +1,165 @@
+# بناء APK على Azure Pipelines — نفس إعدادات .github/workflows/build.yml بالحرف.
+#
+# ليه Azure: ماكينات مايكروسوفت المجانية بتدّي job واحد و1,800 دقيقة شهرياً،
+# وده يكفي ٣ بناءات في اليوم (~900 دقيقة) بمساحة للطوارئ.
+#
+# رقم البناء: Azure مش عنده run_number زي GitHub، فبنستخدم 100000 + BuildId.
+# الألف المية دي بتخلي أي رقم جاي من GitHub (run_number، حالياً في الـ250 وبيكبر
+# ~10 في اليوم) مستحيل يتصادم مع أرقام Azure لسنين.
+#
+# سر الريبو المطلوب: GH_TOKEN — توكن GitHub بصلاحية repo، بيستخدم لحاجتين بس:
+# تنزيل مفتاح التوقيع من الـ release الخاص، ورفع الـ APK بعد البناء.
+
+trigger: none          # بناء يدوي بس — الدفعات هي اللي بتقرر امتى نبني
+pr: none
+
+pool:
+  vmImage: ubuntu-latest   # 2 cores / 7 GB RAM / 14 GB SSD
+
+variables:
+  FLUTTER_VERSION: '3.50.4'
+  PYTHON_VERSION: '3.11'
+  GH_REPO: 'ahmedmobark778/shadow'
+
+steps:
+  - checkout: self
+    fetchDepth: 0
+
+  # ---------- الأدوات ----------
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '$(PYTHON_VERSION)'
+    displayName: 'Python 3.11 (Chaquopy)'
+
+  - task: JavaToolInstaller@0
+    inputs:
+      versionSpec: '17'
+      jdkArchitectureOption: 'x64'
+      jdkSourceOption: 'PreInstalled'
+    displayName: 'JDK 17 (AGP 8)'
+
+  - script: |
+      set -e
+      if [ ! -d "$HOME/flutter" ]; then
+        curl -sL -o /tmp/f.tar.xz "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_$(FLUTTER_VERSION)-stable.tar.xz"
+        tar xf /tmp/f.tar.xz -C "$HOME"
+      fi
+      export PATH="$HOME/flutter/bin:$PATH"
+      git config --global --add safe.directory "$HOME/flutter"
+      flutter --version
+      flutter config --no-analytics >/dev/null 2>&1 || true
+    displayName: 'Flutter $(FLUTTER_VERSION)'
+
+  # ---------- المكتبات الأصلية (نفس خطوة الـ workflow) ----------
+  - script: |
+      set -e
+      mkdir -p native/jniLibs /tmp/v2
+      AAR=$(curl -s "https://api.github.com/repos/2dust/AndroidLibXrayLite/releases?per_page=5" | jq -r '[.[].assets[]|select(.name|test("\\.aar$"))][0].browser_download_url')
+      [ -n "$AAR" ] || { echo "مفيش AAR"; exit 1; }
+      curl -sL -o native/libv2ray.aar "$AAR"
+      APK=$(curl -s "https://api.github.com/repos/2dust/v2rayNG/releases?per_page=10" | jq -r '[.[].assets[]|select(.name|test("universal.*\\.apk$"))][0].browser_download_url')
+      [ -n "$APK" ] || { echo "مفيش APK لـ v2rayNG"; exit 1; }
+      curl -sL -o /tmp/v2.apk "$APK"
+      unzip -o -q /tmp/v2.apk 'lib/*/libhev-socks5-tunnel.so' -d /tmp/v2x
+      for d in /tmp/v2x/lib/*; do a=$(basename "$d"); mkdir -p "native/jniLibs/$a"; cp "$d/libhev-socks5-tunnel.so" "native/jniLibs/$a/"; done
+      ls -la native/libv2ray.aar native/jniLibs/*/libhev-socks5-tunnel.so
+    displayName: 'Download native libs (Xray AAR + hev tunnel)'
+
+  # ---------- مفتاح التوقيع نفسه اللي في الـ release (عشان التحديثات تتثبت فوق بعضها) ----------
+  - script: |
+      set -e
+      mkdir -p signing
+      A=$(curl -s -H "Authorization: token $(GH_TOKEN)" \
+        "https://api.github.com/repos/$(GH_REPO)/releases/tags/signing" | jq -r '.assets[0].url // empty')
+      [ -n "$A" ] || { echo "مفيش مفتاح توقيع في الـ release"; exit 1; }
+      curl -sL -H "Authorization: token $(GH_TOKEN)" -H "Accept: application/octet-stream" -o signing/shadow-release.jks "$A"
+      test -s signing/shadow-release.jks || { echo "ملف المفتاح فاضي"; exit 1; }
+    displayName: 'Signing key from the private release'
+
+  # ---------- مشروع أندرويد + كود الكوتلن ----------
+  - script: |
+      set -e
+      export PATH="$HOME/flutter/bin:$PATH"
+      bash setup_android.sh
+    displayName: 'setup_android.sh (android project + Kotlin)'
+
+  # ---------- البناء ----------
+  - script: |
+      set -e
+      export PATH="$HOME/flutter/bin:$PATH"
+      BUILD_NUM=$((100000 + $(Build.BuildId)))
+      echo "بناء رقم $BUILD_NUM"
+      echo "##vso[task.setvariable variable=BUILD_NUM]$BUILD_NUM"
+      cd app
+      rm -rf "$(Build.SourcesDirectory)/symbols" && mkdir -p "$(Build.SourcesDirectory)/symbols"
+      flutter pub get
+      flutter build apk --release --target-platform android-arm64,android-arm \
+        --build-name=3.0 --build-number="$BUILD_NUM" \
+        --obfuscate --split-debug-info="$(Build.SourcesDirectory)/symbols" \
+        --dart-define=BUILD="$BUILD_NUM" \
+        --dart-define=LITE_BUILD=false \
+        --dart-define=API_BASE=
+    displayName: 'flutter build apk (release, both ABIs)'
+
+  # ---------- نفس حارس الـ workflow: معماريتين وحجم معقول ----------
+  - script: |
+      set -e
+      APK=$(ls app/build/app/outputs/flutter-apk/app-release.apk)
+      SZ=$(stat -c%s "$APK")
+      echo "الحجم: $SZ بايت"
+      unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "arm64 مش موجود"; exit 1; }
+      unzip -l "$APK" | grep -q 'lib/armeabi-v7a/' || { echo "armeabi-v7a مش موجود"; exit 1; }
+      if [ "$SZ" -gt 85000000 ]; then echo "الملف كبر عن الحد ($SZ)"; exit 1; fi
+      cp "$APK" "$(Build.ArtifactStagingDirectory)/shadow-tunnel.apk"
+    displayName: 'Guard: both ABIs + size'
+
+  - task: PublishPipelineArtifact@1
+    inputs:
+      targetPath: '$(Build.ArtifactStagingDirectory)/shadow-tunnel.apk'
+      artifact: 'shadow-apk'
+    displayName: 'Publish APK artifact'
+
+  # ---------- الرفع: بنفس توكن GitHub اللي عندنا، مش بحساب Azure ----------
+  # (1) أرشيف داخلي لكل بناء في الريبو الخاص
+  - script: |
+      set -e
+      APK="$(Build.ArtifactStagingDirectory)/shadow-tunnel.apk"
+      T="build-$(BUILD_NUM)"
+      API="https://api.github.com/repos/$(GH_REPO)"
+      curl -s -X POST -H "Authorization: token $(GH_TOKEN)" -H "Accept: application/vnd.github+json" \
+        "$API/releases" -d "{\"tag_name\":\"$T\",\"name\":\"Build $(BUILD_NUM)\",\"prerelease\":true,\"target_commitish\":\"$(Build.SourceVersion)\"}" >/dev/null || true
+      UP=$(curl -s -H "Authorization: token $(GH_TOKEN)" "$API/releases/tags/$T" | jq -r '.upload_url // empty' | cut -d'{' -f1)
+      [ -n "$UP" ] || { echo "مفيش upload_url"; exit 1; }
+      curl -s -X POST -H "Authorization: token $(GH_TOKEN)" -H "Content-Type: application/vnd.android.package-archive" \
+        --data-binary "@$APK" "$UP?name=shadow-tunnel.apk&label=build-$BUILD_NUM" >/dev/null
+      echo "اترفع: $API/releases/tag/$T"
+    displayName: 'Archive: build-$(BUILD_NUM) in the private repo'
+
+  # (2) المِرور العام: هو اللي التطبيق بيقرا منه التحديث (/api/app-version)
+  # بنسجّل عدّاد النسخة اللي رايحة تتشال قبل الاستبدال، بنفس سكربت الـ workflow.
+  - script: |
+      set -e
+      APK="$(Build.ArtifactStagingDirectory)/shadow-tunnel.apk"
+      M="ahmedmobark778/shadow-downloads"
+      API="https://api.github.com/repos/$M"
+      H="Authorization: token $(GH_TOKEN)"
+      # الإصدار latest موجود؟ لو لأ نعمله
+      curl -s -H "$H" "$API/releases/tags/latest" | jq -e '.id' >/dev/null 2>&1 || \
+        curl -s -X POST -H "$H" -H "Accept: application/vnd.github+json" "$API/releases" \
+          -d '{"tag_name":"latest","name":"Shadow Tunnel APK","prerelease":false}' >/dev/null
+      # عدّاد التحميل للنسخة اللي رايحة تتشال (تقريبي — جيت هاب بيتأخر دقايق)
+      MIRROR_REPO="$M" PRIVATE_REPO="$(GH_REPO)" TAG=latest python3 .github/scripts/record-installs.py || true
+      # نشيل الملف القديم ونرفع الجديد (بدل --clobber)
+      AID=$(curl -s -H "$H" "$API/releases/tags/latest" | jq -r '.assets[0].id // empty')
+      [ -n "$AID" ] && curl -s -X DELETE -H "$H" "$API/releases/assets/$AID" >/dev/null || true
+      UP=$(curl -s -H "$H" "$API/releases/tags/latest" | jq -r '.upload_url // empty' | cut -d'{' -f1)
+      curl -s -X POST -H "$H" -H "Content-Type: application/vnd.android.package-archive" \
+        --data-binary "@$APK" "$UP?name=shadow-tunnel.apk" >/dev/null
+      # اسم الإصدار لازم يطابق رقم البناء اللي جوه الملف — التطبيق بيقارن بيه
+      RID=$(curl -s -H "$H" "$API/releases/tags/latest" | jq -r '.id')
+      curl -s -X PATCH -H "$H" -H "Accept: application/vnd.github+json" "$API/releases/$RID" \
+        -d "{\"name\":\"Shadow Tunnel APK (build $(BUILD_NUM))\"}" >/dev/null
+      SZ=$(stat -c%s "$APK")
+      echo "المِرور شايل بناء $(BUILD_NUM) — $SZ بايت"
+      echo "https://github.com/$M/releases/download/latest/shadow-tunnel.apk"
+    displayName: 'Mirror: replace latest with build $(BUILD_NUM)'

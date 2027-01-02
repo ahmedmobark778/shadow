@@ -1,0 +1,68 @@
+name: emulator-sweep
+
+# مسح شامل: بيبني نسخة debug x86_64 من نفس الكود (نسخة الإصدار فيها arm فقط
+# ومش بتشتغل على محاكي GitHub)، وبعدين يلف على الشاشات ويصوّرها ويطلّع اللوج.
+on:
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Download native libs (Xray AAR + hev tunnel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p native/jniLibs /tmp/v2
+          find_asset() {
+            for tag in $(gh release list -R "$1" --limit 10 --json tagName -q '.[].tagName'); do
+              name=$(gh release view "$tag" -R "$1" --json assets -q '.assets[].name' | grep -E "$2" | head -n1 || true)
+              if [ -n "$name" ]; then
+                gh release download "$tag" -R "$1" --pattern "$name" --dir "$3" --clobber
+                return 0
+              fi
+            done
+            return 1
+          }
+          find_asset 2dust/AndroidLibXrayLite '\.aar$' native
+          [ -f native/libv2ray.aar ] || mv native/*.aar native/libv2ray.aar
+          find_asset 2dust/v2rayNG 'universal.*\.apk$' /tmp/v2 || find_asset 2dust/v2rayNG 'arm64.*\.apk$' /tmp/v2
+      - name: جهّز مشروع أندرويد (نفس سكربت البناء الأساسي)
+        run: |
+          chmod +x setup_android.sh || true
+          bash setup_android.sh 2>&1 | tail -20
+      - name: ابنِ نسخة debug x86_64
+        working-directory: app
+        run: |
+          flutter pub get
+          # نسخة release لمعمارية x64 فقط: مش بتنشر، بس بتتثبت على المحاكي.
+          # (debug بيفشل لأن مشروع Gradle المتولّد مش بيجهّز بلجنات معينة في وضع debug)
+          flutter build apk --release --target-platform android-x64 --dart-define=BUILD=0
+          cp build/app/outputs/flutter-apk/app-release.apk ../app-debug.apk
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: المسح على المحاكي
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/scripts/emulator-sweep.sh

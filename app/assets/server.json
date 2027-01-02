@@ -1,0 +1,6 @@
+{
+  "servers": [
+    "https://shadow-tunnel-api.netlify.app"
+  ],
+  "remote": "https://raw.githubusercontent.com/ahmedmobark778/shadow-downloads/main/server.json"
+}
