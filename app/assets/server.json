@@ -1,7 +1,6 @@
 {
   "servers": [
-    "https://shadowahmed.duckdns.org",
-    "https://shadow-backend-ten.vercel.app"
+    "https://shadow-tunnel-api.netlify.app"
   ],
-  "remote": ""
+  "remote": "https://raw.githubusercontent.com/ahmedmobark778/shadow-downloads/main/server.json"
 }
