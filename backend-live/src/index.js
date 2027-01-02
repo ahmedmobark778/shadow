@@ -110,7 +110,7 @@ setInterval(() => { const n = Date.now(); for (const k of Object.keys(pending)) 
 // الاستضافات اللي على Pterodactyl بتدّي البورت في SERVER_PORT
 const LISTEN_PORT = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 
-const BACKEND_VERSION = '2027-01-01.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
+const BACKEND_VERSION = '2027-01-02.1';   // بتظهر في الكونسول وفي /api/health عشان تتأكد إن السيرفر اتحدّث
 const app = express(); app.disable('x-powered-by'); app.use(cors()); app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   if (dbLoaded) return next();
@@ -1330,16 +1330,10 @@ app.post('/api/ai/review', auth, adminOnly, async (req, res) => {
 // السيرفرات المجانية: كانت مدمجة في الـ APK (اليوزر والباسورد بيتقروا من الملف
 // التنفيذي)، وبقت هنا في قايمة الأدمن. تجديدها بقى تعديل في الداشبورد مش بناء.
 // `expires` بيخلي السيرفر يختفي من قايمة المستخدم لوحده بعد تاريخ الانتهاء.
-const SEED_SRVS = [
-  { address: '57.129.41.216', port: 443, sni: 'ov-germany1.09vpn.com',
-    user: 'u5007787846', pass: 'pHWN5CB02bG6IR', name: 'ألمانيا • SSL' },
-  { address: '57.129.41.216', port: 443, sni: 'ov-germany1.09vpn.com',
-    user: 'u2843280978', pass: 'Shfaai8hqmw6', name: 'ألمانيا ٢ • SSL', expires: '2026-12-31' },
-  { address: '3h-poland1.09vpn.com', port: 443, sni: '3h-poland1.09vpn.com',
-    user: 'u1007856502', pass: 'Shhf8sm8h15z', name: 'بولندا • SSL', expires: '2026-12-31' },
-  { address: 'ul-unitedkingdom1.09vpn.com', port: 443, sni: 'ul-unitedkingdom1.09vpn.com',
-    user: 'u5091195117', pass: 'Shiml1q5hiko', name: 'المملكة المتحدة • SSL', expires: '2026-12-31' },
-];
+// القايمة دي كانت بترجّع سيرفرات مجانية قديمة (ألمانيا/بولندا/إنجلترا) أول ما
+// السيرفر يعيد التشغيل، فكانت بترجع تظهر في قايمة المستخدم بعد ما اتشالت.
+// اتفرّغت 2027-01-02: السيرفرات بقت تتضاف من لوحة الأدمن بس.
+const SEED_SRVS = [];
 function seedServer() {
   if (!dbLoaded) return;
   try {
