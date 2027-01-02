@@ -56,6 +56,52 @@ const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 800)
 // والتعديل يبان "اتحفظ" وهو لسه في الذاكرة بس. أي كتابة المفروض المستخدم يشوفها
 // لازم تتكتب على Upstash قبل ما الرد يرجع.
 const flushNow = async () => { clearTimeout(saveTimer); saveTimer = null; return flush(); };
+
+// ---------- التخزين: قراءة فورية قبل أي كتابة + كتابة شرطية (CAS) ----------
+// قبل كده كل حفظ كان بيكتب المستند كله من نسخة الذاكرة. أي instance قديم (Vercel
+// وNetlify بيسيبوا نسخ شغالة دقايق) كان يكتب نسخته فوق تعديل اتحفظ من instance
+// تانية، فالتعديل يختفي من غير أي خطأ — ده اللي كان بيرجّع أسماء الملفات القديمة.
+// دلوقتي: بنقرا المستند الحالي، بنطبّق التعديل عليه، وبعدين بنكتب بشرط إن اللي على
+// السيرفر لسه هو نفسه اللي قريناه. لو اتغيّر في النص، بنعيد القراءة والتطبيق.
+// ولو كل المحاولات فشلت بنرجّع خطأ صريح بدل ما نكتب فوق شغل حد تاني.
+const DB_KEY = process.env.DB_KEY || 'shadow_db';
+const getRaw = async () => {
+  if (!UURL) return null;
+  const r = await redis(['GET', DB_KEY]);
+  return r && typeof r.result === 'string' ? r.result : null;
+};
+const CAS_LUA = "local c = redis.call('GET', KEYS[1]) or '' " +
+  "if c == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) return 1 else return 0 end";
+const casSet = async (expect, next) => {
+  if (!UURL) { fs.writeFileSync(FILE, next); return true; }
+  const r = await redis(['EVAL', CAS_LUA, '1', DB_KEY, expect || '', next]);
+  return Number(r && r.result) === 1;
+};
+let conflictsSeen = 0;
+/** بيطبّق تعديل على أحدث نسخة من المستند ويحفظها، وبيرجع اللي التعديل رجّعه. */
+async function commit(mutate, tries = 8) {
+  if (!UURL) {                       // ملف محلي: عملية واحدة، مفيش تعارض
+    const out = await mutate(db);
+    if (dbLoaded) fs.writeFileSync(FILE, JSON.stringify(db, null, 2));
+    return out;
+  }
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const raw = (await getRaw()) || '';
+      const doc = raw ? JSON.parse(raw) : JSON.parse(JSON.stringify(DEFAULT_DB));
+      const out = await mutate(doc);
+      const next = JSON.stringify(doc);
+      if (await casSet(raw, next)) { db = doc; dbLoaded = true; return out; }
+      conflictsSeen++;
+      console.log('[db] تعارض كتابة، محاولة ' + (i + 1) + '/' + tries);
+    } catch (e) { lastErr = e; break; }
+    await new Promise(r => setTimeout(r, 20 + Math.random() * 60 * (i + 1)));
+  }
+  const e = new Error(lastErr ? lastErr.message : 'conflict: another write landed first');
+  e.code = 'conflict';
+  throw e;
+}
 // قبل أي تعديل: بنقرا آخر نسخة من Upstash، عشان نسخة قديمة في instance تانية
 // ما تكتبش الملف كله فوق تعديل حد تاني (كل حفظ بيكتب المستند كامل).
 const reloadForWrite = async () => { try {
@@ -481,7 +527,14 @@ function upsertUser(tgId, name) {
   let u = db.users.find(x => x.telegramId === tgId);
   if (!u) { u = { id: uid(), telegramId: tgId, name, banUntil: null, createdAt: Date.now() }; db.users.push(u); }
   if (name) u.name = name;
-  refresh(u); u.lastSeen = Date.now(); save(); return u;
+  refresh(u); u.lastSeen = Date.now();
+  commit(d => {
+    let x = d.users.find(y => y.telegramId === tgId);
+    if (!x) { x = { id: uid(), telegramId: tgId, name, banUntil: null, createdAt: Date.now() }; d.users.push(x); }
+    if (name) x.name = name;
+    x.lastSeen = Date.now();
+  }).catch(e => console.log('[save] upsertUser:', e.message));
+  return u;
 }
 const isBanned = u => u.banUntil === 'perm' || (u.banUntil && u.banUntil > Date.now());
 const sign = u => jwt.sign({ id: u.id, tg: u.telegramId, n: u.name }, JWT_SECRET, { expiresIn: '365d' });
@@ -595,7 +648,15 @@ app.post('/api/auth/register', async (req, res) => {
     id: uid(), telegramId: null, username, salt, passHash: hashPass(pass, salt),
     name: name || username, banUntil: null, createdAt: Date.now(), verified: true,
   };
-  db.users.push(u); refresh(u); u.lastSeen = Date.now(); clearTimeout(saveTimer); await flush();
+  u.lastSeen = Date.now();
+  try {
+    await commit(d => {
+      d.users = d.users || [];
+      if (d.users.some(x => x.username && x.username === username)) { const e = new Error('username_taken'); e.status = 409; throw e; }
+      d.users.push(u);
+    });
+  } catch (e) { return res.status(e.status || 500).json({ error: e.status === 409 ? 'username_taken' : 'save_failed' }); }
+  refresh(u);
   res.json({ token: sign(u), user: pub(u) });
 });
 
@@ -609,7 +670,9 @@ app.post('/api/auth/login', async (req, res) => {
   const same = h.length === u.passHash.length && crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(u.passHash, 'hex'));
   if (!same) return res.status(401).json({ error: 'bad_login' });
   if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
-  refresh(u); u.lastSeen = Date.now(); clearTimeout(saveTimer); await flush();
+  refresh(u); u.lastSeen = Date.now();
+  try { await commit(d => { const x = d.users.find(y => y.id === u.id); if (x) x.lastSeen = Date.now(); }); }
+  catch (e) { console.log('[save] lastSeen:', e.message); }
   res.json({ token: sign(u), user: pub(u) });
 });
 
@@ -627,7 +690,8 @@ const auth = async (req, res, next) => {
     // السيرفر اتعمله restart والداتا ضاعت؟ التوكن سليم، نرجّع المستخدم من بياناته بدل ما نطلب تحقق تاني
     if (!u && payload.tg) {
       u = { id: payload.id, telegramId: String(payload.tg), name: payload.n || 'user', banUntil: null, createdAt: Date.now() };
-      db.users.push(u); save();
+      db.users.push(u);
+      commit(d => { if (!d.users.some(y => y.id === u.id)) d.users.push(u); }).catch(e => console.log('[save] restore user:', e.message));
     }
     if (!u) return res.status(401).json({ error: 'unauthorized' });
     if (isBanned(u)) return res.status(403).json({ error: 'banned', banUntil: u.banUntil });
@@ -678,7 +742,7 @@ app.get('/api/me', auth, (req, res) => res.json({ user: pub(req.user), settings:
 // الصورة: مفتاح من الصور الجاهزة (a1..a8) أو رابط https (صورة تليجرام)، أو فاضي = أول حرف من الاسم.
 // مفيش رفع صور للبروفايل عمداً: مش عايزين نخزّن ملفات شخصية على السيرفر.
 app.get('/api/profile', auth, (req, res) => res.json(pub(req.user)));
-app.put('/api/profile', auth, (req, res) => {
+app.put('/api/profile', auth, async (req, res) => {
   const dn = String(req.body.displayName || '').trim().slice(0, 24);
   if (dn && dn.length < 2) return res.status(400).json({ error: 'short_name' });
   // الرابط الموقّع اللي راجع من السيرفر فيه ?e=&t= — بنخزّن المسار الأصلي بس،
@@ -688,11 +752,17 @@ app.put('/api/profile', auth, (req, res) => {
   if (!okAv) return res.status(400).json({ error: 'bad_avatar' });
   if (dn) req.user.displayName = dn;
   req.user.avatar = av.slice(0, 300);
-  save(); res.json(pub(req.user));
+  try {
+    await commit(d => {
+      const x = d.users.find(y => y.id === req.user.id);
+      if (x) { x.displayName = req.user.displayName; x.avatar = req.user.avatar; }
+    });
+  } catch (e) { return saveFail(res, e); }
+  res.json(pub(req.user));
 });
 // ---------- تغيير كلمة السر ----------
 // الحساب اللي دخل بتيليجرام ومفيش عنده باسورد: أول مرة بيحط باسورد من غير old.
-app.post('/api/password', auth, (req, res) => {
+app.post('/api/password', auth, async (req, res) => {
   const oldPass = String(req.body.old || '');
   const next = String(req.body.password || '');
   if (next.length < 6) return res.status(400).json({ error: 'weak_password' });
@@ -703,7 +773,13 @@ app.post('/api/password', auth, (req, res) => {
   }
   req.user.salt = crypto.randomBytes(16).toString('hex');
   req.user.passHash = hashPass(next, req.user.salt);
-  save(); res.json({ ok: true });
+  try {
+    await commit(d => {
+      const x = d.users.find(y => y.id === req.user.id);
+      if (x) { x.salt = req.user.salt; x.passHash = req.user.passHash; }
+    });
+  } catch (e) { return saveFail(res, e); }
+  res.json({ ok: true });
 });
 app.get('/api/configs', auth, async (req, res) => { await refreshForRead(); res.json(db.configs.filter(c => c.enabled !== false)); });
 // السيرفر اللي تاريخ انتهائه عدّى بيختفي من قايمة المستخدم لوحده — من غير بناء ولا
@@ -720,11 +796,10 @@ app.get('/api/servers', auth, async (req, res) => {
 // لحد ما يصدّر ملف بإيده. السجل بيتخزن في نفس قاعدة البيانات، ومحدود الحجم عشان
 // مايكلّفش: آخر ٢٠٠٠ سطر و٤٠ كيلو للسطر الواحد.
 const LOG_MAX = 2000;
-app.post('/api/logs', auth, (req, res) => {
-  db.logs = db.logs || [];
+app.post('/api/logs', auth, async (req, res) => {
   const msg = String(req.body.msg || '').slice(0, 40000);
   if (!msg.trim()) return res.status(400).json({ error: 'empty_log' });
-  db.logs.push({
+  const entry = {
     id: uid(),
     at: Number(req.body.at) || Date.now(),
     level: ['info', 'warn', 'error'].includes(String(req.body.level)) ? String(req.body.level) : 'info',
@@ -732,9 +807,14 @@ app.post('/api/logs', auth, (req, res) => {
     msg,
     user: req.user.username || req.user.displayName || req.user.id,
     build: Number(req.body.build) || 0,
-  });
-  if (db.logs.length > LOG_MAX) db.logs = db.logs.slice(-LOG_MAX);
-  save();
+  };
+  try {
+    await commit(d => {
+      d.logs = d.logs || [];
+      d.logs.push(entry);
+      if (d.logs.length > LOG_MAX) d.logs = d.logs.slice(-LOG_MAX);
+    });
+  } catch (e) { return saveFail(res, e); }
   res.json({ ok: true });
 });
 app.get('/api/announcement', auth, (req, res) => res.json(pubSettings()));
@@ -1048,7 +1128,7 @@ app.delete('/api/scripts/run/:runId', auth, adminOnly, (req, res) => {
 });
 // الدردشة مقفولة؟ الأدمن بس يقدر يكتب وقتها
 const chatBlocked = req => db.settings.chatOpen === false && req.user.role !== 'admin';
-app.post('/api/chat', auth, (req, res) => {
+app.post('/api/chat', auth, async (req, res) => {
   if (chatBlocked(req)) return res.status(403).json({ error: 'chat_closed' });
   const text = String(req.body.text || '').slice(0, 500).trim();
   const sticker = STICKERS.includes(req.body.sticker) ? req.body.sticker : '';
@@ -1058,11 +1138,17 @@ app.post('/api/chat', auth, (req, res) => {
   const reply = replyTo && db.messages.some(x => x.id === replyTo) ? replyTo : '';
   const m = { id: uid(), userId: req.user.id, name: req.user.name, role: req.user.role,
     text, sticker, reply, react: {}, at: Date.now() };
-  db.messages.push(m); if (db.messages.length > 500) db.messages.shift(); save();
+  try {
+    await commit(d => {
+      d.messages = d.messages || [];
+      d.messages.push(m);
+      if (d.messages.length > 500) d.messages.shift();
+    });
+  } catch (e) { return saveFail(res, e); }
   res.json(pubMsg(m, req.user.id));
 });
 // تفاعل: بيضيف أو بيشيل تفاعل المستخدم على الرسالة (تفاعل واحد لكل مستخدم لكل رسالة)
-app.post('/api/chat/:id/react', auth, (req, res) => {
+app.post('/api/chat/:id/react', auth, async (req, res) => {
   if (chatBlocked(req)) return res.status(403).json({ error: 'chat_closed' });
   const emoji = String(req.body.emoji || '');
   if (!REACTS.includes(emoji)) return res.status(400).json({ error: 'bad_emoji' });
@@ -1082,7 +1168,12 @@ app.post('/api/chat/:id/react', auth, (req, res) => {
     if (Object.keys(m.react).length >= 6 && !m.react[emoji]) return res.status(400).json({ error: 'too_many' });
     m.react[emoji] = [...(m.react[emoji] || []), req.user.id];
   }
-  save();
+  try {
+    await commit(d => {
+      const t = (d.messages || []).find(x => x.id === m.id);
+      if (t) t.react = m.react;
+    });
+  } catch (e) { return saveFail(res, e); }
   res.json(pubMsg(m, req.user.id));
 });
 // ---------- مرفقات الدردشة (صور / ملفات / صوت) ----------
@@ -1136,7 +1227,14 @@ app.post('/api/chat/upload', auth, express.raw({ type: () => true, limit: '16mb'
     const stored = await storeFile(fid, buf, fileName, mime);
     const m = { id: uid(), userId: req.user.id, name: req.user.name, role: req.user.role, text: String(req.query.caption || '').slice(0, 300), at: Date.now(),
       att: { id: fid, kind, name: fileName, size: buf.length, mime, ...stored } };
-    db.messages.push(m); if (db.messages.length > 500) db.messages.shift(); save(); res.json(m);
+    try {
+      await commit(d => {
+        d.messages = d.messages || [];
+        d.messages.push(m);
+        if (d.messages.length > 500) d.messages.shift();
+      });
+    } catch (e) { return saveFail(res, e); }
+    res.json(m);
   } catch (e) { res.status(500).json({ error: 'فشل الرفع: ' + e.message }); }
 });
 app.get('/api/files/:id', mediaAuth, async (req, res) => {
@@ -1163,13 +1261,15 @@ app.get('/api/files/:id', mediaAuth, async (req, res) => {
     fs.createReadStream(f).on('error', () => { try { res.destroy(); } catch (_) {} }).pipe(res);
   } catch { res.status(500).end(); }
 });
-app.delete('/api/chat/:id', auth, (req, res) => {
+app.delete('/api/chat/:id', auth, async (req, res) => {
   const gone = db.messages.find(m => m.id === req.params.id);
   if (!gone) return res.status(404).end();
   // الأدمن ومسؤول الدردشة يمسحوا أي رسالة، والعضو يمسح رسالته هو
   if (req.user.role !== 'admin' && db.settings.chatModerator !== req.user.id && gone.userId !== req.user.id) return res.status(403).end();
   if (gone && gone.att && gone.att.store === 'disk') fs.unlink(path.join(UP_DIR, gone.att.id), () => {});
-  db.messages = db.messages.filter(m => m.id !== req.params.id); save(); res.json({ ok: true });
+  try { await commit(d => { d.messages = (d.messages || []).filter(m => m.id !== req.params.id); }); }
+  catch (e) { return saveFail(res, e); }
+  res.json({ ok: true });
 });
 
 // ---------- مراجعة الكود بالـ AI (متوافق مع OpenAI) ----------
@@ -1197,13 +1297,16 @@ const aiAllowed = id => {
 // الأدمن بيطلب مراجعة، والطلب بيتخزن بحالة، ووكيل عندنا بيقراه ويكتب النتيجة.
 // الطلب مش بينفّذ أي حاجة لوحده: التطبيق بيقرا الحالة والنتيجة بس.
 app.post('/api/admin/review-request', auth, adminOnly, async (req, res) => {
-  db.reviews = db.reviews || [];
   const note = String(req.body.note || '').slice(0, 1000);
   const r = { id: uid(), userId: req.user.id, name: req.user.name || '', note,
     at: Date.now(), status: 'waiting', result: '' };
-  db.reviews.push(r);
-  if (db.reviews.length > 50) db.reviews.shift();
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  try {
+    await commit(d => {
+      d.reviews = d.reviews || [];
+      d.reviews.push(r);
+      if (d.reviews.length > 50) d.reviews.shift();
+    });
+  } catch (e) { return saveFail(res, e); }
   res.json(r);
 });
 // ---------- وكيل المراجعة: مفتاح سري من البيئة، صلاحية ضيقة جداً ----------
@@ -1224,12 +1327,19 @@ app.get('/api/agent/reviews', reviewAuth, (req, res) => {
   res.json(open);
 });
 app.put('/api/agent/review/:id', reviewAuth, async (req, res) => {
-  const r = (db.reviews || []).find(x => x.id === req.params.id);
-  if (!r) return res.status(404).json({ error: 'not_found' });
   const st = String(req.body.status || '');
-  if (['waiting', 'running', 'done'].includes(st)) r.status = st;
-  if (req.body.result != null) r.result = String(req.body.result).slice(0, 40000);
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  const result = req.body.result != null ? String(req.body.result).slice(0, 40000) : null;
+  let r;
+  try {
+    r = await commit(d => {
+      const x = (d.reviews || []).find(y => y.id === req.params.id);
+      if (!x) return null;
+      if (['waiting', 'running', 'done'].includes(st)) x.status = st;
+      if (result != null) x.result = result;
+      return x;
+    });
+  } catch (e) { return saveFail(res, e); }
+  if (!r) return res.status(404).json({ error: 'not_found' });
   console.log('[agent] review', r.id, '->', r.status);
   res.json({ id: r.id, status: r.status });
 });
@@ -1242,12 +1352,19 @@ app.get('/api/admin/review-request/:id', auth, adminOnly, (req, res) => {
   res.json(r);
 });
 app.put('/api/admin/review-request/:id', auth, adminOnly, async (req, res) => {
-  const r = (db.reviews || []).find(x => x.id === req.params.id);
-  if (!r) return res.status(404).json({ error: 'not_found' });
   const st = String(req.body.status || '');
-  if (['waiting', 'running', 'done'].includes(st)) r.status = st;
-  if (req.body.result != null) r.result = String(req.body.result).slice(0, 40000);
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  const result = req.body.result != null ? String(req.body.result).slice(0, 40000) : null;
+  let r;
+  try {
+    r = await commit(d => {
+      const x = (d.reviews || []).find(y => y.id === req.params.id);
+      if (!x) return null;
+      if (['waiting', 'running', 'done'].includes(st)) x.status = st;
+      if (result != null) x.result = result;
+      return x;
+    });
+  } catch (e) { return saveFail(res, e); }
+  if (!r) return res.status(404).json({ error: 'not_found' });
   res.json(r);
 });
 
@@ -1271,11 +1388,15 @@ app.post('/api/admin/ai', auth, adminOnly, async (req, res) => {
   const key = String(req.body.key || '').trim();
   const base = String(req.body.base || '').trim();
   const model = String(req.body.model || '').trim();
-  if (key) db.settings.aiKey = key.slice(0, 300);
-  if (base) db.settings.aiBase = base.replace(/\/+$/, '').slice(0, 300);
-  if (model) db.settings.aiModel = model.slice(0, 100);
-  if (req.body.clear === true) { delete db.settings.aiKey; }
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  try {
+    await commit(d => {
+      d.settings = d.settings || {};
+      if (key) d.settings.aiKey = key.slice(0, 300);
+      if (base) d.settings.aiBase = base.replace(/\/+$/, '').slice(0, 300);
+      if (model) d.settings.aiModel = model.slice(0, 100);
+      if (req.body.clear === true) delete d.settings.aiKey;
+    });
+  } catch (e) { return saveFail(res, e); }
   const c = aiCfg();
   res.json({ ready: !!(c.base && c.key), model: c.model, host: c.base.replace(/^https?:\/\//, ''), fromPanel: !!db.settings.aiKey });
 });
@@ -1369,7 +1490,7 @@ A.get('/apk', (req, res) => { const i = apkInfo(); res.json({ ...i, url: '/downl
 
 // سجل الأخطاء المرفوع من التطبيقات — الأحدث الأول
 A.get('/logs', (req, res) => res.json((db.logs || []).slice().reverse().slice(0, 500)));
-A.delete('/logs', async (req, res) => { db.logs = []; try { await flushNow(); } catch (e) { return saveFail(res, e); } res.json({ ok: true }); });
+A.delete('/logs', async (req, res) => { try { await commit(d => { d.logs = []; }); } catch (e) { return saveFail(res, e); } res.json({ ok: true }); });
 
 A.post('/apk', (req, res) => {
   _fs.mkdirSync(PUB_DIR, { recursive: true });
@@ -1441,20 +1562,26 @@ A.get('/prune', (req, res) => {
   });
 });
 A.post('/prune', async (req, res) => {
-  await reloadForWrite();
-  const victims = idleCandidates();
-  const ids = new Set(victims.map(u => u.id));
-  const before = (db.users || []).length;
-  db.users = (db.users || []).filter(u => !ids.has(u.id));
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
-  res.json({ deleted: before - db.users.length, left: db.users.length, days: IDLE_DAYS });
+  let before = 0, left = 0;
+  try {
+    await commit(d => {
+      before = (d.users || []).length;
+      const cut = idleCutoff();
+      d.users = (d.users || []).filter(u => {
+        if (refresh(u).isOwner || roleOf(u.telegramId) === 'admin') return true;
+        const seen = Number(u.lastSeen || u.createdAt || 0);
+        return !(seen > 0 && seen < cut);
+      });
+      left = d.users.length;
+    });
+  } catch (e) { return saveFail(res, e); }
+  res.json({ deleted: before - left, left, days: IDLE_DAYS });
 });
 A.post('/prune/auto', async (req, res) => {
-  await reloadForWrite();
-  db.settings = db.settings || {};
-  db.settings.pruneAuto = req.body && req.body.on === true;
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
-  res.json({ auto: db.settings.pruneAuto });
+  const on = req.body && req.body.on === true;
+  try { await commit(d => { d.settings = d.settings || {}; d.settings.pruneAuto = on; }); }
+  catch (e) { return saveFail(res, e); }
+  res.json({ auto: on });
 });
 // بيدور لوحده مرة كل ٦ ساعات، وبس لو الأدمن فعّله. بيتمسح اللي عدّى ١٠ أيام فعلاً.
 let lastAutoPrune = 0;
@@ -1465,10 +1592,8 @@ const maybeAutoPrune = async () => {
     lastAutoPrune = Date.now();
     const v = idleCandidates();
     if (!v.length) return;
-    await reloadForWrite();
     const ids = new Set(v.map(u => u.id));
-    db.users = (db.users || []).filter(u => !ids.has(u.id));
-    await flushNow();
+    await commit(d => { d.users = (d.users || []).filter(u => !ids.has(u.id)); });
   } catch (_) {}
 };
 A.get('/stats', (req, res) => res.json({
@@ -1482,14 +1607,13 @@ A.post('/admins', ownerOnly, async (req, res) => {
   const id = String(req.body.telegramId || '').trim();
   if (!/^\d{5,15}$/.test(id)) return res.status(400).json({ error: 'الـ ID لازم يكون أرقام فقط' });
   if (id === OWNER || db.adminIds.includes(id)) return res.status(409).json({ error: 'الشخص ده أدمن بالفعل' });
-  await reloadForWrite(); db.adminIds.push(id);
-  try { await flushNow(); } catch (e) { db.adminIds = db.adminIds.filter(x => x !== id); return saveFail(res, e); }
+  try { await commit(d => { d.adminIds = d.adminIds || []; if (!d.adminIds.includes(id)) d.adminIds.push(id); }); }
+  catch (e) { return saveFail(res, e); }
   res.json({ ok: true }); });
 A.delete('/admins/:id', ownerOnly, async (req, res) => {
   if (req.params.id === OWNER) return res.status(400).json({ error: 'مينفعش تشيل الأدمن الأساسي' });
-  await reloadForWrite(); const was = db.adminIds.slice();
-  db.adminIds = db.adminIds.filter(x => x !== req.params.id);
-  try { await flushNow(); } catch (e) { db.adminIds = was; return saveFail(res, e); }
+  try { await commit(d => { d.adminIds = (d.adminIds || []).filter(x => x !== req.params.id); }); }
+  catch (e) { return saveFail(res, e); }
   res.json({ ok: true }); });
 A.post('/users/:id/ban', async (req, res) => {
   const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end();
@@ -1500,16 +1624,17 @@ A.post('/users/:id/ban', async (req, res) => {
   // hours غلط كان بيعمل Date.now()+NaN = NaN، والحظر كان بيتجاهل من غير أي رسالة
   if (req.body && req.body.hours !== undefined && req.body.hours !== null && req.body.hours !== '' && !(Number.isFinite(hours) && hours > 0))
     return res.status(400).json({ error: 'hours لازم يكون رقم أكبر من صفر' });
-  await reloadForWrite();
-  const tu = db.users.find(x => x.id === req.params.id); if (!tu) return res.status(404).end();
-  tu.banUntil = Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600e3 : 'perm';
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  const until = Number.isFinite(hours) && hours > 0 ? Date.now() + hours * 3600e3 : 'perm';
+  let tu;
+  try { tu = await commit(d => { const x = d.users.find(y => y.id === req.params.id); if (x) x.banUntil = until; return x; }); }
+  catch (e) { return saveFail(res, e); }
+  if (!tu) return res.status(404).end();
   res.json(pub(tu)); });
 A.post('/users/:id/unban', async (req, res) => {
-  await reloadForWrite();
-  const u = db.users.find(x => x.id === req.params.id); if (!u) return res.status(404).end();
-  u.banUntil = null;
-  try { await flushNow(); } catch (e) { return saveFail(res, e); }
+  let u;
+  try { u = await commit(d => { const x = d.users.find(y => y.id === req.params.id); if (x) x.banUntil = null; return x; }); }
+  catch (e) { return saveFail(res, e); }
+  if (!u) return res.status(404).end();
   res.json(pub(u)); });
 // الحفظ هنا متزامن (flushNow) قبل الرد: التطبيق بيقرا الملف تاني بعد الحفظ،
 // ولو الرد سبق الكتابة بيرجع بالقيم القديمة حتى لو التعديل اتحفظ بعدين.
@@ -1517,25 +1642,27 @@ const saveFail = (res, e) => res.status(500).json({ error: 'save_failed', detail
 for (const key of ['configs', 'servers', 'hosts']) {
   A.get('/' + key, async (req, res) => { await refreshForRead(0); res.json(db[key]); });
   A.post('/' + key, async (req, res) => {
-    await reloadForWrite();
     const it = { id: uid(), enabled: true, at: Date.now(), ...req.body };
     if (key === 'configs') { it.port = Number(it.port) || (it.protocol === 'ssh' ? 22 : 443); it.link = buildLink(it); }
-    db[key].push(it);
-    try { await flushNow(); } catch (e) { db[key] = db[key].filter(x => x.id !== it.id); return saveFail(res, e); }
+    try { await commit(d => { d[key] = d[key] || []; d[key].push(it); }); } catch (e) { return saveFail(res, e); }
     res.json(it); });
   A.put('/' + key + '/:id', async (req, res) => {
-    await reloadForWrite();
-    const i = db[key].findIndex(x => x.id === req.params.id); if (i < 0) return res.status(404).end();
-    const before = db[key][i];
-    db[key][i] = { ...db[key][i], ...req.body, id: req.params.id };
-    if (key === 'configs') db[key][i].link = buildLink(db[key][i]);
-    try { await flushNow(); } catch (e) { db[key][i] = before; return saveFail(res, e); }
-    res.json(db[key][i]); });
+    let saved;
+    try {
+      saved = await commit(d => {
+        d[key] = d[key] || [];
+        const i = d[key].findIndex(x => x.id === req.params.id);
+        if (i < 0) return null;
+        d[key][i] = { ...d[key][i], ...req.body, id: req.params.id };
+        if (key === 'configs') d[key][i].link = buildLink(d[key][i]);
+        return d[key][i];
+      });
+    } catch (e) { return saveFail(res, e); }
+    if (!saved) return res.status(404).end();
+    res.json(saved); });
   A.delete('/' + key + '/:id', async (req, res) => {
-    await reloadForWrite();
-    const gone = db[key].filter(x => x.id === req.params.id);
-    db[key] = db[key].filter(x => x.id !== req.params.id);
-    try { await flushNow(); } catch (e) { db[key] = db[key].concat(gone); return saveFail(res, e); }
+    try { await commit(d => { d[key] = (d[key] || []).filter(x => x.id !== req.params.id); }); }
+    catch (e) { return saveFail(res, e); }
     res.json({ ok: true }); });
 }
 const cleanScript = b => ({
@@ -1544,50 +1671,57 @@ const cleanScript = b => ({
 });
 A.post('/scripts', async (req, res) => {
   const x = cleanScript(req.body); if (!x.name || !x.code.trim()) return res.status(400).json({ error: 'empty' });
-  await reloadForWrite();
-  db.scripts = db.scripts || [];
   const n = { id: uid(), ...x, at: Date.now(), by: req.user.name };
-  db.scripts.push(n);
-  try { await flushNow(); } catch (e) { db.scripts = db.scripts.filter(y => y.id !== n.id); return saveFail(res, e); }
+  try { await commit(d => { d.scripts = d.scripts || []; d.scripts.push(n); }); }
+  catch (e) { return saveFail(res, e); }
   res.json({ id: n.id });
 });
 A.put('/scripts/:id', async (req, res) => {
   const x = cleanScript(req.body); if (!x.name || !x.code.trim()) return res.status(400).json({ error: 'empty' });
-  await reloadForWrite();
-  const i = (db.scripts || []).findIndex(y => y.id === req.params.id); if (i < 0) return res.status(404).json({ error: 'not found' });
-  const before = db.scripts[i];
-  db.scripts[i] = { ...db.scripts[i], ...x, at: Date.now() };
-  try { await flushNow(); } catch (e) { db.scripts[i] = before; return saveFail(res, e); }
+  let found = false;
+  try {
+    await commit(d => {
+      d.scripts = d.scripts || [];
+      const i = d.scripts.findIndex(y => y.id === req.params.id);
+      if (i < 0) return;
+      d.scripts[i] = { ...d.scripts[i], ...x, at: Date.now() };
+      found = true;
+    });
+  } catch (e) { return saveFail(res, e); }
+  if (!found) return res.status(404).json({ error: 'not found' });
   res.json({ ok: true });
 });
 A.delete('/scripts/:id', async (req, res) => {
-  await reloadForWrite();
-  const gone = (db.scripts || []).filter(x => x.id === req.params.id);
-  db.scripts = (db.scripts || []).filter(x => x.id !== req.params.id);
-  try { await flushNow(); } catch (e) { db.scripts = (db.scripts || []).concat(gone); return saveFail(res, e); }
+  try { await commit(d => { d.scripts = (d.scripts || []).filter(x => x.id !== req.params.id); }); }
+  catch (e) { return saveFail(res, e); }
   res.json({ ok: true }); });
 A.post('/notices', async (req, res) => {
   const text = String(req.body.text || '').trim().slice(0, 1000); if (!text) return res.status(400).json({ error: 'empty' });
-  await reloadForWrite();
-  db.notices = db.notices || [];
   const n = { id: uid(), text, at: Date.now(), by: req.user.name };
-  db.notices.push(n); if (db.notices.length > 200) db.notices.shift();
-  try { await flushNow(); } catch (e) { db.notices = (db.notices || []).filter(y => y.id !== n.id); return saveFail(res, e); }
+  try {
+    await commit(d => {
+      d.notices = d.notices || [];
+      d.notices.push(n);
+      if (d.notices.length > 200) d.notices.shift();
+    });
+  } catch (e) { return saveFail(res, e); }
   res.json(n);
 });
 A.delete('/notices/:id', async (req, res) => {
-  await reloadForWrite();
-  const gone = (db.notices || []).filter(x => x.id === req.params.id);
-  db.notices = (db.notices || []).filter(x => x.id !== req.params.id);
-  try { await flushNow(); } catch (e) { db.notices = (db.notices || []).concat(gone); return saveFail(res, e); }
+  try { await commit(d => { d.notices = (d.notices || []).filter(x => x.id !== req.params.id); }); }
+  catch (e) { return saveFail(res, e); }
   res.json({ ok: true }); });
 A.put('/settings', async (req, res) => {
-  await reloadForWrite();
-  const before = { ...db.settings };
-  if ('chatOpen' in req.body) db.settings.chatOpen = req.body.chatOpen !== false && req.body.chatOpen !== 'false';
-  for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) db.settings[k] = req.body[k];
-  try { await flushNow(); } catch (e) { db.settings = before; return saveFail(res, e); }
-  res.json(db.settings); });
+  let out;
+  try {
+    out = await commit(d => {
+      d.settings = d.settings || {};
+      if ('chatOpen' in req.body) d.settings.chatOpen = req.body.chatOpen !== false && req.body.chatOpen !== 'false';
+      for (const k of ['logo', 'chatModerator', 'announcement']) if (k in req.body) d.settings[k] = req.body[k];
+      return d.settings;
+    });
+  } catch (e) { return saveFail(res, e); }
+  res.json(out); });
 
 (async () => {
   try {
